@@ -11,7 +11,7 @@
 
 - `plugins/<id>/plugin.json` — 插件清单。`schemaVersion: 2` 表示 v0.4.0 的 TypeScript ESM 插件；`schemaVersion: 1` 为旧版声明式清单（过渡期仍会被索引）。
 - `plugins/<id>/src/index.ts` — v2 插件源码（清单中的 `entry`）。只能导入 `@tgseek/sdk`、`cordis`、`zod` 及自身文件；原生 `.node` 扩展会被拒绝。
-- `templates/<id>/template.json` — 独立的定时任务模板（v1）。
+- `skills/<id>/SKILL.md` — 官方精选 `SKILL.md` 技能包（`kind: "skill"`、`schemaVersion: 2`），带 SHA-256 索引进 `marketplace.json`，可在 tgseek `v0.4.2+` 的插件市场一键安装。
 - `dist/<id>/<sha256>.mjs` — 由 v2 插件构建、按内容哈希命名的 ESM 产物。需提交，请勿手动编辑。
 - `marketplace.json` — 自动生成的目录（索引 `schemaVersion: 2`）。每项记录清单的 SHA-256；v2 项另含 `bundleUrl` / `bundleSha256`。
 - `scripts/schema.ts` — v2 `plugin.json` 契约；`scripts/build-plugins.ts` — 构建与索引流水线。
@@ -34,10 +34,14 @@
 | `http-json-watch` | 任务 | 监视任意 HTTP API 的 JSON 字段。 |
 | `release-watch` | 任务 | GitHub 仓库的新版本发布。 |
 | `rss-watch` | 任务 | RSS / Atom 订阅的新条目。 |
+| `code-review` | 技能 | 按严重程度分级的代码审查清单（`SKILL.md`）。 |
+| `daily-briefing` | 技能 | 群聊/频道每日简报与待办事项提炼（`SKILL.md`）。 |
+| `log-triage` | 技能 | 日志与堆栈报错的系统化排障流程（`SKILL.md`）。 |
+| `tech-translator` | 技能 | 保留术语与格式的准确中英技术翻译（`SKILL.md`）。 |
 
 平台限制如实处理，不做掩饰：
 
-- **WebSocket 传输与网页代理。** SDK 没有经代理的 WebSocket，因此实例代理模式为 `proxy` 时，Discord Gateway、Slack Socket Mode、飞书长连接、企业微信智能机器人长连接与 OneBot 正向 WebSocket 会拒绝启动（绝不退回直连）。请改用 Webhook 传输，或把实例设为 `direct`。代理模式为 `inherit` 时插件无法得知是否配置了全局代理，套接字会直连。
+- **WebSocket 传输与网页代理。** 在 tgseek `v0.4.2+` 上，Discord Gateway、Slack Socket Mode、飞书长连接、企业微信智能机器人长连接与 OneBot 正向 WebSocket 均通过 `ctx.ws.connect()` 遵循 `ProxyRouter` 策略（`proxy`、`inherit`、`direct`）。在没有 `ctx.ws` 的旧版 `v0.4.0`–`v0.4.1` 核心上，它们会退回直连并在 `proxy` 模式下拒绝启动（失败即关闭）。
 - **企业微信（WeCom）** 机器人没有群管或编辑/撤回消息接口。`aibot` 长连接模式支持流式输出与模板卡片按钮；`app` 自建应用模式为加密 XML 回调 + REST Markdown 回复，不支持流式与按钮。
 - **QQ（OneBot）** 不能编辑消息、没有按钮：回复分段发送、不做流式；选项以 `1. …` 列出，用户回复数字即可（也可私聊机器人回复）。被禁言的 QQ 成员无法作答，所以入群验证默认使用“软禁言”（撤回其其他消息）；`verifyMuteMode: hard` 则调用 `set_group_ban`。QQ 没有限时封禁：封禁即踢出、拒绝再次申请，并在期限内再次入群时自动踢出。
 - **Slack 与飞书** 不允许机器人禁言成员：禁言期间隐藏（Slack）或撤回（飞书）该成员的消息。封禁为踢出加名单，名单内成员再次入群会被移出。Discord 封禁没有期限。
