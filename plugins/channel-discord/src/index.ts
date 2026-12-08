@@ -1,0 +1,664 @@
+/**
+ * Discord channel for tgseek: Gateway WebSocket (heartbeat, resume, intents)
+ * plus an optional Interactions endpoint verified with Ed25519; streaming by
+ * throttled edits, button components, join verification, moderation,
+ * image attachments, threads and forum posts.
+ *
+ * One instance is one bot application. Its token is a vault secret released
+ * to `channel:<instanceId>`; the instance settings only name it.
+ */
+import {
+  defineChannelDriver,
+  definePlugin,
+  z,
+  type ButtonRows,
+  type ChannelAdapter,
+  type ChannelChatInfo,
+  type ChannelInstanceContext,
+  type ChannelMember,
+  type ChannelMessagePort,
+  type ChannelModeration,
+  type InboundImage,
+  type OutboundMessage,
+  type OutboundOptions,
+} from "@tgseek/sdk";
+import { DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8 } from "../../../lib/common.ts";
+import { DiscordGateway } from "./gateway.ts";
+import { displayName, normalizeInteraction, normalizeMessage, type DiscordNormalizeContext } from "./normalize.ts";
+import { CHANNEL, DiscordApiError, DiscordRest, INTENT, PERM, type DAttachment, type DChannel, type DGuild, type DInteraction, type DMember, type DMessage, type DRole, type DUser } from "./rest.ts";
+
+export const PLATFORM = "discord";
+export const MAX_MESSAGE = 2000;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const DRAFT_INTERVAL_MS = 1000;
+const MAX_TIMEOUT_MS = 28 * 86_400_000 - 60_000;
+const MAX_CUSTOM_ID = 100;
+/** Message flags. */
+const SUPPRESS_EMBEDS = 1 << 2;
+const SUPPRESS_NOTIFICATIONS = 1 << 12;
+const EPHEMERAL = 1 << 6;
+
+const snowflake = z.string().regex(/^\d{15,22}$/, "a Discord id");
+
+export const DiscordConfig = z.object({
+  tokenSecret: z.string().min(1).max(64).describe("Vault secret (kind discord_bot_token) that holds the bot token"),
+  publicKey: z.string().regex(/^[0-9a-fA-F]{64}$/, "the application's 64-character hex public key").optional()
+    .describe("Application public key; enables the Interactions endpoint at the instance webhook URL"),
+  memberIntent: z.boolean().default(true).describe("Server Members intent (privileged): join events for verification"),
+  messageContentIntent: z.boolean().default(true).describe("Message Content intent (privileged): read messages that do not mention the bot"),
+  verifyChannelId: snowflake.optional().describe("Channel for join verification prompts; default: each server's system channel"),
+  quarantineRoleId: snowflake.optional().describe("Role used to mute members; default: Discord timeouts"),
+  streaming: z.boolean().default(true).describe("Stream replies by editing a preview message"),
+});
+export type DiscordConfig = z.output<typeof DiscordConfig>;
+
+export const CAPABILITIES = {
+  richFormat: "markdown",
+  maxMessageLength: MAX_MESSAGE,
+  supportsThreads: true,
+  supportsEdit: true,
+  supportsDelete: true,
+  supportsFiles: true,
+  supportsTyping: true,
+  supportsButtons: true,
+  supportsModeration: true,
+} as const;
+
+export interface DiscordModeration extends ChannelModeration {
+  pin(chatId: string, messageId: string): Promise<void>;
+  unpin(chatId: string, messageId: string): Promise<void>;
+}
+
+const ADMIN_PERMS = PERM.ADMINISTRATOR | PERM.MANAGE_GUILD | PERM.KICK_MEMBERS | PERM.BAN_MEMBERS | PERM.MODERATE_MEMBERS | PERM.MANAGE_MESSAGES;
+
+/** Verifies an interaction request: Ed25519 over `timestamp + body` with the application public key. */
+export async function verifyInteraction(publicKeyHex: string, signatureHex: string, timestamp: string, body: Uint8Array): Promise<boolean> {
+  const key = fromHex(publicKeyHex);
+  const signature = fromHex(signatureHex);
+  if (!key || key.length !== 32 || !signature || signature.length !== 64 || !/^\d{1,13}$/.test(timestamp)) return false;
+  try {
+    const cryptoKey = await crypto.subtle.importKey("raw", key as BufferSource, { name: "Ed25519" }, false, ["verify"]);
+    const message = new Uint8Array(utf8(timestamp).length + body.length);
+    message.set(utf8(timestamp));
+    message.set(body, utf8(timestamp).length);
+    return await crypto.subtle.verify("Ed25519", cryptoKey, signature as BufferSource, message as BufferSource);
+  } catch {
+    return false;
+  }
+}
+
+export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>, deps: { connect?: (url: string) => WebSocket } = {}): ChannelAdapter {
+  const config = ctx.config;
+  const token = ctx.secrets.resolve(config.tokenSecret);
+  const rest = new DiscordRest(ctx.http, token);
+  const inbound = new Inbound(ctx);
+  const channels = new Map<string, DChannel>();
+  const guilds = new Map<string, DGuild>();
+  const dmChannels = new Map<string, string>();
+  /** Where a message lives (threads and DMs differ from the tgseek chat id). */
+  const messageChannel = new TtlMap<string, string>(7 * 86_400_000, 20_000);
+  const interactions = new TtlMap<string, { token: string; applicationId: string }>(14 * 60_000);
+  const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
+  const admins = new Map<string, Set<string>>();
+  let me: DUser | undefined;
+  let applicationId: string | undefined;
+  let running = false;
+  let stopper: AbortController | undefined;
+  let loop: Promise<void> | undefined;
+  let aliasSeq = 0;
+
+  const intents = INTENT.GUILDS | INTENT.GUILD_MESSAGES | INTENT.DIRECT_MESSAGES | INTENT.GUILD_MODERATION
+    | (config.memberIntent ? INTENT.GUILD_MEMBERS : 0) | (config.messageContentIntent ? INTENT.MESSAGE_CONTENT : 0);
+
+  const previews = new DraftPreviews(DRAFT_INTERVAL_MS, async (_chatId, preview) => {
+    const channelId = messageChannel.get(preview.messageId);
+    if (channelId) await rest.delete(`/channels/${channelId}/messages/${preview.messageId}`).catch(() => undefined);
+  });
+
+  function cacheChannel(channel: DChannel, guildId?: string): void {
+    channels.set(channel.id, { ...channel, ...(guildId && !channel.guild_id ? { guild_id: guildId } : {}) });
+  }
+
+  function cacheGuild(guild: DGuild): void {
+    guilds.set(guild.id, { id: guild.id, name: guild.name, owner_id: guild.owner_id, system_channel_id: guild.system_channel_id, roles: guild.roles ?? [] });
+    for (const channel of guild.channels ?? []) cacheChannel(channel, guild.id);
+    for (const thread of guild.threads ?? []) cacheChannel(thread, guild.id);
+  }
+
+  async function resolveChannel(id: string): Promise<DChannel | undefined> {
+    const cached = channels.get(id);
+    if (cached) return cached;
+    try {
+      const channel = await rest.get<DChannel>(`/channels/${id}`);
+      cacheChannel(channel);
+      return channel;
+    } catch (err) {
+      if (err instanceof DiscordApiError && (err.status === 404 || err.status === 403 || err.code === 10003)) return undefined;
+      throw err;
+    }
+  }
+
+  /** The Discord channel to post into for a tgseek chat id (a channel, or a DM peer's user id). */
+  async function targetChannel(chatId: string, threadId?: string): Promise<string> {
+    if (threadId) return threadId;
+    const dm = dmChannels.get(chatId);
+    if (dm) return dm;
+    if (await resolveChannel(chatId)) return chatId;
+    const created = await rest.post<DChannel>("/users/@me/channels", { recipient_id: chatId });
+    dmChannels.set(chatId, created.id);
+    cacheChannel(created);
+    return created.id;
+  }
+
+  async function guildOf(chatId: string): Promise<DGuild> {
+    const channel = await resolveChannel(chatId);
+    const guildId = channel?.guild_id;
+    if (!guildId) throw new Error(`channel ${chatId} is not in a server`);
+    let guild = guilds.get(guildId);
+    if (!guild) {
+      const fetched = await rest.get<DGuild>(`/guilds/${guildId}`);
+      cacheGuild(fetched);
+      guild = guilds.get(guildId)!;
+    }
+    return guild;
+  }
+
+  function rolePermissions(guild: DGuild, roleIds: readonly string[]): bigint {
+    const roles = new Map((guild.roles ?? []).map((r: DRole) => [r.id, BigInt(r.permissions)]));
+    let perms = roles.get(guild.id) ?? 0n; // @everyone
+    for (const id of roleIds) perms |= roles.get(id) ?? 0n;
+    return perms;
+  }
+
+  function isAdmin(guild: DGuild, userId: string, roleIds: readonly string[]): boolean {
+    return guild.owner_id === userId || (rolePermissions(guild, roleIds) & ADMIN_PERMS) !== 0n;
+  }
+
+  function imageLoader(attachment: DAttachment): InboundImage {
+    return {
+      mime: attachment.content_type ?? "image/png",
+      size: attachment.size,
+      async load(signal) {
+        const res = await ctx.http.fetch(attachment.url, { signal });
+        if (!res.ok) throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
+        return readCapped(res, MAX_IMAGE_BYTES);
+      },
+    };
+  }
+
+  const normalizeCtx = (): DiscordNormalizeContext => ({
+    instanceId: ctx.instanceId,
+    selfId: me?.id,
+    channel: (id) => channels.get(id),
+    guildName: (id) => guilds.get(id)?.name,
+    image: imageLoader,
+    resolveData: (data) => (data.startsWith("x:") ? aliases.get(data) : undefined),
+  });
+
+  function customId(data: string): string {
+    if (data.length <= MAX_CUSTOM_ID) return data;
+    const alias = `x:${(++aliasSeq).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    aliases.set(alias, data);
+    return alias;
+  }
+
+  function components(buttons: ButtonRows | undefined): unknown[] | undefined {
+    if (buttons === undefined) return undefined;
+    return buttons.slice(0, 5).map((row) => ({
+      type: 1,
+      components: row.slice(0, 5).flatMap((b): unknown[] => {
+        const label = b.text.slice(0, 80) || "·";
+        if (b.url) return [{ type: 2, style: 5, label, url: b.url }];
+        if (b.data !== undefined) return [{ type: 2, style: row.length === 1 ? 1 : 2, label, custom_id: customId(b.data) }];
+        return [];
+      }),
+    })).filter((row) => row.components.length > 0);
+  }
+
+  const content = (message: OutboundMessage) => message.text.slice(0, MAX_MESSAGE) || "\u200b";
+
+  async function welcomeChannel(guildId: string): Promise<string | undefined> {
+    if (config.verifyChannelId) return config.verifyChannelId;
+    return guilds.get(guildId)?.system_channel_id ?? undefined;
+  }
+
+  async function onMemberChange(kind: "joined" | "left", guildId: string, user: DUser): Promise<void> {
+    const chatId = await welcomeChannel(guildId);
+    if (!chatId) {
+      ctx.log.debug("discord member event without a verification channel", { guildId });
+      return;
+    }
+    const guild = guilds.get(guildId);
+    const channel = channels.get(chatId);
+    await inbound.emit({
+      type: "member",
+      event: {
+        instanceId: ctx.instanceId,
+        platform: PLATFORM,
+        chatId,
+        chatType: "group",
+        chatTitle: `${guild?.name ?? guildId} #${channel?.name ?? chatId}`,
+        chatUsername: null,
+        kind,
+        user: { id: user.id, name: displayName(user), username: user.username, isBot: Boolean(user.bot), kind: "user" },
+        timestampMs: Date.now(),
+      },
+    });
+  }
+
+  async function acknowledge(interaction: DInteraction): Promise<void> {
+    await rest.post(`/interactions/${interaction.id}/${interaction.token}/callback`, { type: 6 }, { noAuth: true });
+  }
+
+  /** Handles a button press: remembers the token for follow-ups, then reports it to the core. */
+  async function onInteraction(interaction: DInteraction, viaGateway: boolean): Promise<void> {
+    if (interaction.channel) cacheChannel(interaction.channel, interaction.guild_id);
+    // A thread unknown to the cache must resolve to its parent channel before the press is attributed.
+    else if (interaction.guild_id && interaction.channel_id && !channels.has(interaction.channel_id)) await resolveChannel(interaction.channel_id).catch(() => undefined);
+    const action = normalizeInteraction(interaction, normalizeCtx());
+    if (!action) return;
+    if (interaction.message) messageChannel.set(interaction.message.id, interaction.channel_id ?? interaction.message.channel_id);
+    if (!interaction.guild_id && interaction.channel_id) dmChannels.set(action.user.id, interaction.channel_id);
+    interactions.set(interaction.id, { token: interaction.token, applicationId: interaction.application_id });
+    // A gateway interaction must be acknowledged over REST within 3 s; a webhook one is answered in the HTTP response.
+    if (viaGateway) await acknowledge(interaction).catch((err) => ctx.log.warn("discord interaction ack failed", { err: errorMessage(err) }));
+    await inbound.emit({ type: "action", action });
+  }
+
+  async function onDispatch(type: string, data: unknown): Promise<void> {
+    switch (type) {
+      case "READY": {
+        const d = data as { user: DUser; application?: { id: string }; guilds?: DGuild[] };
+        me = d.user;
+        applicationId = d.application?.id ?? applicationId;
+        return;
+      }
+      case "GUILD_CREATE":
+      case "GUILD_UPDATE":
+        cacheGuild(data as DGuild);
+        return;
+      case "GUILD_DELETE":
+        if (!(data as DGuild).unavailable) guilds.delete((data as DGuild).id);
+        return;
+      case "GUILD_ROLE_CREATE":
+      case "GUILD_ROLE_UPDATE": {
+        const d = data as { guild_id: string; role: DRole };
+        const guild = guilds.get(d.guild_id);
+        if (guild) guild.roles = [...(guild.roles ?? []).filter((r) => r.id !== d.role.id), d.role];
+        return;
+      }
+      case "CHANNEL_CREATE":
+      case "CHANNEL_UPDATE":
+      case "THREAD_CREATE":
+      case "THREAD_UPDATE":
+        cacheChannel(data as DChannel);
+        return;
+      case "CHANNEL_DELETE":
+      case "THREAD_DELETE":
+        channels.delete((data as DChannel).id);
+        return;
+      case "THREAD_LIST_SYNC":
+        for (const thread of (data as { threads?: DChannel[] }).threads ?? []) cacheChannel(thread);
+        return;
+      case "MESSAGE_CREATE":
+      case "MESSAGE_UPDATE": {
+        const msg = data as DMessage;
+        if (!msg.author || (type === "MESSAGE_UPDATE" && msg.content === undefined)) return;
+        if (msg.guild_id && !channels.has(msg.channel_id)) await resolveChannel(msg.channel_id).catch(() => undefined);
+        if (!msg.guild_id) dmChannels.set(msg.author.id, msg.channel_id);
+        messageChannel.set(msg.id, msg.channel_id);
+        const message = normalizeMessage(msg, normalizeCtx(), type === "MESSAGE_UPDATE");
+        if (message) await inbound.emit({ type: "message", message });
+        return;
+      }
+      case "GUILD_MEMBER_ADD": {
+        const d = data as DMember & { guild_id: string; user: DUser };
+        if (d.user.id !== me?.id) await onMemberChange("joined", d.guild_id, d.user);
+        return;
+      }
+      case "GUILD_MEMBER_REMOVE": {
+        const d = data as { guild_id: string; user: DUser };
+        if (d.user.id !== me?.id) await onMemberChange("left", d.guild_id, d.user);
+        return;
+      }
+      case "GUILD_MEMBER_UPDATE": {
+        const d = data as DMember & { guild_id: string; user: DUser };
+        const guild = guilds.get(d.guild_id);
+        if (!guild) return;
+        const set = admins.get(d.guild_id) ?? new Set<string>();
+        admins.set(d.guild_id, set);
+        const now = isAdmin(guild, d.user.id, d.roles);
+        if (now === set.has(d.user.id)) return;
+        if (now) set.add(d.user.id);
+        else set.delete(d.user.id);
+        const chatId = await welcomeChannel(d.guild_id);
+        if (!chatId) return;
+        await inbound.emit({
+          type: "member",
+          event: {
+            instanceId: ctx.instanceId, platform: PLATFORM, chatId, chatType: "group", chatTitle: guild.name, chatUsername: null,
+            kind: "updated", user: { id: d.user.id, name: displayName(d.user, d.nick), username: d.user.username, isBot: Boolean(d.user.bot) },
+            adminChanged: true, timestampMs: Date.now(),
+          },
+        });
+        return;
+      }
+      case "INTERACTION_CREATE":
+        await onInteraction(data as DInteraction, true);
+        return;
+      default:
+        return;
+    }
+  }
+
+  async function postMessage(channelId: string, body: Record<string, unknown>): Promise<string> {
+    const sent = await rest.post<DMessage>(`/channels/${channelId}/messages`, body);
+    messageChannel.set(sent.id, channelId);
+    return sent.id;
+  }
+
+  const port: ChannelMessagePort = {
+    get identity() {
+      return me
+        ? { platform: PLATFORM, id: me.id, name: displayName(me), username: me.username }
+        : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
+    },
+
+    async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
+      const channelId = await targetChannel(chatId, opts.threadId);
+      const rows = components(opts.buttons);
+      const preview = previews.take(chatId, opts.threadId);
+      if (preview) {
+        try {
+          await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
+          return preview.messageId;
+        } catch (err) {
+          ctx.log.debug("discord preview adoption failed", { err: errorMessage(err) });
+          await rest.delete(`/channels/${channelId}/messages/${preview.messageId}`).catch(() => undefined);
+        }
+      }
+      return postMessage(channelId, {
+        content: content(message),
+        allowed_mentions: { parse: ["users"], replied_user: false },
+        flags: SUPPRESS_EMBEDS | (opts.silent ? SUPPRESS_NOTIFICATIONS : 0),
+        ...(opts.replyTo ? { message_reference: { message_id: opts.replyTo, fail_if_not_exists: false } } : {}),
+        ...(rows?.length ? { components: rows } : {}),
+      });
+    },
+
+    async edit(chatId, messageId, message, opts = {}) {
+      const channelId = messageChannel.get(messageId) ?? (await targetChannel(chatId));
+      const rows = components(opts.buttons);
+      await rest.patch(`/channels/${channelId}/messages/${messageId}`, { content: content(message), ...(rows !== undefined ? { components: rows } : {}) });
+    },
+
+    async deleteMessage(chatId, messageId) {
+      try {
+        const channelId = messageChannel.get(messageId) ?? (await targetChannel(chatId));
+        await rest.delete(`/channels/${channelId}/messages/${messageId}`);
+        return true;
+      } catch (err) {
+        ctx.log.debug("discord delete failed", { err: errorMessage(err) });
+        return false;
+      }
+    },
+
+    async sendDocument(chatId, file, caption, opts = {}) {
+      const channelId = await targetChannel(chatId, opts.threadId);
+      const form = new FormData();
+      form.set("payload_json", JSON.stringify({
+        ...(caption ? { content: caption.slice(0, MAX_MESSAGE) } : {}),
+        attachments: [{ id: 0, filename: file.name }],
+        allowed_mentions: { parse: [] },
+        ...(opts.replyTo ? { message_reference: { message_id: opts.replyTo, fail_if_not_exists: false } } : {}),
+      }));
+      form.set("files[0]", new Blob([file.bytes as BlobPart]), file.name);
+      const sent = await rest.request<DMessage>("POST", `/channels/${channelId}/messages`, { form });
+      messageChannel.set(sent.id, channelId);
+      return sent.id;
+    },
+
+    async sendTyping(chatId, threadId) {
+      try {
+        await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`);
+      } catch { /* best effort */ }
+    },
+
+    messageLink(chat: ChannelChatInfo, messageId: string) {
+      const channelId = messageChannel.get(messageId) ?? (chat.chatType === "private" ? dmChannels.get(chat.chatId) : chat.chatId);
+      if (!channelId) return null;
+      const guildId = channels.get(channelId)?.guild_id;
+      return `https://discord.com/channels/${guildId ?? "@me"}/${channelId}/${messageId}`;
+    },
+
+    directory: {
+      async lookupChat(query) {
+        const channel = /^\d{15,22}$/.test(query) ? await resolveChannel(query).catch(() => undefined) : undefined;
+        if (!channel) return null;
+        const guild = channel.guild_id ? guilds.get(channel.guild_id) : undefined;
+        return { chatId: channel.id, chatType: channel.type === CHANNEL.DM ? "private" : "group", title: `${guild?.name ? `${guild.name} ` : ""}#${channel.name ?? channel.id}` };
+      },
+      async getMember(chatId, userId, signal) {
+        const guild = await guildOf(chatId);
+        try {
+          const member = await rest.get<DMember & { user: DUser }>(`/guilds/${guild.id}/members/${userId}`, { signal });
+          return memberOf(guild, member);
+        } catch (err) {
+          if (err instanceof DiscordApiError && err.status === 404) return { id: userId, name: userId, isBot: false, status: "left" };
+          throw err;
+        }
+      },
+      async listAdministrators(chatId) {
+        const guild = await guildOf(chatId);
+        const out: ChannelMember[] = [];
+        let after = "0";
+        for (let page = 0; page < 10; page++) {
+          const batch = await rest.get<Array<DMember & { user: DUser }>>(`/guilds/${guild.id}/members?limit=1000&after=${after}`);
+          for (const member of batch) {
+            if (isAdmin(guild, member.user.id, member.roles)) out.push(memberOf(guild, member));
+          }
+          if (batch.length < 1000) break;
+          after = batch[batch.length - 1]!.user.id;
+        }
+        admins.set(guild.id, new Set(out.map((m) => m.id)));
+        return out;
+      },
+    },
+  };
+
+  function memberOf(guild: DGuild, member: DMember & { user: DUser }): ChannelMember {
+    const timedOut = member.communication_disabled_until ? Date.parse(member.communication_disabled_until) > Date.now() : false;
+    const quarantined = config.quarantineRoleId ? member.roles.includes(config.quarantineRoleId) : false;
+    const status: ChannelMember["status"] = guild.owner_id === member.user.id ? "owner"
+      : isAdmin(guild, member.user.id, member.roles) ? "admin"
+        : timedOut || quarantined ? "restricted" : "member";
+    return { id: member.user.id, name: displayName(member.user, member.nick), username: member.user.username, isBot: Boolean(member.user.bot), status };
+  }
+
+  const modPort: DiscordModeration = {
+    async mute(chatId, userId, untilMs) {
+      const guild = await guildOf(chatId);
+      if (config.quarantineRoleId) {
+        await rest.put(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, undefined, { reason: "tgseek: mute" });
+        return;
+      }
+      const until = Math.min(untilMs ?? Date.now() + MAX_TIMEOUT_MS, Date.now() + MAX_TIMEOUT_MS);
+      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: new Date(until).toISOString() }, { reason: "tgseek: mute" });
+    },
+    async unmute(chatId, userId) {
+      const guild = await guildOf(chatId);
+      if (config.quarantineRoleId) {
+        await rest.delete(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, { reason: "tgseek: unmute" });
+        return;
+      }
+      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
+    },
+    async ban(chatId, userId, opts = {}) {
+      const guild = await guildOf(chatId);
+      // Discord bans are permanent; `untilMs` cannot be honoured by the platform.
+      if (opts.untilMs) ctx.log.info("discord bans have no expiry; banning permanently", { userId });
+      await rest.put(`/guilds/${guild.id}/bans/${userId}`, { delete_message_seconds: opts.revokeMessages ? 604_800 : 0 }, { reason: "tgseek: ban" });
+    },
+    async unban(chatId, userId) {
+      const guild = await guildOf(chatId);
+      await rest.delete(`/guilds/${guild.id}/bans/${userId}`, { reason: "tgseek: unban" });
+    },
+    async kick(chatId, userId) {
+      const guild = await guildOf(chatId);
+      await rest.delete(`/guilds/${guild.id}/members/${userId}`, { reason: "tgseek: kick" });
+    },
+    async lockChat(chatId, mode) {
+      const guild = await guildOf(chatId);
+      const channel = await rest.get<DChannel>(`/channels/${chatId}`);
+      const previous = channel.permission_overwrites?.find((o) => o.id === guild.id) ?? null;
+      const deny = BigInt(previous?.deny ?? "0") | (mode === "all"
+        ? PERM.SEND_MESSAGES | PERM.SEND_MESSAGES_IN_THREADS | PERM.CREATE_PUBLIC_THREADS | PERM.CREATE_PRIVATE_THREADS
+        : PERM.EMBED_LINKS | PERM.ATTACH_FILES);
+      const allow = BigInt(previous?.allow ?? "0") & ~deny;
+      await rest.put(`/channels/${chatId}/permissions/${guild.id}`, { type: 0, allow: allow.toString(), deny: deny.toString() }, { reason: "tgseek: lock" });
+      return { overwrite: previous };
+    },
+    async unlockChat(chatId, snapshot) {
+      const guild = await guildOf(chatId);
+      const previous = (snapshot as { overwrite?: { allow: string; deny: string } | null } | null)?.overwrite ?? null;
+      if (previous) await rest.put(`/channels/${chatId}/permissions/${guild.id}`, { type: 0, allow: previous.allow, deny: previous.deny }, { reason: "tgseek: unlock" });
+      else await rest.delete(`/channels/${chatId}/permissions/${guild.id}`, { reason: "tgseek: unlock" });
+    },
+    async pin(chatId, messageId) {
+      const channelId = messageChannel.get(messageId) ?? chatId;
+      await rest.put(`/channels/${channelId}/pins/${messageId}`, undefined, { reason: "tgseek: pin" });
+    },
+    async unpin(chatId, messageId) {
+      const channelId = messageChannel.get(messageId) ?? chatId;
+      await rest.delete(`/channels/${channelId}/pins/${messageId}`, { reason: "tgseek: unpin" });
+    },
+  };
+
+  const gateway = new DiscordGateway({
+    token,
+    intents,
+    resolveUrl: async () => (await rest.get<{ url: string }>("/gateway/bot")).url,
+    socket: { hosts: ["gateway.discord.gg", "*.discord.gg"], proxyMode: ctx.proxyMode },
+    onDispatch,
+    onStatus: (status) => ctx.reportStatus({ ...status, ...(me ? { account: me.username } : {}) }),
+    log: ctx.log,
+    ...(deps.connect ? { connect: deps.connect } : {}),
+  });
+
+  const adapter: ChannelAdapter = {
+    port,
+    modPort,
+    interactionPort: {
+      async answerAction(actionId, textValue) {
+        const interaction = interactions.get(actionId);
+        if (!interaction || !textValue) return;
+        await rest.post(`/webhooks/${interaction.applicationId}/${interaction.token}`, { content: textValue.slice(0, MAX_MESSAGE), flags: EPHEMERAL }, { noAuth: true });
+      },
+    },
+    ...(config.streaming ? {
+      streamPort: {
+        async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
+          if (!previews.due(chatId, opts.threadId, draftId)) return true;
+          const body = `${message.text.slice(0, MAX_MESSAGE - 2)} ▌`;
+          const existing = previews.get(chatId, opts.threadId);
+          if (existing && existing.draftId === draftId) {
+            if (existing.lastText === body) return true;
+            existing.lastEditAt = Date.now();
+            existing.lastText = body;
+            await rest.patch(`/channels/${messageChannel.get(existing.messageId) ?? chatId}/messages/${existing.messageId}`, { content: body }, { signal: opts.signal });
+            return true;
+          }
+          const channelId = await targetChannel(chatId, opts.threadId);
+          const messageId = await postMessage(channelId, { content: body, flags: SUPPRESS_EMBEDS, allowed_mentions: { parse: [] } });
+          previews.put(chatId, opts.threadId, { messageId, draftId, lastEditAt: Date.now(), lastText: body });
+          return true;
+        },
+      },
+    } : {}),
+
+    isRunning: () => running,
+
+    async start(sink) {
+      inbound.attach(sink);
+      stopper = new AbortController();
+      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
+      const ready = gateway.ready();
+      loop = gateway.run(signal);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([ready, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Discord gateway did not become ready within 60 s")), 60_000);
+        })]);
+      } catch (err) {
+        stopper.abort(err);
+        gateway.close();
+        await loop.catch(() => undefined);
+        loop = undefined;
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+      running = true;
+    },
+
+    async stop() {
+      running = false;
+      stopper?.abort(new Error("instance stopped"));
+      gateway.close();
+      await loop?.catch(() => undefined);
+      loop = undefined;
+      previews.clear();
+      inbound.detach();
+    },
+
+    async handleWebhook(req) {
+      if (!config.publicKey) return text("the Interactions endpoint is not configured for this instance", 404);
+      if (req.method !== "POST") return text("method not allowed", 405);
+      const body = new Uint8Array(await req.arrayBuffer());
+      const ok = await verifyInteraction(config.publicKey, req.headers.get("x-signature-ed25519") ?? "", req.headers.get("x-signature-timestamp") ?? "", body);
+      if (!ok) return text("invalid request signature", 401);
+      let interaction: DInteraction;
+      try {
+        interaction = JSON.parse(new TextDecoder().decode(body)) as DInteraction;
+      } catch {
+        return text("invalid JSON", 400);
+      }
+      if (interaction.type === 1) return json({ type: 1 });
+      if (interaction.type === 3) {
+        // The HTTP response is the acknowledgement (deferred update); the core handles the press in the background.
+        void onInteraction(interaction, false).catch((err) => ctx.log.warn("discord interaction failed", { err: errorMessage(err) }));
+        return json({ type: 6 });
+      }
+      return json({ type: 4, data: { content: "This command is not handled by tgseek.", flags: EPHEMERAL } });
+    },
+  };
+
+  return adapter;
+}
+
+export const discordDriver = defineChannelDriver<DiscordConfig>({
+  platform: PLATFORM,
+  name: "Discord",
+  description: "Discord bot: Gateway WebSocket and Interactions endpoint, streaming edits, buttons, join verification, moderation and threads.",
+  capabilities: CAPABILITIES,
+  instanceConfigSchema: DiscordConfig,
+  createInstance: (ctx) => createDiscordInstance(ctx),
+});
+
+export default definePlugin({
+  id: "channel-discord",
+  name: "Discord",
+  description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification and moderation.",
+  version: "1.0.0",
+  risk: "elevated",
+  category: "channel",
+  permissions: {
+    channel: [PLATFORM],
+    network: ["discord.com", "*.discord.gg", "gateway.discord.gg", "cdn.discordapp.com", "media.discordapp.net"],
+    secrets: ["discord_bot_token"],
+    storage: [],
+  },
+  setup(api) {
+    api.channel(discordDriver);
+  },
+});

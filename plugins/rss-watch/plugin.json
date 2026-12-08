@@ -1,34 +1,25 @@
 {
-  "schemaVersion": 1,
-  "version": "1.0.0",
-  "kind": "plugin",
+  "schemaVersion": 2,
   "id": "rss-watch",
-  "name": "RSS Watch",
-  "description": "Follow new Hacker News items through HNRSS.",
+  "kind": "plugin",
+  "version": "2.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "standard",
   "category": "monitoring",
-  "risk": "safe",
-  "domains": [
-    "hnrss.org"
-  ],
-  "playbooks": [
-    {
-      "id": "rss-watch",
-      "title": "RSS Watch",
-      "description": "Report new items in the selected Hacker News feed.",
-      "collector": "rss-feed",
-      "setup": {
-        "defaultCron": "0 9 * * *",
-        "fields": {
-          "feed": {
-            "label": "Hacker News feed",
-            "choices": [
-              "frontpage",
-              "newest"
-            ]
-          }
-        }
-      },
-      "url": "https://hnrss.org/{feed}"
-    }
-  ]
+  "name": "RSS Watch",
+  "description": "Follow any RSS or Atom feed and report new entries.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [],
+    "network": [
+      "*"
+    ],
+    "secrets": [],
+    "automation": [
+      "playbook:rss-watch"
+    ]
+  }
 }

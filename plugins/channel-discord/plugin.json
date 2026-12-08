@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "id": "channel-discord",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "elevated",
+  "category": "channel",
+  "name": "Discord",
+  "description": "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification and moderation.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [
+      "discord"
+    ],
+    "tools": [],
+    "storage": [],
+    "network": [
+      "*.discord.gg",
+      "cdn.discordapp.com",
+      "discord.com",
+      "gateway.discord.gg",
+      "media.discordapp.net"
+    ],
+    "secrets": [
+      "discord_bot_token"
+    ],
+    "automation": []
+  }
+}

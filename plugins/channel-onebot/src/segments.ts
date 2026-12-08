@@ -1,0 +1,115 @@
+/**
+ * OneBot v11 message segments: array format and CQ-code strings, both ways.
+ */
+
+export interface Segment {
+  type: string;
+  data: Record<string, string>;
+}
+
+const unescapeCq = (value: string): string =>
+  value.replace(/&#44;/g, ",").replace(/&#91;/g, "[").replace(/&#93;/g, "]").replace(/&amp;/g, "&");
+
+const escapeCqText = (value: string): string => value.replace(/&/g, "&amp;").replace(/\[/g, "&#91;").replace(/\]/g, "&#93;");
+
+const escapeCqParam = (value: string): string => escapeCqText(value).replace(/,/g, "&#44;");
+
+/** Parses a CQ-code string (`hi [CQ:at,qq=123] [CQ:image,file=x.jpg,url=…]`). */
+export function parseCq(message: string): Segment[] {
+  const out: Segment[] = [];
+  const re = /\[CQ:([a-zA-Z0-9_.-]+)((?:,[^,\]]*)*)\]/g;
+  let last = 0;
+  for (const m of message.matchAll(re)) {
+    if (m.index > last) out.push({ type: "text", data: { text: unescapeCq(message.slice(last, m.index)) } });
+    const data: Record<string, string> = {};
+    for (const pair of (m[2] ?? "").split(",").slice(1)) {
+      const eq = pair.indexOf("=");
+      if (eq > 0) data[pair.slice(0, eq)] = unescapeCq(pair.slice(eq + 1));
+    }
+    out.push({ type: m[1]!, data });
+    last = m.index + m[0].length;
+  }
+  if (last < message.length) out.push({ type: "text", data: { text: unescapeCq(message.slice(last)) } });
+  return out;
+}
+
+/** Normalizes the `message` field of an event (array, single segment or CQ string). */
+export function segmentsOf(message: unknown): Segment[] {
+  if (typeof message === "string") return parseCq(message);
+  if (Array.isArray(message)) {
+    return message
+      .filter((s): s is { type: string; data?: Record<string, unknown> } => Boolean(s) && typeof (s as Segment).type === "string")
+      .map((s) => ({ type: s.type, data: Object.fromEntries(Object.entries(s.data ?? {}).map(([k, v]) => [k, v === null || v === undefined ? "" : String(v)])) }));
+  }
+  return [];
+}
+
+export function toCq(segments: Segment[]): string {
+  return segments.map((s) => s.type === "text"
+    ? escapeCqText(s.data.text ?? "")
+    : `[CQ:${s.type}${Object.entries(s.data).map(([k, v]) => `,${k}=${escapeCqParam(v)}`).join("")}]`).join("");
+}
+
+export interface ParsedMessage {
+  text: string;
+  mentionsSelf: boolean;
+  replyId?: string;
+  images: Array<{ url: string; file: string }>;
+  attachments: Array<{ kind: string; name?: string }>;
+}
+
+/** Plain text of a message for the model, with placeholders for media. */
+export function describe(segments: Segment[], selfId: string | undefined, name: (qq: string) => string | undefined = () => undefined): ParsedMessage {
+  let text = "";
+  let mentionsSelf = false;
+  let replyId: string | undefined;
+  const images: ParsedMessage["images"] = [];
+  const attachments: ParsedMessage["attachments"] = [];
+  for (const seg of segments) {
+    switch (seg.type) {
+      case "text": text += seg.data.text ?? ""; break;
+      case "at": {
+        const qq = seg.data.qq ?? "";
+        if (qq === "all") text += "@全体成员";
+        else {
+          if (selfId && qq === selfId) mentionsSelf = true;
+          text += `@${seg.data.name || name(qq) || qq}`;
+        }
+        break;
+      }
+      case "reply": replyId = seg.data.id; break;
+      case "image": {
+        const url = seg.data.url ?? (/^https?:\/\//.test(seg.data.file ?? "") ? seg.data.file! : "");
+        if (url) images.push({ url, file: seg.data.file ?? "" });
+        attachments.push({ kind: "photo" });
+        text += seg.data.summary && seg.data.summary !== "" ? seg.data.summary : "[图片]";
+        break;
+      }
+      case "face": text += "[表情]"; break;
+      case "mface": text += seg.data.summary || "[表情]"; break;
+      case "record": text += "[语音]"; attachments.push({ kind: "voice" }); break;
+      case "video": text += "[视频]"; attachments.push({ kind: "video" }); break;
+      case "file": text += `[文件 ${seg.data.name ?? seg.data.file ?? ""}]`; attachments.push({ kind: "document", ...(seg.data.name ? { name: seg.data.name } : {}) }); break;
+      case "forward": text += "[合并转发]"; break;
+      case "json": case "xml": text += "[卡片]"; break;
+      case "location": text += "[位置]"; break;
+      case "share": text += `[链接 ${seg.data.title ?? ""} ${seg.data.url ?? ""}]`; break;
+      case "poke": text += "[戳一戳]"; break;
+      case "dice": case "rps": text += "[互动表情]"; break;
+      default: break;
+    }
+  }
+  return { text: text.trim(), mentionsSelf, ...(replyId ? { replyId } : {}), images, attachments };
+}
+
+const FULL_WIDTH_DIGITS = "０１２３４５６７８９";
+
+/** `1`–`9` (half or full width, optional trailing `.`/`、`) → the 1-based number; null otherwise. */
+export function numericChoice(text: string): number | null {
+  const t = text.trim().replace(/[.。、]$/, "");
+  if (t.length !== 1) return null;
+  const half = "0123456789".indexOf(t);
+  const full = FULL_WIDTH_DIGITS.indexOf(t);
+  const n = half >= 0 ? half : full;
+  return n >= 1 ? n : null;
+}

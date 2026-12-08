@@ -1,0 +1,305 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { buildCard, createFeishuInstance, FeishuConfig, parseContent, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
+import { decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
+import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf } from "../plugins/channel-feishu/src/frame.ts";
+import { fromBase64, sha256Hex, toBase64 } from "../lib/common.ts";
+import { toFeishuMarkdown } from "../lib/markdown.ts";
+
+const ENCRYPT_KEY = "test-encrypt-key";
+const VERIFY_TOKEN = "verify-token";
+const BOT = "ou_bot";
+
+let active: Harness<unknown>[] = [];
+afterEach(() => {
+  for (const h of active) h.abort();
+  active = [];
+});
+
+async function encrypt(key: string, plain: string): Promise<string> {
+  const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
+  const aes = await crypto.subtle.importKey("raw", raw, { name: "AES-CBC" }, false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv }, aes, new TextEncoder().encode(plain)));
+  const out = new Uint8Array(16 + data.length);
+  out.set(iv);
+  out.set(data, 16);
+  return toBase64(out);
+}
+
+type Answer = (call: RecordedCall) => unknown;
+
+function setup(config: Partial<FeishuConfig> = {}, answers: Record<string, Answer> = {}) {
+  const parsed = FeishuConfig.parse({ appId: "cli_test", appSecretSecret: "app", ...config });
+  const sockets: FakeSocket[] = [];
+  let seq = 0;
+  const h = harness(parsed, {
+    platform: "feishu",
+    secrets: { app: "app-secret", token: VERIFY_TOKEN, key: ENCRYPT_KEY },
+    route(call) {
+      expect(call.url.host).toBe("open.feishu.cn");
+      const route = `${call.method} ${call.url.pathname}`;
+      for (const [pattern, answer] of Object.entries(answers)) if (new RegExp(`^${pattern}$`).test(route)) return answer(call);
+      if (route === "POST /open-apis/auth/v3/tenant_access_token/internal") return { code: 0, tenant_access_token: "t-1", expire: 7200 };
+      expect(call.headers.get("authorization") ?? "Bearer t-1").toBe("Bearer t-1");
+      if (route === "GET /open-apis/bot/v3/info") return { code: 0, bot: { open_id: BOT, app_name: "Seek" } };
+      if (route === "POST /callback/ws/endpoint") return { code: 0, data: { URL: "wss://msg-frontier.feishu.cn/ws/v2?service_id=7", ClientConfig: { PingInterval: 120 } } };
+      if (route.startsWith("GET /open-apis/contact/v3/users/")) return { code: 0, data: { user: { name: "Ann" } } };
+      if (route === "GET /open-apis/im/v1/chats/oc_p2p") return { code: 0, data: { chat_mode: "p2p", name: "" } };
+      if (route.startsWith("GET /open-apis/im/v1/chats/")) return { code: 0, data: { name: "Lab", owner_id: "ou_owner", chat_mode: "group" } };
+      if (route === "POST /open-apis/im/v1/messages" || /\/reply$/.test(route)) return { code: 0, data: { message_id: `om_${++seq}` } };
+      if (route === "POST /open-apis/cardkit/v1/cards") return { code: 0, data: { card_id: "card_1" } };
+      return { code: 0, data: {} };
+    },
+  });
+  active.push(h as Harness<unknown>);
+  const adapter = createFeishuInstance(h.ctx, {
+    connect: (url) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  return { h, adapter, sockets, routes: () => h.calls.map((c) => `${c.method} ${c.url.pathname}`) };
+}
+
+const receive = (message: Record<string, unknown>, id = "ev1") => ({
+  schema: "2.0",
+  header: { event_id: id, event_type: "im.message.receive_v1", token: VERIFY_TOKEN, app_id: "cli_test" },
+  event: { sender: { sender_id: { open_id: "ou_ann" }, sender_type: "user" }, message: { message_id: "om_in", chat_id: "oc_group", chat_type: "group", create_time: "1700000000000", message_type: "text", content: JSON.stringify({ text: "hi" }), ...message } },
+});
+
+async function post(adapter: any, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  return adapter.handleWebhook(new Request("https://x/webhooks/channel/inst1", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers }));
+}
+
+describe("event crypto", () => {
+  test("decryptEvent reverses Feishu's AES-256-CBC envelope", async () => {
+    const plain = JSON.stringify({ challenge: "c", type: "url_verification" });
+    expect(await decryptEvent(ENCRYPT_KEY, await encrypt(ENCRYPT_KEY, plain))).toBe(plain);
+    await expect(decryptEvent("other", await encrypt(ENCRYPT_KEY, plain))).rejects.toThrow();
+  });
+
+  test("X-Lark-Signature is sha256(timestamp + nonce + key + body)", async () => {
+    const sig = await sha256Hex(`1700000000nonce${ENCRYPT_KEY}{"a":1}`);
+    expect(await verifyLarkSignature(ENCRYPT_KEY, "1700000000", "nonce", '{"a":1}', sig)).toBe(true);
+    expect(await verifyLarkSignature(ENCRYPT_KEY, "1700000000", "nonce", '{"a":2}', sig)).toBe(false);
+  });
+});
+
+describe("events webhook", () => {
+  test("verification token: url_verification and token mismatch", async () => {
+    const { adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    const ok = await post(adapter, { type: "url_verification", challenge: "xyz", token: VERIFY_TOKEN });
+    expect(await ok.json()).toEqual({ challenge: "xyz" });
+    expect((await post(adapter, { type: "url_verification", challenge: "xyz", token: "nope" })).status).toBe(401);
+    expect((await post(adapter, { type: "url_verification", challenge: "xyz" })).status).toBe(401);
+  });
+
+  test("encrypted and signed events; unsigned ones are refused", async () => {
+    const { h, adapter } = setup({ mode: "webhook", encryptKeySecret: "key" });
+    await adapter.start(async (e) => void h.events.push(e));
+    const body = JSON.stringify({ encrypt: await encrypt(ENCRYPT_KEY, JSON.stringify(receive({}, "enc1"))) });
+    const ts = "1700000000";
+    const nonce = "n1";
+    const sig = await sha256Hex(`${ts}${nonce}${ENCRYPT_KEY}${body}`);
+    expect((await post(adapter, body)).status).toBe(401);
+    expect((await post(adapter, body, { "x-lark-request-timestamp": ts, "x-lark-request-nonce": nonce, "x-lark-signature": "0".repeat(64) })).status).toBe(401);
+    expect((await post(adapter, body, { "x-lark-request-timestamp": ts, "x-lark-request-nonce": nonce, "x-lark-signature": sig })).status).toBe(200);
+    const event = await until(() => h.events[0]);
+    expect(event).toMatchObject({ type: "message", message: { chatId: "oc_group", chatType: "group", chatTitle: "Lab", text: "hi", sender: { id: "ou_ann", name: "Ann" } } });
+    await adapter.stop();
+  });
+
+  test("messages: mentions, topics, p2p, images; member joins and bot added", async () => {
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    await adapter.start(async (e) => void h.events.push(e));
+    await post(adapter, receive({
+      message_id: "om_t", root_id: "om_root", thread_id: "omt_1", parent_id: "om_parent", content: JSON.stringify({ text: "@_user_1 look" }),
+      mentions: [{ key: "@_user_1", id: { open_id: BOT }, name: "Seek" }],
+    }, "m1"));
+    await post(adapter, receive({ chat_type: "p2p", chat_id: "oc_p2p", message_type: "image", content: JSON.stringify({ image_key: "img_1" }) }, "m2"));
+    await post(adapter, { schema: "2.0", header: { event_id: "j1", event_type: "im.chat.member.user.added_v1", token: VERIFY_TOKEN },
+      event: { chat_id: "oc_group", name: "Lab", operator_id: { open_id: "ou_owner" }, users: [{ name: "New", user_id: { open_id: "ou_new" } }] } });
+    await post(adapter, { schema: "2.0", header: { event_id: "b1", event_type: "im.chat.member.bot.added_v1", token: VERIFY_TOKEN }, event: { chat_id: "oc_other", name: "Other" } });
+    await until(() => h.events.length === 4);
+    const byType = (kind: string) => h.events.find((e) => (e.message?.chatType ?? e.event?.kind) === kind);
+    expect(byType("group").message).toMatchObject({ text: "@Seek look", mentionsSelf: true, threadId: "om_root", replyTo: { messageId: "om_parent" } });
+    const p2p = byType("private").message;
+    expect(p2p).toMatchObject({ chatId: "ou_ann", text: "[图片]", kind: "media" });
+    expect(p2p.images).toHaveLength(1);
+    expect(byType("joined").event).toMatchObject({ chatId: "oc_group", user: { id: "ou_new", name: "New" }, actor: { id: "ou_owner" } });
+    expect(byType("self_added").event).toMatchObject({ chatId: "oc_other", user: { id: BOT, isBot: true } });
+    // Retried deliveries (same event id) are ignored.
+    await post(adapter, receive({}, "m1"));
+    await Bun.sleep(20);
+    expect(h.events).toHaveLength(4);
+  });
+
+  test("card button: action event and the core's answer as a toast", async () => {
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    await adapter.start(async (e) => {
+      h.events.push(e);
+      if (e.type === "action") setTimeout(() => void adapter.interactionPort!.answerAction(e.action.actionId, "验证通过"), 10);
+    });
+    const res = await post(adapter, { schema: "2.0", header: { event_id: "card1", event_type: "card.action.trigger", token: VERIFY_TOKEN },
+      event: { operator: { open_id: "ou_ann" }, action: { tag: "button", value: { tgseek: "vf:oc_group:ou_ann:1" } }, context: { open_chat_id: "oc_group", open_message_id: "om_q" } } });
+    expect(await res.json()).toEqual({ toast: { type: "info", content: "验证通过" } });
+    expect(h.events[0]).toMatchObject({ type: "action", action: { actionId: "card1", chatId: "oc_group", data: "vf:oc_group:ou_ann:1", messageId: "om_q" } });
+  });
+});
+
+describe("long connection (protobuf frames)", () => {
+  test("frames round-trip", () => {
+    const frame = { seqId: 2n ** 40n, logId: 7n, service: 3, method: FRAME_DATA, headers: [{ key: "type", value: "event" }], payload: new TextEncoder().encode("{}") };
+    const back = decodeFrame(encodeFrame(frame));
+    expect(back.seqId).toBe(2n ** 40n);
+    expect(back.service).toBe(3);
+    expect(headerOf(back, "type")).toBe("event");
+    expect(new TextDecoder().decode(back.payload)).toBe("{}");
+  });
+
+  test("connects, pings, acks events (multi-part) and answers card frames", async () => {
+    const { h, adapter, sockets } = setup();
+    const started = adapter.start(async (e) => {
+      h.events.push(e);
+      if (e.type === "action") void adapter.interactionPort!.answerAction(e.action.actionId, "ok");
+    });
+    const ws = await until(() => sockets[0]);
+    expect(ws.url).toContain("service_id=7");
+    ws.open();
+    await started;
+    const ping = decodeFrame(ws.sent[0] as Uint8Array);
+    expect(ping.method).toBe(FRAME_CONTROL);
+    expect(headerOf(ping, "type")).toBe("ping");
+    expect(ping.service).toBe(7);
+
+    const payload = new TextEncoder().encode(JSON.stringify(receive({}, "ws1")));
+    const half = Math.floor(payload.length / 2);
+    const part = (seq: number, bytes: Uint8Array) => encodeFrame({ seqId: 1n, logId: 1n, service: 7, method: FRAME_DATA,
+      headers: [{ key: "type", value: "event" }, { key: "message_id", value: "mid" }, { key: "sum", value: "2" }, { key: "seq", value: String(seq) }], payload: bytes });
+    ws.receive(part(1, payload.subarray(half)));
+    ws.receive(part(0, payload.subarray(0, half)));
+    const event = await until(() => h.events[0]);
+    expect(event).toMatchObject({ type: "message", message: { text: "hi" } });
+    const ack = decodeFrame(ws.sent.at(-1) as Uint8Array);
+    expect(JSON.parse(new TextDecoder().decode(ack.payload)).code).toBe(200);
+    expect(headerOf(ack, "biz_rt")).toBeDefined();
+
+    const card = JSON.stringify({ schema: "2.0", header: { event_id: "c2", event_type: "card.action.trigger" },
+      event: { operator: { open_id: "ou_ann" }, action: { value: { tgseek: "act:t" } }, context: { open_chat_id: "oc_group" } } });
+    ws.receive(encodeFrame({ seqId: 2n, logId: 2n, service: 7, method: FRAME_DATA, headers: [{ key: "type", value: "card" }], payload: new TextEncoder().encode(card) }));
+    const reply = await until(() => {
+      const last = decodeFrame(ws.sent.at(-1) as Uint8Array);
+      return headerOf(last, "type") === "card" ? last : null;
+    });
+    const data = JSON.parse(new TextDecoder().decode(fromBase64(JSON.parse(new TextDecoder().decode(reply.payload)).data)));
+    expect(data).toEqual({ toast: { type: "info", content: "ok" } });
+    await adapter.stop();
+  });
+
+  test("a proxy-only instance refuses the WebSocket (fails closed)", async () => {
+    const h = harness(FeishuConfig.parse({ appId: "cli_x", appSecretSecret: "app" }), {
+      secrets: { app: "s" }, proxyMode: "proxy",
+      route: (call) => call.url.pathname.endsWith("/bot/v3/info") ? { code: 0, bot: { open_id: BOT } }
+        : call.url.pathname.endsWith("/ws/endpoint") ? { code: 0, data: { URL: "wss://msg-frontier.feishu.cn/ws/v2" } }
+          : { code: 0, tenant_access_token: "t", expire: 7200 },
+    });
+    active.push(h as Harness<unknown>);
+    const adapter = createFeishuInstance(h.ctx);
+    await expect(adapter.start(() => undefined)).rejects.toThrow(/proxy/);
+  });
+});
+
+describe("outbound", () => {
+  test("markdown → post, plain → text, buttons → card; replies and topics", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.send("oc_group", { text: "_hi_ ||secret||", format: "markdown" });
+    await adapter.port.send("ou_ann", { text: "plain", format: "plain" });
+    await adapter.port.send("oc_group", { text: "pick", format: "markdown" }, { replyTo: "om_q", threadId: "om_root", buttons: [[{ text: "1", data: "vf:a:b:1" }, { text: "Web", url: "https://x.io" }]] });
+    const sends = h.callsTo("/open-apis/im/v1/messages");
+    expect(sends[0]!.url.searchParams.get("receive_id_type")).toBe("chat_id");
+    expect(sends[0]!.body.msg_type).toBe("post");
+    expect(JSON.parse(sends[0]!.body.content)).toEqual({ zh_cn: { content: [[{ tag: "md", text: "*hi* secret" }]] } });
+    expect(sends[1]!.url.searchParams.get("receive_id_type")).toBe("open_id");
+    expect(sends[1]!.body).toMatchObject({ receive_id: "ou_ann", msg_type: "text" });
+    const reply = h.callsTo("/om_q/reply")[0]!;
+    expect(reply.body.msg_type).toBe("interactive");
+    expect(reply.body.reply_in_thread).toBe(true);
+    const card = JSON.parse(reply.body.content);
+    const columns = card.body.elements[1].columns;
+    expect(columns[0].elements[0].behaviors[0]).toEqual({ type: "callback", value: { tgseek: "vf:a:b:1" } });
+    expect(columns[1].elements[0].behaviors[0]).toEqual({ type: "open_url", default_url: "https://x.io" });
+  });
+
+  test("CardKit streaming: card entity, element content updates, final card", async () => {
+    const { h, adapter } = setup();
+    expect(await adapter.streamPort!.sendDraft("oc_group", 1, { text: "par", format: "markdown" })).toBe(true);
+    expect(h.callsTo("/cardkit/v1/cards")[0]!.body.type).toBe("card_json");
+    const delivered = h.callsTo("/open-apis/im/v1/messages")[0]!;
+    expect(JSON.parse(delivered.body.content)).toEqual({ type: "card", data: { card_id: "card_1" } });
+    await Bun.sleep(380);
+    await adapter.streamPort!.sendDraft("oc_group", 1, { text: "partial", format: "markdown" });
+    const stream = h.callsTo("/cards/card_1/elements/md/content")[0]!;
+    expect(stream.body).toEqual({ content: "partial", sequence: 1 });
+    const id = await adapter.port.send("oc_group", { text: "final", format: "markdown" });
+    expect(id).toBe("om_1");
+    const final = h.calls.filter((c) => c.method === "PUT" && c.url.pathname === "/open-apis/cardkit/v1/cards/card_1")[0]!;
+    expect(final.body.sequence).toBe(2);
+    expect(JSON.parse(final.body.card.data).body.elements[0].content).toBe("final");
+  });
+
+  test("without CardKit the draft falls back to card edits", async () => {
+    const { h, adapter } = setup({}, { "POST /open-apis/cardkit/v1/cards": () => ({ code: 99991672, msg: "no permission" }) });
+    await adapter.streamPort!.sendDraft("oc_group", 1, { text: "a", format: "markdown" });
+    expect(JSON.parse(h.callsTo("/open-apis/im/v1/messages")[0]!.body.content).body.elements[0].content).toBe("a ▌");
+    await adapter.port.send("oc_group", { text: "done", format: "markdown" });
+    expect(h.calls.at(-1)!.method).toBe("PATCH");
+  });
+
+  test("helpers", () => {
+    expect(parseContent("post", JSON.stringify({ zh_cn: { title: "T", content: [[{ tag: "text", text: "a " }, { tag: "a", text: "l", href: "https://x" }], [{ tag: "img", image_key: "k" }]] } })))
+      .toEqual({ text: "T\na l (https://x)\n[图片]", imageKeys: ["k"], files: [] });
+    expect(toFeishuMarkdown("`_x_` _y_")).toBe("`_x_` *y*");
+    expect((buildCard("x", undefined, true).config as Record<string, unknown>).streaming_mode).toBe(true);
+  });
+});
+
+describe("moderation", () => {
+  test("soft mute recalls messages; ban list; lock via moderation setting; pins", async () => {
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" }, {
+      "GET /open-apis/im/v1/chats/oc_group/moderation": () => ({ code: 0, data: { moderation_setting: "all_members" } }),
+    });
+    await adapter.start(async (e) => void h.events.push(e));
+    const mod = adapter.modPort as FeishuModeration;
+    await mod.mute("oc_group", "ou_ann");
+    await post(adapter, receive({ message_id: "om_spam" }, "s1"));
+    await until(() => h.calls.some((c) => c.method === "DELETE" && c.url.pathname.endsWith("/om_spam")));
+    expect(h.events).toHaveLength(0);
+    await mod.unmute("oc_group", "ou_ann");
+
+    await mod.ban("oc_group", "ou_bad");
+    const removal = h.callsTo("/chats/oc_group/members").at(-1)!;
+    expect(removal.method).toBe("DELETE");
+    expect(removal.body).toEqual({ id_list: ["ou_bad"] });
+    await post(adapter, { schema: "2.0", header: { event_id: "j9", event_type: "im.chat.member.user.added_v1", token: VERIFY_TOKEN },
+      event: { chat_id: "oc_group", users: [{ user_id: { open_id: "ou_bad" } }] } });
+    await until(() => h.callsTo("/chats/oc_group/members").length === 2);
+    expect(h.events).toHaveLength(0);
+
+    const snapshot = await mod.lockChat!("oc_group", "all");
+    expect(h.calls.filter((c) => c.method === "PUT" && c.url.pathname.endsWith("/moderation"))[0]!.body).toEqual({ moderation_setting: "only_owner" });
+    await mod.unlockChat!("oc_group", snapshot);
+    expect(h.calls.filter((c) => c.method === "PUT" && c.url.pathname.endsWith("/moderation"))[1]!.body).toEqual({ moderation_setting: "all_members" });
+    await mod.pin("oc_group", "om_x");
+    expect(h.callsTo("/open-apis/im/v1/pins")[0]!.body).toEqual({ message_id: "om_x" });
+  });
+});
+
+test("an encrypted URL check without a signature decrypts and answers", async () => {
+  const { adapter } = setup({ mode: "webhook", encryptKeySecret: "key" });
+  const body = JSON.stringify({ encrypt: await encrypt(ENCRYPT_KEY, JSON.stringify({ type: "url_verification", challenge: "enc-c" })) });
+  expect(await (await post(adapter, body)).json()).toEqual({ challenge: "enc-c" });
+  const forged = JSON.stringify({ encrypt: toBase64(crypto.getRandomValues(new Uint8Array(48))) });
+  expect((await post(adapter, forged)).status).toBe(401);
+});

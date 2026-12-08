@@ -1,30 +1,25 @@
 {
-  "schemaVersion": 1,
-  "version": "1.0.0",
-  "kind": "plugin",
+  "schemaVersion": 2,
   "id": "release-watch",
+  "kind": "plugin",
+  "version": "2.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "standard",
+  "category": "monitoring",
   "name": "GitHub Release Watch",
   "description": "Report new releases from a public GitHub repository.",
-  "category": "monitoring",
-  "risk": "safe",
-  "domains": [
-    "api.github.com"
-  ],
-  "playbooks": [
-    {
-      "id": "release-watch",
-      "title": "GitHub Release Watch",
-      "description": "Track the latest published release.",
-      "collector": "github-releases",
-      "setup": {
-        "defaultCron": "0 9 * * *",
-        "fields": {
-          "repo": {
-            "label": "GitHub repository",
-            "placeholder": "owner/repository"
-          }
-        }
-      }
-    }
-  ]
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [],
+    "network": [
+      "api.github.com"
+    ],
+    "secrets": [],
+    "automation": [
+      "playbook:release-watch"
+    ]
+  }
 }

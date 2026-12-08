@@ -1,0 +1,17 @@
+{
+  "name": "tgseek-plugins",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "bun run scripts/build-plugins.ts",
+    "check": "bun run scripts/build-plugins.ts --check",
+    "test": "bun test",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
+  }
+}

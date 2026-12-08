@@ -1,0 +1,132 @@
+/**
+ * Discord gateway payloads → tgseek inbound events. Chat ids are channel ids;
+ * a thread (or forum post) is a `threadId` inside its parent channel; a DM's
+ * chat id is the peer's user id (tgseek's DM rule).
+ */
+import type { ChatType, InboundAction, InboundImage, InboundMessage, InboundReplyTarget, InboundSender, StoredAttachment } from "@tgseek/sdk";
+import { isThread, type DAttachment, type DChannel, type DInteraction, type DMessage, type DUser } from "./rest.ts";
+
+export interface DiscordNormalizeContext {
+  instanceId: string;
+  selfId: string | undefined;
+  /** Cached channel (or thread); undefined when unknown. */
+  channel(id: string): DChannel | undefined;
+  guildName(id: string): string | undefined;
+  image(attachment: DAttachment): InboundImage;
+  resolveData?(data: string): string | undefined;
+}
+
+export function displayName(user: DUser, nick?: string | null): string {
+  return nick || user.global_name || user.username || user.id;
+}
+
+export function senderOf(user: DUser, nick?: string | null, webhook = false): InboundSender {
+  return { id: user.id, name: displayName(user, nick), username: user.username, isBot: Boolean(user.bot) || webhook, kind: webhook ? "chat" : "user" };
+}
+
+/** Where a channel id lands in tgseek: the conversation and, for threads, the thread. */
+export function placeOf(channelId: string, ctx: Pick<DiscordNormalizeContext, "channel" | "guildName">, guildId?: string): {
+  chatId: string; threadId?: string; chatType: ChatType; title: string;
+} {
+  const channel = ctx.channel(channelId);
+  const thread = channel && isThread(channel.type) && channel.parent_id ? channel : undefined;
+  const chatId = thread ? thread.parent_id! : channelId;
+  const parent = thread ? ctx.channel(chatId) : channel;
+  const guild = guildId ?? channel?.guild_id;
+  const guildName = guild ? ctx.guildName(guild) : undefined;
+  const name = parent?.name ? `#${parent.name}` : `#${chatId}`;
+  return {
+    chatId,
+    ...(thread ? { threadId: thread.id } : {}),
+    chatType: "group",
+    title: guildName ? `${guildName} ${name}` : name,
+  };
+}
+
+function attachmentsOf(atts: DAttachment[] | undefined): StoredAttachment[] {
+  return (atts ?? []).map((a) => ({ kind: a.content_type?.startsWith("image/") ? "photo" : "document", name: a.filename, ...(a.content_type ? { mime: a.content_type } : {}), size: a.size }));
+}
+
+export function imageAttachments(atts: DAttachment[] | undefined): DAttachment[] {
+  return (atts ?? []).filter((a) => a.content_type?.startsWith("image/") && a.content_type !== "image/svg+xml");
+}
+
+function placeholder(msg: Pick<DMessage, "attachments" | "sticker_items">): string {
+  const atts = msg.attachments ?? [];
+  if (atts.length) return atts.every((a) => a.content_type?.startsWith("image/")) ? "[图片]" : `[文件 ${atts.map((a) => a.filename).join(", ")}]`;
+  if (msg.sticker_items?.length) return `[贴纸 ${msg.sticker_items[0]!.name}]`;
+  return "";
+}
+
+function replyOf(msg: DMessage, ctx: DiscordNormalizeContext): InboundReplyTarget | undefined {
+  const ref = msg.referenced_message;
+  if (!ref || (msg.message_reference?.type ?? 0) !== 0) return undefined;
+  const images = imageAttachments(ref.attachments).map(ctx.image);
+  return {
+    messageId: ref.id,
+    sender: senderOf(ref.author, ref.member?.nick, Boolean(ref.webhook_id)),
+    text: ref.content || placeholder(ref),
+    fromSelf: ref.author.id === ctx.selfId,
+    ...(images.length ? { images } : {}),
+  };
+}
+
+export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, edit: boolean): InboundMessage | null {
+  if (!msg.author || msg.author.id === ctx.selfId) return null;
+  // Only default (0), reply (19) and forwarded messages carry user content.
+  if (msg.type !== undefined && msg.type !== 0 && msg.type !== 19) return null;
+  const forwarded = msg.message_reference?.type === 1 ? msg.message_snapshots?.[0]?.message : undefined;
+  const content = msg.content || forwarded?.content || "";
+  const atts = msg.attachments?.length ? msg.attachments : (forwarded?.attachments ?? []);
+  const text = content || placeholder({ attachments: atts, sticker_items: msg.sticker_items });
+  if (!text) return null;
+  const dm = !msg.guild_id && ctx.channel(msg.channel_id)?.type !== 3;
+  const place = dm
+    ? { chatId: msg.author.id, chatType: "private" as const, title: displayName(msg.author) }
+    : placeOf(msg.channel_id, ctx, msg.guild_id);
+  const images = imageAttachments(atts).map(ctx.image);
+  const replyTo = replyOf(msg, ctx);
+  const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
+  return {
+    instanceId: ctx.instanceId,
+    platform: "discord",
+    chatId: place.chatId,
+    chatType: place.chatType,
+    chatTitle: place.title,
+    chatUsername: null,
+    ...("threadId" in place && place.threadId ? { threadId: place.threadId } : {}),
+    messageId: msg.id,
+    sender: senderOf(msg.author, msg.member?.nick, Boolean(msg.webhook_id)),
+    kind: content ? "text" : "media",
+    text,
+    ...(replyTo ? { replyTo } : {}),
+    ...(forwarded ? { forwardedFrom: { kind: "chat" as const, ...(msg.message_reference?.channel_id ? { chatId: msg.message_reference.channel_id } : {}) } } : {}),
+    mentionsSelf,
+    ...(edit ? { isEdit: true } : {}),
+    ...(images.length ? { images } : {}),
+    ...(atts.length ? { attachments: attachmentsOf(atts) } : {}),
+    timestampMs: Date.parse((edit && msg.edited_timestamp) || msg.timestamp) || Date.now(),
+    raw: msg,
+  };
+}
+
+/** A message-component interaction (button press). */
+export function normalizeInteraction(interaction: DInteraction, ctx: DiscordNormalizeContext): InboundAction | null {
+  if (interaction.type !== 3 || !interaction.data?.custom_id || !interaction.channel_id) return null;
+  const user = interaction.member?.user ?? interaction.user;
+  if (!user) return null;
+  const dm = !interaction.guild_id;
+  const place = dm ? { chatId: user.id, chatType: "private" as const } : placeOf(interaction.channel_id, ctx, interaction.guild_id);
+  const custom = interaction.data.custom_id;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "discord",
+    chatId: place.chatId,
+    chatType: place.chatType,
+    actionId: interaction.id,
+    data: ctx.resolveData?.(custom) ?? custom,
+    ...(interaction.message ? { messageId: interaction.message.id } : {}),
+    user: senderOf(user, interaction.member?.nick),
+    timestampMs: Date.now(),
+  };
+}

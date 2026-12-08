@@ -1,0 +1,378 @@
+/**
+ * Helpers shared by the official channel plugins. Everything here is bundled
+ * into each plugin's single `.mjs` file: it uses only Web APIs (fetch,
+ * WebSocket, Web Crypto, TextEncoder) and the types of `@tgseek/sdk`.
+ */
+import type { ButtonRows, ChannelInstanceContext, InboundEvent, InboundSink } from "@tgseek/sdk";
+
+/** Ids tgseek accepts as chat, user, message and thread ids (no `:` or whitespace). */
+export const RAW_ID_RE = /^[A-Za-z0-9_.@!+=-]{1,128}$/;
+
+export function isRawId(value: unknown): value is string {
+  return typeof value === "string" && RAW_ID_RE.test(value);
+}
+
+/** Resolves after `ms`, or rejects as soon as `signal` aborts. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Exponential backoff with jitter: 1 s, 2 s, 4 s … capped at `maxMs`. */
+export function backoffMs(attempt: number, maxMs = 60_000): number {
+  const base = Math.min(maxMs, 1000 * 2 ** Math.min(attempt, 16));
+  return Math.round(base / 2 + Math.random() * (base / 2));
+}
+
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** A small map whose entries expire; used for button contexts, dedup and draft previews. */
+export class TtlMap<K, V> {
+  private readonly map = new Map<K, { value: V; expiresAt: number }>();
+  constructor(private readonly ttlMs: number, private readonly maxEntries = 5000) {}
+
+  get(key: K): V | undefined {
+    const entry = this.map.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+      this.map.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  has(key: K): boolean {
+    return this.get(key) !== undefined;
+  }
+
+  set(key: K, value: V, ttlMs = this.ttlMs): void {
+    this.map.delete(key);
+    this.map.set(key, { value, expiresAt: Date.now() + ttlMs });
+    while (this.map.size > this.maxEntries) {
+      const oldest = this.map.keys().next().value as K;
+      this.map.delete(oldest);
+    }
+  }
+
+  delete(key: K): boolean {
+    return this.map.delete(key);
+  }
+
+  entries(): Array<[K, V]> {
+    const now = Date.now();
+    const out: Array<[K, V]> = [];
+    for (const [key, entry] of this.map) if (entry.expiresAt > now) out.push([key, entry.value]);
+    return out;
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+}
+
+// ---------------------------------------------------------------- crypto
+
+const encoder = new TextEncoder();
+
+export function utf8(text: string): Uint8Array {
+  return encoder.encode(text);
+}
+
+export function toHex(bytes: ArrayBuffer | Uint8Array): string {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let out = "";
+  for (const b of view) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+export function fromHex(hex: string): Uint8Array | null {
+  if (!/^(?:[0-9a-fA-F]{2})*$/.test(hex)) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+export function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+export function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+/** Constant-time comparison of two strings (length leaks, content does not). */
+export function safeEqual(a: string, b: string): boolean {
+  const x = utf8(a);
+  const y = utf8(b);
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+export async function hmacHex(algorithm: "SHA-1" | "SHA-256", key: string | Uint8Array, data: string | Uint8Array): Promise<string> {
+  const rawKey = typeof key === "string" ? utf8(key) : key;
+  const cryptoKey = await crypto.subtle.importKey("raw", rawKey as BufferSource, { name: "HMAC", hash: algorithm }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", cryptoKey, (typeof data === "string" ? utf8(data) : data) as BufferSource);
+  return toHex(signature);
+}
+
+export async function sha256Hex(data: string | Uint8Array): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", (typeof data === "string" ? utf8(data) : data) as BufferSource));
+}
+
+// ---------------------------------------------------------------- HTTP
+
+/** Reads a request body up to `maxBytes` (the host already caps webhook bodies at 1 MiB). */
+export async function readBody(req: Request, maxBytes = 1024 * 1024): Promise<Uint8Array | null> {
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  return bytes.byteLength > maxBytes ? null : bytes;
+}
+
+export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+}
+
+export function text(body: string, status = 200): Response {
+  return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+
+/** Reads a response with a size cap (images, files). */
+export async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > maxBytes) throw new Error(`file is larger than ${maxBytes} bytes`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > maxBytes) throw new Error(`file is larger than ${maxBytes} bytes`);
+  return bytes;
+}
+
+/** `api.github.com` matches itself, `*.example.com` any subdomain, `*` everything (mirrors the host's rule). */
+export function hostAllowed(patterns: readonly string[], host: string): boolean {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  return patterns.some((pattern) =>
+    pattern === "*" || pattern === name || (pattern.startsWith("*.") && name.endsWith(pattern.slice(1)) && name.length > pattern.length - 1));
+}
+
+// ---------------------------------------------------------------- WebSocket client
+
+export interface SocketOptions {
+  /** Hosts this plugin declared in `permissions.network`; a socket to any other host is refused. */
+  hosts: readonly string[];
+  /** The instance's proxy mode: a WebSocket cannot go through the web proxy, so `proxy` fails closed. */
+  proxyMode: ChannelInstanceContext["proxyMode"];
+  headers?: Record<string, string>;
+  binaryType?: "arraybuffer";
+}
+
+/**
+ * Opens a WebSocket client connection after the same host check the host
+ * applies to `http.fetch`. The SDK has no proxied socket facade, so an
+ * instance whose proxy mode is `proxy` refuses to connect instead of silently
+ * leaving the host directly.
+ */
+export function openSocket(url: string, options: SocketOptions): WebSocket {
+  const target = new URL(url);
+  if (target.protocol !== "wss:" && target.protocol !== "ws:") throw new Error(`unsupported WebSocket scheme: ${target.protocol}`);
+  if (!hostAllowed(options.hosts, target.hostname)) throw new Error(`WebSocket host ${target.hostname} is not in the plugin's network permissions`);
+  if (options.proxyMode === "proxy") {
+    throw new Error("this transport uses a WebSocket, which cannot be routed through the web proxy; set the instance's proxy mode to direct or use the webhook transport");
+  }
+  // Bun accepts `{ headers }` as the second argument of the WebSocket constructor.
+  const socket = options.headers
+    ? new WebSocket(target.href, { headers: options.headers } as unknown as string[])
+    : new WebSocket(target.href);
+  if (options.binaryType) socket.binaryType = options.binaryType;
+  return socket;
+}
+
+/** Resolves when the socket opens; rejects when it closes or errors first. */
+export function socketOpened(socket: WebSocket, signal: AbortSignal, timeoutMs = 20_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => fail(new Error("WebSocket connection timed out")), timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeEventListener("open", onOpen);
+      socket.removeEventListener("error", onError);
+      socket.removeEventListener("close", onClose);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const fail = (err: Error) => {
+      cleanup();
+      try { socket.close(); } catch { /* already closed */ }
+      reject(err);
+    };
+    const onOpen = () => { cleanup(); resolve(); };
+    const onError = () => fail(new Error("WebSocket connection failed"));
+    const onClose = (ev: CloseEvent) => fail(new Error(`WebSocket closed during connect (${ev.code})`));
+    const onAbort = () => fail(new Error("aborted"));
+    socket.addEventListener("open", onOpen);
+    socket.addEventListener("error", onError);
+    socket.addEventListener("close", onClose);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Resolves with the close code once the socket is closed (or the signal aborts). */
+export function socketClosed(socket: WebSocket, signal: AbortSignal): Promise<number> {
+  return new Promise((resolve) => {
+    if (socket.readyState === WebSocket.CLOSED) return resolve(1006);
+    const onClose = (ev: CloseEvent) => { signal.removeEventListener("abort", onAbort); resolve(ev.code); };
+    const onAbort = () => {
+      socket.removeEventListener("close", onClose);
+      try { socket.close(1000, "instance stopped"); } catch { /* ignore */ }
+      resolve(1000);
+    };
+    socket.addEventListener("close", onClose, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function socketText(data: unknown): string {
+  if (typeof data === "string") return data;
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(data);
+  if (data instanceof Uint8Array) return new TextDecoder().decode(data);
+  return String(data);
+}
+
+// ---------------------------------------------------------------- inbound delivery
+
+/**
+ * Delivers events of one instance: through the `start` sink while it is
+ * running, otherwise through `ctx.inbound.dispatch` (webhook requests can race
+ * a restart). Handler errors are logged, never thrown into a transport loop.
+ */
+export class Inbound {
+  private sink: InboundSink | undefined;
+  constructor(private readonly ctx: Pick<ChannelInstanceContext, "inbound" | "log">) {}
+
+  attach(sink: InboundSink): void {
+    this.sink = sink;
+  }
+
+  detach(): void {
+    this.sink = undefined;
+  }
+
+  async emit(event: InboundEvent): Promise<void> {
+    try {
+      if (this.sink) await this.sink(event);
+      else await this.ctx.inbound.dispatch(event);
+    } catch (err) {
+      this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
+    }
+  }
+}
+
+/** Counts button rows/columns the way every platform limits them. */
+export function flatButtons(rows: ButtonRows | undefined): Array<{ text: string; data?: string; url?: string; row: number }> {
+  const out: Array<{ text: string; data?: string; url?: string; row: number }> = [];
+  (rows ?? []).forEach((row, index) => {
+    for (const button of row) out.push({ ...button, row: index });
+  });
+  return out;
+}
+
+/** Truncates to `max` characters, marking the cut. */
+export function clip(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value;
+}
+
+/**
+ * Keeps message-preview state for platforms that stream by editing a normal
+ * message (Discord, Slack, Feishu fallback): `sendDraft` posts a preview and
+ * edits it; the next final `send` into the same conversation adopts the
+ * preview (edits it into the final text) so the user never sees a duplicate.
+ * Previews that are never adopted (an aborted turn) are deleted.
+ */
+export interface DraftPreview {
+  messageId: string;
+  draftId: number;
+  lastEditAt: number;
+  lastText: string;
+  /** Platform-specific data (a CardKit card id, a sequence number). */
+  extra?: Record<string, unknown>;
+}
+
+export class DraftPreviews {
+  private readonly previews = new Map<string, DraftPreview>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(
+    private readonly minIntervalMs: number,
+    private readonly onOrphan: (chatId: string, preview: DraftPreview) => Promise<unknown>,
+    private readonly orphanAfterMs = 120_000,
+  ) {}
+
+  static key(chatId: string, threadId?: string): string {
+    return `${chatId}\u0000${threadId ?? ""}`;
+  }
+
+  get(chatId: string, threadId?: string): DraftPreview | undefined {
+    return this.previews.get(DraftPreviews.key(chatId, threadId));
+  }
+
+  /** Whether an update for this draft is due now (the caller drops the frame otherwise). */
+  due(chatId: string, threadId: string | undefined, draftId: number): boolean {
+    const preview = this.get(chatId, threadId);
+    if (!preview || preview.draftId !== draftId) return true;
+    return Date.now() - preview.lastEditAt >= this.minIntervalMs;
+  }
+
+  put(chatId: string, threadId: string | undefined, preview: DraftPreview): void {
+    const key = DraftPreviews.key(chatId, threadId);
+    const old = this.previews.get(key);
+    if (old && old.messageId !== preview.messageId) void this.onOrphan(chatId, old).catch(() => undefined);
+    this.previews.set(key, preview);
+    this.arm(key, chatId);
+  }
+
+  /** Removes and returns the preview a final message should replace. */
+  take(chatId: string, threadId?: string): DraftPreview | undefined {
+    const key = DraftPreviews.key(chatId, threadId);
+    const preview = this.previews.get(key);
+    if (!preview) return undefined;
+    this.previews.delete(key);
+    clearTimeout(this.timers.get(key));
+    this.timers.delete(key);
+    return preview;
+  }
+
+  clear(): void {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.previews.clear();
+  }
+
+  private arm(key: string, chatId: string): void {
+    clearTimeout(this.timers.get(key));
+    const timer = setTimeout(() => {
+      const preview = this.previews.get(key);
+      this.previews.delete(key);
+      this.timers.delete(key);
+      if (preview) void this.onOrphan(chatId, preview).catch(() => undefined);
+    }, this.orphanAfterMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.timers.set(key, timer);
+  }
+}

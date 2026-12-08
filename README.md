@@ -15,6 +15,30 @@ Open **Plugins → Store** in the tgseek Web Admin Console to browse and install
 - `dist/<id>/<sha256>.mjs` — content-addressed ESM bundles built from v2 plugins. Committed; never edit by hand.
 - `marketplace.json` — generated catalog (index `schemaVersion: 2`). Each item carries the SHA-256 of its manifest, and v2 items also `bundleUrl` / `bundleSha256`.
 - `scripts/schema.ts` — the v2 `plugin.json` contract; `scripts/build-plugins.ts` — build and index pipeline.
+- `lib/` — shared helpers (crypto, WebSocket, Markdown dialects) imported by plugin sources and bundled into each plugin; never loaded on its own.
+- `test/` — `bun test` suites: manifests and bundles, webhook signatures, normalization, outbound, moderation and verification of every channel. `test/sdk-mock.ts` stands in for `@tgseek/sdk`, `cordis` and `zod`.
+
+## Official plugins
+
+| Plugin | Kind | What it does |
+| --- | --- | --- |
+| `channel-telegram` | channel | Long polling or webhook (`X-Telegram-Bot-Api-Secret-Token`); `sendMessageDraft` streaming in private chats (250 ms throttle, falls back to typing); inline buttons; join requests and verification; full moderation; images; forum topics. |
+| `channel-discord` | channel | Gateway (heartbeat, resume, intents) plus an Interactions endpoint verified with Ed25519; streaming by editing a preview; buttons; `GUILD_MEMBER_ADD` verification; timeouts or a quarantine role, bans, kicks, channel locks; attachments; threads and forums. |
+| `channel-feishu` | channel | Long connection (protobuf frames) or Events webhook (Verification Token, Encrypt Key, signature); CardKit streaming with a card-edit fallback; card buttons; `im.chat.member.user.added_v1` verification; moderation; images; topics. |
+| `channel-slack` | channel | Socket Mode or Events/Interactivity request URLs (HMAC-SHA256, five-minute window); streaming via `chat.update`; Block Kit buttons; `member_joined_channel` verification; moderation; private files; `thread_ts` threads. |
+| `channel-onebot` | channel | OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp): forward WebSocket, reverse WebSocket (token checked) or HTTP POST (HMAC-SHA1 `X-Signature`); numbered replies for buttons; join verification; `set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`; CQ and segment images; reply context. |
+| `chat-notes` | tools | Per-chat notes (`notes_add`, `notes_list`, `notes_clear`). |
+| `web-toolkit` | tools | `json_extract` and `timezone_format`. |
+| `github-watch` | playbook | GitHub security alerts with optional AI triage. |
+| `http-json-watch` | playbook | Watches a JSON value of any HTTP API. |
+| `release-watch` | playbook | New releases of a GitHub repository. |
+| `rss-watch` | playbook | New entries of an RSS or Atom feed. |
+
+Platform limits are handled honestly rather than hidden:
+
+- **WebSocket transports and the web proxy.** The SDK offers no proxied WebSocket, so the Discord Gateway, Slack Socket Mode, the Feishu long connection and OneBot forward WebSocket refuse to start when the instance's proxy mode is `proxy` (they never fall back to direct egress). Use a webhook transport, or set the instance to `direct`. With `inherit` the plugin cannot see whether a global proxy is set, so the socket connects directly.
+- **QQ (OneBot)** cannot edit messages or show buttons: replies arrive in segments without streaming, and options are listed as `1. …` for the user to answer with the number (also privately to the bot). A muted QQ member cannot answer, so new members under verification are muted softly by default (their other messages are recalled); `verifyMuteMode: hard` uses `set_group_ban`. QQ has no timed ban: a ban kicks, refuses rejoin requests and re-kicks while it lasts.
+- **Slack and Feishu** have no member mute for bots: a mute hides (Slack) or recalls (Feishu) the member's messages until it ends. Bans are kicks plus a list that removes the member again on rejoin. Discord bans have no expiry.
 
 ## v2 `plugin.json`
 
@@ -46,4 +70,15 @@ bun run scripts/build-plugins.ts --check   # verify bundles and marketplace.json
 bun run scripts/build-index.ts [--check]   # alias of the above
 ```
 
-Bundles are produced with `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod`, named by their SHA-256, and stale bundles of the same plugin are removed. CI runs `--check`. Commit and push sources, `dist/` and `marketplace.json` together, then update the submodule pointer in tgseek.
+Bundles are produced with `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod`, named by their SHA-256, and stale bundles of the same plugin are removed. CI runs `--check` and the tests. Commit and push sources, `dist/` and `marketplace.json` together, then update the submodule pointer in tgseek.
+
+## Development
+
+```bash
+mise install                    # bun, pnpm, node from mise.toml
+pnpm install --frozen-lockfile  # dev dependencies only (types, TypeScript, zod for tests)
+pnpm run build                  # bun run scripts/build-plugins.ts
+pnpm run check                  # bundles and marketplace.json are current
+pnpm test                       # bun test (uses test/sdk-mock.ts)
+pnpm run typecheck              # tsc against the real SDK: needs this repo as the tgseek submodule (../src/sdk)
+```

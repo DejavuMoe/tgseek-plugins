@@ -1,0 +1,640 @@
+/**
+ * Slack channel for tgseek: Socket Mode (app-level token) or the Events API
+ * and Interactivity endpoints (HMAC-SHA256 `X-Slack-Signature`), streaming by
+ * throttled `chat.update`, Block Kit buttons, join verification, moderation,
+ * private file download and thread isolation (`thread_ts`).
+ *
+ * Slack has no mute or ban for bots. Honest fallbacks: a muted member's
+ * messages are not passed to tgseek until they are unmuted, and a banned
+ * member is removed again whenever they rejoin the channel.
+ */
+import {
+  ChannelFormatError,
+  defineChannelDriver,
+  definePlugin,
+  z,
+  type ButtonRows,
+  type ChannelAdapter,
+  type ChannelChatInfo,
+  type ChannelInstanceContext,
+  type ChannelMember,
+  type ChannelMessagePort,
+  type ChannelModeration,
+  type InboundImage,
+  type InboundMessage,
+  type OutboundMessage,
+  type OutboundOptions,
+} from "@tgseek/sdk";
+import {
+  backoffMs, DraftPreviews, errorMessage, hmacHex, Inbound, json, openSocket, readCapped, safeEqual, sleep,
+  socketClosed, socketOpened, socketText, text, TtlMap,
+} from "../../../lib/common.ts";
+import { slackPlain, toSlackMrkdwn } from "../../../lib/markdown.ts";
+import {
+  SlackApi, SlackApiError, userDisplayName,
+  type SlackBlockActions, type SlackConversation, type SlackEventCallback, type SlackFile, type SlackMemberEvent, type SlackMessageEvent, type SlackUser,
+} from "./api.ts";
+
+export const PLATFORM = "slack";
+/** Section block text is limited to 3000 characters. */
+export const MAX_MESSAGE = 3000;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const DRAFT_INTERVAL_MS = 1200;
+const SIGNATURE_WINDOW_SEC = 300;
+
+export const SlackConfig = z.object({
+  botTokenSecret: z.string().min(1).max(64).describe("Vault secret (kind slack_bot_token) with the xoxb- bot token"),
+  mode: z.enum(["socket", "events"]).default("socket").describe("socket: Socket Mode WebSocket; events: Events API + Interactivity request URLs"),
+  appTokenSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind slack_app_token) with the xapp- token (Socket Mode)"),
+  signingSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind slack_signing_secret) to verify request URLs (events mode)"),
+  streaming: z.boolean().default(true).describe("Stream replies by updating a preview message"),
+});
+export type SlackConfig = z.output<typeof SlackConfig>;
+
+export const CAPABILITIES = {
+  richFormat: "markdown",
+  maxMessageLength: MAX_MESSAGE,
+  supportsThreads: true,
+  supportsEdit: true,
+  supportsDelete: true,
+  supportsFiles: true,
+  supportsTyping: false,
+  supportsButtons: true,
+  supportsModeration: true,
+} as const;
+
+export interface SlackModeration extends ChannelModeration {
+  pin(chatId: string, messageId: string): Promise<void>;
+  unpin(chatId: string, messageId: string): Promise<void>;
+}
+
+/** Verifies `X-Slack-Signature` (`v0=` HMAC-SHA256 of `v0:<timestamp>:<body>`) within a five-minute window. */
+export async function verifySlackSignature(secret: string, timestamp: string, body: string, signature: string, nowSec = Math.floor(Date.now() / 1000)): Promise<boolean> {
+  if (!/^\d{1,12}$/.test(timestamp) || Math.abs(nowSec - Number(timestamp)) > SIGNATURE_WINDOW_SEC) return false;
+  const expected = `v0=${await hmacHex("SHA-256", secret, `v0:${timestamp}:${body}`)}`;
+  return safeEqual(expected, signature);
+}
+
+/** Slack message markup → readable text: mentions, channel links and URLs resolved, entities decoded. */
+export function decodeSlackText(raw: string, userName: (id: string) => string | undefined): string {
+  return raw
+    .replace(/<@([UW][A-Z0-9]+)(?:\|([^>]+))?>/g, (_m, id: string, label?: string) => `@${label ?? userName(id) ?? id}`)
+    .replace(/<#([CG][A-Z0-9]+)(?:\|([^>]*))?>/g, (_m, id: string, label?: string) => `#${label || id}`)
+    .replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1")
+    .replace(/<!subteam\^[A-Z0-9]+(?:\|([^>]+))?>/g, (_m, label?: string) => label ?? "@group")
+    .replace(/<((?:https?|mailto):[^|>]+)\|([^>]+)>/g, "$2 ($1)")
+    .replace(/<((?:https?|mailto):[^>]+)>/g, "$1")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+const isUserId = (id: string) => /^[UW][A-Z0-9]{2,}$/.test(id);
+const isDmChannel = (id: string) => id.startsWith("D");
+
+export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, deps: { connect?: (url: string) => WebSocket } = {}): ChannelAdapter {
+  const config = ctx.config;
+  if (config.mode === "socket" && !config.appTokenSecret) throw new Error("Socket Mode needs appTokenSecret (an xapp- app-level token with connections:write)");
+  if (config.mode === "events" && !config.signingSecret) throw new Error("events mode needs signingSecret to verify Slack requests");
+  const api = new SlackApi(ctx.http, ctx.secrets.resolve(config.botTokenSecret));
+  const appApi = config.appTokenSecret ? new SlackApi(ctx.http, ctx.secrets.resolve(config.appTokenSecret)) : undefined;
+  const signingSecret = config.signingSecret ? ctx.secrets.resolve(config.signingSecret) : undefined;
+  const inbound = new Inbound(ctx);
+  const users = new TtlMap<string, SlackUser>(3_600_000, 5000);
+  const conversations = new TtlMap<string, SlackConversation>(3_600_000, 5000);
+  const dmChannels = new Map<string, string>();
+  const messageChannel = new TtlMap<string, string>(7 * 86_400_000, 20_000);
+  const actions = new TtlMap<string, { channel: string; user: string; threadTs?: string }>(15 * 60_000);
+  const seenEvents = new TtlMap<string, true>(30 * 60_000, 20_000);
+  const softMuted = new Map<string, number>();
+  let me: { userId: string; botId?: string; name: string; team?: string } | undefined;
+  let running = false;
+  let stopper: AbortController | undefined;
+  let loop: Promise<void> | undefined;
+  let socket: WebSocket | undefined;
+
+  const previews = new DraftPreviews(DRAFT_INTERVAL_MS, async (chatId, preview) => {
+    await api.call("chat.delete", { channel: messageChannel.get(preview.messageId) ?? chatId, ts: preview.messageId }).catch(() => undefined);
+  });
+
+  async function user(id: string): Promise<SlackUser | undefined> {
+    const cached = users.get(id);
+    if (cached) return cached;
+    try {
+      const res = await api.call<{ user: SlackUser }>("users.info", { user: id });
+      users.set(id, res.user);
+      return res.user;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function conversation(id: string): Promise<SlackConversation | undefined> {
+    const cached = conversations.get(id);
+    if (cached) return cached;
+    try {
+      const res = await api.call<{ channel: SlackConversation }>("conversations.info", { channel: id });
+      conversations.set(id, res.channel);
+      return res.channel;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A DM's tgseek chat id is the peer's user id; Slack posts into its `D…` channel. */
+  async function channelFor(chatId: string): Promise<string> {
+    if (!isUserId(chatId)) return chatId;
+    const known = dmChannels.get(chatId);
+    if (known) return known;
+    const res = await api.call<{ channel: { id: string } }>("conversations.open", { users: chatId });
+    dmChannels.set(chatId, res.channel.id);
+    return res.channel.id;
+  }
+
+  function imageOf(file: SlackFile): InboundImage | null {
+    const url = file.url_private_download ?? file.url_private;
+    if (!url || !file.mimetype?.startsWith("image/") || file.mimetype === "image/svg+xml") return null;
+    return {
+      mime: file.mimetype,
+      ...(file.size ? { size: file.size } : {}),
+      async load(signal) {
+        const res = await api.download(url, signal);
+        if (!res.ok) throw new Error(`Slack file download failed (HTTP ${res.status})`);
+        const type = res.headers.get("content-type") ?? "";
+        // Without the files:read scope Slack answers with its HTML sign-in page.
+        if (type.startsWith("text/html")) throw new Error("Slack returned a sign-in page: add the files:read scope to the app");
+        return readCapped(res, MAX_IMAGE_BYTES);
+      },
+    };
+  }
+
+  async function normalizeMessage(raw: SlackMessageEvent): Promise<InboundMessage | null> {
+    let event = raw;
+    let edit = false;
+    if (raw.subtype === "message_changed" && raw.message) {
+      event = { ...raw.message, channel: raw.channel, ...(raw.channel_type ? { channel_type: raw.channel_type } : {}) };
+      edit = true;
+      if (event.text === raw.previous_message?.text) return null; // unfurls and other non-text edits
+    }
+    if (event.subtype && !["file_share", "thread_broadcast", "me_message"].includes(event.subtype)) return null;
+    if (!event.user || event.bot_id || event.user === me?.userId) return null;
+    const muteKey = `${event.channel}:${event.user}`;
+    const mutedUntil = softMuted.get(muteKey);
+    if (mutedUntil !== undefined) {
+      if (mutedUntil > Date.now()) return null;
+      softMuted.delete(muteKey);
+    }
+    const im = event.channel_type === "im" || isDmChannel(event.channel);
+    if (im) dmChannels.set(event.user, event.channel);
+    const author = await user(event.user);
+    const files = event.files ?? [];
+    const images = files.map(imageOf).filter((i): i is InboundImage => i !== null);
+    // Resolve a few mentioned users so the model reads names instead of ids.
+    const mentioned = [...new Set([...(event.text ?? "").matchAll(/<@([UW][A-Z0-9]+)>/g)].map((m) => m[1]!))].filter((id) => id !== me?.userId).slice(0, 5);
+    await Promise.all(mentioned.map((id) => user(id)));
+    const body = decodeSlackText(event.text ?? "", (id) => (id === me?.userId ? me.name : users.get(id) ? userDisplayName(users.get(id), id) : undefined));
+    const placeholder = files.length ? (images.length === files.length ? "[图片]" : `[文件 ${files.map((f) => f.name ?? f.id).join(", ")}]`) : "";
+    const textValue = body || placeholder;
+    if (!textValue) return null;
+    const conv = im ? undefined : await conversation(event.channel);
+    const threadId = event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : undefined;
+    messageChannel.set(event.ts, event.channel);
+    return {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: im ? event.user : event.channel,
+      chatType: im ? "private" : "group",
+      chatTitle: im ? userDisplayName(author, event.user) : `#${conv?.name ?? event.channel}`,
+      chatUsername: null,
+      ...(threadId ? { threadId } : {}),
+      messageId: event.ts,
+      sender: { id: event.user, name: userDisplayName(author, event.user), ...(author?.name ? { username: author.name } : {}), isBot: Boolean(author?.is_bot), kind: "user" },
+      kind: body ? "text" : "media",
+      text: textValue,
+      mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
+      ...(edit ? { isEdit: true } : {}),
+      ...(images.length ? { images } : {}),
+      ...(files.length ? { attachments: files.map((f) => ({ kind: f.mimetype?.startsWith("image/") ? "photo" : "document", ...(f.name ? { name: f.name } : {}), ...(f.mimetype ? { mime: f.mimetype } : {}), ...(f.size ? { size: f.size } : {}) })) } : {}),
+      timestampMs: Math.round(Number((edit && event.edited?.ts) || event.ts) * 1000),
+      raw,
+    };
+  }
+
+  async function onMember(event: SlackMemberEvent): Promise<void> {
+    if (event.user === me?.userId) {
+      const conv = await conversation(event.channel);
+      await inbound.emit({ type: "member", event: {
+        instanceId: ctx.instanceId, platform: PLATFORM, chatId: event.channel, chatType: "group", chatTitle: `#${conv?.name ?? event.channel}`, chatUsername: null,
+        kind: event.type === "member_joined_channel" ? "self_added" : "self_removed",
+        user: { id: event.user, name: me.name, isBot: true }, timestampMs: Date.now(),
+      } });
+      return;
+    }
+    if (event.type === "member_joined_channel" && isBanned(event.channel, event.user)) {
+      await api.call("conversations.kick", { channel: event.channel, user: event.user }).catch((err) => ctx.log.warn("slack: banned member could not be removed", { err: errorMessage(err) }));
+      return;
+    }
+    const [member, conv, inviter] = await Promise.all([user(event.user), conversation(event.channel), event.inviter ? user(event.inviter) : Promise.resolve(undefined)]);
+    await inbound.emit({ type: "member", event: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: event.channel,
+      chatType: "group",
+      chatTitle: `#${conv?.name ?? event.channel}`,
+      chatUsername: null,
+      kind: event.type === "member_joined_channel" ? "joined" : "left",
+      user: { id: event.user, name: userDisplayName(member, event.user), ...(member?.name ? { username: member.name } : {}), isBot: Boolean(member?.is_bot) },
+      ...(event.inviter && event.inviter !== event.user ? { actor: { id: event.inviter, name: userDisplayName(inviter, event.inviter), isBot: Boolean(inviter?.is_bot) } } : {}),
+      timestampMs: Date.now(),
+    } });
+  }
+
+  async function onEventCallback(body: SlackEventCallback): Promise<void> {
+    if (body.event_id) {
+      if (seenEvents.has(body.event_id)) return;
+      seenEvents.set(body.event_id, true);
+    }
+    const event = body.event;
+    if (event.type === "message" || event.type === "app_mention") {
+      const msg = event as SlackMessageEvent;
+      // A mention arrives both as `message` and `app_mention`: deliver it once.
+      const key = `${msg.channel}:${msg.ts}:${msg.subtype ?? ""}`;
+      if (seenEvents.has(key)) return;
+      seenEvents.set(key, true);
+      const message = await normalizeMessage(msg);
+      if (message) await inbound.emit({ type: "message", message });
+    } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
+      await onMember(event as SlackMemberEvent);
+    }
+  }
+
+  async function onBlockActions(payload: SlackBlockActions): Promise<void> {
+    const action = payload.actions?.[0];
+    const channel = payload.channel?.id ?? payload.container?.channel_id;
+    if (!action?.value || !channel) return;
+    const im = isDmChannel(channel);
+    if (im) dmChannels.set(payload.user.id, channel);
+    const actionId = payload.trigger_id ?? `${channel}:${action.action_ts ?? Date.now()}`;
+    const threadTs = payload.container?.thread_ts ?? payload.message?.thread_ts;
+    actions.set(actionId, { channel, user: payload.user.id, ...(threadTs ? { threadTs } : {}) });
+    const messageTs = payload.container?.message_ts ?? payload.message?.ts;
+    if (messageTs) messageChannel.set(messageTs, channel);
+    await inbound.emit({ type: "action", action: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: im ? payload.user.id : channel,
+      chatType: im ? "private" : "group",
+      actionId,
+      data: action.value,
+      ...(messageTs ? { messageId: messageTs } : {}),
+      user: { id: payload.user.id, name: payload.user.name ?? payload.user.username ?? payload.user.id, ...(payload.user.username ? { username: payload.user.username } : {}), isBot: false },
+      timestampMs: Date.now(),
+    } });
+  }
+
+  function isBanned(channel: string, userId: string): boolean {
+    const until = ctx.storage.get<number>(`ban:${channel}:${userId}`);
+    if (until === undefined) return false;
+    if (until !== 0 && until < Date.now()) {
+      ctx.storage.delete(`ban:${channel}:${userId}`);
+      return false;
+    }
+    return true;
+  }
+
+  function blocks(textValue: string, buttons: ButtonRows | undefined): unknown[] | undefined {
+    if (!buttons?.length) return undefined;
+    const out: unknown[] = [{ type: "section", text: { type: "mrkdwn", text: textValue || " " } }];
+    buttons.forEach((row, r) => {
+      const elements = row.slice(0, 25).flatMap((b, i): unknown[] => {
+        const label = { type: "plain_text", text: b.text.slice(0, 75) || "·", emoji: true };
+        if (b.url) return [{ type: "button", text: label, url: b.url, action_id: `tgseek_url_${r}_${i}` }];
+        if (b.data !== undefined) return [{ type: "button", text: label, value: b.data.slice(0, 2000), action_id: `tgseek_${r}_${i}` }];
+        return [];
+      });
+      if (elements.length) out.push({ type: "actions", block_id: `tgseek_row_${r}`, elements });
+    });
+    return out;
+  }
+
+  const render = (message: OutboundMessage) => (message.format === "markdown" ? toSlackMrkdwn(message.text) : slackPlain(message.text));
+
+  function rethrow(err: unknown, message: OutboundMessage): never {
+    if (err instanceof SlackApiError && message.format !== "plain" && /invalid_blocks|invalid_attachments/.test(err.error)) throw new ChannelFormatError(err.error);
+    throw err;
+  }
+
+  const port: ChannelMessagePort = {
+    get identity() {
+      return me ? { platform: PLATFORM, id: me.userId, name: me.name } : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
+    },
+
+    async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
+      const channel = await channelFor(chatId);
+      const textValue = render(message);
+      const blockList = blocks(textValue, opts.buttons);
+      const preview = previews.take(chatId, opts.threadId);
+      if (preview) {
+        try {
+          await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
+          return preview.messageId;
+        } catch (err) {
+          ctx.log.debug("slack preview adoption failed", { err: errorMessage(err) });
+          await api.call("chat.delete", { channel, ts: preview.messageId }).catch(() => undefined);
+        }
+      }
+      try {
+        const res = await api.call<{ ts: string; channel: string }>("chat.postMessage", {
+          channel,
+          text: textValue,
+          ...(blockList ? { blocks: blockList } : {}),
+          ...(opts.threadId ? { thread_ts: opts.threadId } : {}),
+          unfurl_links: false,
+          unfurl_media: false,
+        });
+        messageChannel.set(res.ts, res.channel);
+        return res.ts;
+      } catch (err) {
+        rethrow(err, message);
+      }
+    },
+
+    async edit(chatId, messageId, message, opts = {}) {
+      const channel = messageChannel.get(messageId) ?? (await channelFor(chatId));
+      const textValue = render(message);
+      try {
+        await api.call("chat.update", {
+          channel, ts: messageId, text: textValue,
+          ...(opts.buttons !== undefined ? { blocks: blocks(textValue, opts.buttons) ?? [] } : {}),
+        });
+      } catch (err) {
+        rethrow(err, message);
+      }
+    },
+
+    async deleteMessage(chatId, messageId) {
+      try {
+        await api.call("chat.delete", { channel: messageChannel.get(messageId) ?? (await channelFor(chatId)), ts: messageId });
+        return true;
+      } catch (err) {
+        // Bot tokens may only delete the bot's own messages.
+        ctx.log.debug("slack delete failed", { err: errorMessage(err) });
+        return false;
+      }
+    },
+
+    async sendDocument(chatId, file, caption, opts = {}) {
+      const channel = await channelFor(chatId);
+      const target = await api.call<{ upload_url: string; file_id: string }>("files.getUploadURLExternal", { filename: file.name, length: file.bytes.byteLength });
+      await api.upload(target.upload_url, file.bytes);
+      await api.call("files.completeUploadExternal", {
+        files: [{ id: target.file_id, title: file.name }],
+        channel_id: channel,
+        ...(caption ? { initial_comment: caption } : {}),
+        ...(opts.threadId ? { thread_ts: opts.threadId } : {}),
+      });
+      // Slack shares the file asynchronously and returns no message ts; the file id identifies the upload.
+      return target.file_id;
+    },
+
+    messageLink(chat: ChannelChatInfo, messageId: string) {
+      const channel = messageChannel.get(messageId) ?? (chat.chatType === "private" ? dmChannels.get(chat.chatId) : chat.chatId);
+      return channel ? `https://slack.com/archives/${channel}/p${messageId.replace(".", "")}` : null;
+    },
+
+    directory: {
+      async lookupChat(query) {
+        const id = query.replace(/^#/, "");
+        const conv = await conversation(id);
+        if (!conv) return null;
+        return { chatId: conv.is_im && conv.user ? conv.user : conv.id, chatType: conv.is_im ? "private" : "group", title: conv.name ? `#${conv.name}` : conv.id };
+      },
+      async getMember(chatId, userId) {
+        const found = await user(userId);
+        if (!found) return null;
+        let status: ChannelMember["status"] = found.deleted ? "left" : found.is_owner || found.is_primary_owner ? "owner" : found.is_admin ? "admin" : "member";
+        if (status === "member" && softMuted.has(`${chatId}:${userId}`)) status = "restricted";
+        if (status === "member" && !isUserId(chatId) && isBanned(chatId, userId)) status = "banned";
+        return { id: userId, name: userDisplayName(found, userId), ...(found.name ? { username: found.name } : {}), isBot: Boolean(found.is_bot), status };
+      },
+      async listAdministrators() {
+        const out: ChannelMember[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page++) {
+          const res = await api.call<{ members: SlackUser[]; response_metadata?: { next_cursor?: string } }>("users.list", { limit: 200, ...(cursor ? { cursor } : {}) });
+          for (const member of res.members) {
+            users.set(member.id, member);
+            if (!member.deleted && (member.is_admin || member.is_owner || member.is_primary_owner)) {
+              out.push({ id: member.id, name: userDisplayName(member, member.id), ...(member.name ? { username: member.name } : {}), isBot: Boolean(member.is_bot), status: member.is_owner || member.is_primary_owner ? "owner" : "admin" });
+            }
+          }
+          cursor = res.response_metadata?.next_cursor || undefined;
+          if (!cursor) break;
+        }
+        return out;
+      },
+    },
+  };
+
+  const modPort: SlackModeration = {
+    async mute(chatId, userId, untilMs) {
+      // Slack cannot mute: tgseek ignores the member's messages until they are unmuted (or the time runs out).
+      softMuted.set(`${chatId}:${userId}`, untilMs ?? Number.MAX_SAFE_INTEGER);
+    },
+    async unmute(chatId, userId) {
+      softMuted.delete(`${chatId}:${userId}`);
+    },
+    async ban(chatId, userId, opts = {}) {
+      ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
+      await api.call("conversations.kick", { channel: chatId, user: userId }).catch((err) => {
+        if (!(err instanceof SlackApiError && err.error === "not_in_channel")) throw err;
+      });
+    },
+    async unban(chatId, userId) {
+      ctx.storage.delete(`ban:${chatId}:${userId}`);
+    },
+    async kick(chatId, userId) {
+      softMuted.delete(`${chatId}:${userId}`);
+      await api.call("conversations.kick", { channel: chatId, user: userId });
+    },
+    async pin(chatId, messageId) {
+      await api.call("pins.add", { channel: messageChannel.get(messageId) ?? chatId, timestamp: messageId });
+    },
+    async unpin(chatId, messageId) {
+      await api.call("pins.remove", { channel: messageChannel.get(messageId) ?? chatId, timestamp: messageId });
+    },
+  };
+
+  /** Socket Mode: open a connection URL, ack every envelope, reconnect on `disconnect`. */
+  async function socketLoop(signal: AbortSignal, first: { resolve(): void; reject(err: Error): void }): Promise<void> {
+    let failures = 0;
+    let settled = false;
+    while (!signal.aborted) {
+      try {
+        const { url } = await appApi!.call<{ url: string }>("apps.connections.open", {}, signal);
+        const ws = deps.connect ? deps.connect(url) : openSocket(url, { hosts: ["*.slack.com"], proxyMode: ctx.proxyMode });
+        socket = ws;
+        ws.addEventListener("message", (ev) => void onSocketMessage(ws, socketText((ev as MessageEvent).data)));
+        await socketOpened(ws, signal);
+        failures = 0;
+        ctx.reportStatus({ state: "connected", transport: "socket", account: me?.name });
+        if (!settled) { settled = true; first.resolve(); }
+        await socketClosed(ws, signal);
+      } catch (err) {
+        if (signal.aborted) break;
+        failures++;
+        ctx.log.warn("slack socket mode connection failed", { err: errorMessage(err), failures });
+        if (!settled) { settled = true; first.reject(err instanceof Error ? err : new Error(String(err))); return; }
+      }
+      if (signal.aborted) break;
+      ctx.reportStatus({ state: "reconnecting", transport: "socket" });
+      await sleep(backoffMs(failures, 30_000), signal).catch(() => undefined);
+    }
+  }
+
+  async function onSocketMessage(ws: WebSocket, raw: string): Promise<void> {
+    let envelope: { type?: string; envelope_id?: string; payload?: unknown; reason?: string };
+    try {
+      envelope = JSON.parse(raw) as typeof envelope;
+    } catch {
+      return;
+    }
+    if (envelope.envelope_id) ws.send(JSON.stringify({ envelope_id: envelope.envelope_id }));
+    switch (envelope.type) {
+      case "disconnect":
+        ws.close(1000, envelope.reason ?? "disconnect");
+        return;
+      case "events_api":
+        await onEventCallback(envelope.payload as SlackEventCallback).catch((err) => ctx.log.warn("slack event failed", { err: errorMessage(err) }));
+        return;
+      case "interactive": {
+        const payload = envelope.payload as SlackBlockActions;
+        if (payload?.type === "block_actions") await onBlockActions(payload).catch((err) => ctx.log.warn("slack action failed", { err: errorMessage(err) }));
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  const adapter: ChannelAdapter = {
+    port,
+    modPort,
+    interactionPort: {
+      async answerAction(actionId, textValue) {
+        const action = actions.get(actionId);
+        if (!action || !textValue) return;
+        await api.call("chat.postEphemeral", { channel: action.channel, user: action.user, text: slackPlain(textValue), ...(action.threadTs ? { thread_ts: action.threadTs } : {}) });
+      },
+    },
+    ...(config.streaming ? {
+      streamPort: {
+        async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
+          if (!previews.due(chatId, opts.threadId, draftId)) return true;
+          const body = `${render(message).slice(0, MAX_MESSAGE - 2)} ▌`;
+          const existing = previews.get(chatId, opts.threadId);
+          if (existing && existing.draftId === draftId) {
+            if (existing.lastText === body) return true;
+            existing.lastEditAt = Date.now();
+            existing.lastText = body;
+            await api.call("chat.update", { channel: messageChannel.get(existing.messageId) ?? chatId, ts: existing.messageId, text: body }, opts.signal);
+            return true;
+          }
+          const channel = await channelFor(chatId);
+          const res = await api.call<{ ts: string; channel: string }>("chat.postMessage", {
+            channel, text: body, unfurl_links: false, unfurl_media: false, ...(opts.threadId ? { thread_ts: opts.threadId } : {}),
+          }, opts.signal);
+          messageChannel.set(res.ts, res.channel);
+          previews.put(chatId, opts.threadId, { messageId: res.ts, draftId, lastEditAt: Date.now(), lastText: body });
+          return true;
+        },
+      },
+    } : {}),
+
+    isRunning: () => running,
+
+    async start(sink) {
+      inbound.attach(sink);
+      const auth = await api.call<{ user_id: string; bot_id?: string; user?: string; team?: string }>("auth.test", {}, ctx.signal);
+      me = { userId: auth.user_id, ...(auth.bot_id ? { botId: auth.bot_id } : {}), name: auth.user ?? "tgseek", ...(auth.team ? { team: auth.team } : {}) };
+      stopper = new AbortController();
+      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
+      if (config.mode === "socket") {
+        const first = Promise.withResolvers<void>();
+        loop = socketLoop(signal, first);
+        try {
+          await first.promise;
+        } catch (err) {
+          stopper.abort(err);
+          await loop.catch(() => undefined);
+          loop = undefined;
+          throw err;
+        }
+      } else {
+        ctx.reportStatus({ state: "connected", transport: "events", account: me.name });
+      }
+      running = true;
+    },
+
+    async stop() {
+      running = false;
+      stopper?.abort(new Error("instance stopped"));
+      try { socket?.close(1000, "instance stopped"); } catch { /* ignore */ }
+      await loop?.catch(() => undefined);
+      loop = undefined;
+      previews.clear();
+      inbound.detach();
+    },
+
+    async handleWebhook(req) {
+      if (config.mode !== "events" || !signingSecret) return text("this instance uses Socket Mode", 404);
+      if (req.method !== "POST") return text("method not allowed", 405);
+      const raw = await req.text();
+      const ok = await verifySlackSignature(signingSecret, req.headers.get("x-slack-request-timestamp") ?? "", raw, req.headers.get("x-slack-signature") ?? "");
+      if (!ok) return text("invalid signature", 401);
+      const type = req.headers.get("content-type") ?? "";
+      if (type.includes("application/x-www-form-urlencoded")) {
+        const payloadText = new URLSearchParams(raw).get("payload");
+        if (!payloadText) return text("missing payload", 400);
+        let payload: SlackBlockActions;
+        try { payload = JSON.parse(payloadText) as SlackBlockActions; } catch { return text("invalid payload", 400); }
+        if (payload.type === "block_actions") void onBlockActions(payload).catch((err) => ctx.log.warn("slack action failed", { err: errorMessage(err) }));
+        return new Response(null, { status: 200 });
+      }
+      let body: SlackEventCallback | { type: "url_verification"; challenge: string };
+      try { body = JSON.parse(raw) as typeof body; } catch { return text("invalid JSON", 400); }
+      if (body.type === "url_verification") return json({ challenge: body.challenge });
+      if (body.type === "event_callback") {
+        if (!running) return text("not ready", 503);
+        void onEventCallback(body).catch((err) => ctx.log.warn("slack event failed", { err: errorMessage(err) }));
+      }
+      return new Response(null, { status: 200 });
+    },
+  };
+  return adapter;
+}
+
+export const slackDriver = defineChannelDriver<SlackConfig>({
+  platform: PLATFORM,
+  name: "Slack",
+  description: "Slack app: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation and threads.",
+  capabilities: CAPABILITIES,
+  instanceConfigSchema: SlackConfig,
+  createInstance: (ctx) => createSlackInstance(ctx),
+});
+
+export default definePlugin({
+  id: "channel-slack",
+  name: "Slack",
+  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification and moderation.",
+  version: "1.0.0",
+  risk: "elevated",
+  category: "channel",
+  permissions: {
+    channel: [PLATFORM],
+    network: ["slack.com", "*.slack.com"],
+    secrets: ["slack_bot_token", "slack_app_token", "slack_signing_secret"],
+    storage: ["plugin"],
+  },
+  setup(api) {
+    api.channel(slackDriver);
+  },
+});

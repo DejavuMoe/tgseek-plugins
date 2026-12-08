@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "id": "channel-telegram",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "elevated",
+  "category": "channel",
+  "name": "Telegram",
+  "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [
+      "telegram"
+    ],
+    "tools": [],
+    "storage": [
+      "plugin"
+    ],
+    "network": [
+      "api.telegram.org"
+    ],
+    "secrets": [
+      "telegram_bot_token",
+      "telegram_webhook_secret"
+    ],
+    "automation": []
+  }
+}

@@ -15,6 +15,30 @@
 - `dist/<id>/<sha256>.mjs` — 由 v2 插件构建、按内容哈希命名的 ESM 产物。需提交，请勿手动编辑。
 - `marketplace.json` — 自动生成的目录（索引 `schemaVersion: 2`）。每项记录清单的 SHA-256；v2 项另含 `bundleUrl` / `bundleSha256`。
 - `scripts/schema.ts` — v2 `plugin.json` 契约；`scripts/build-plugins.ts` — 构建与索引流水线。
+- `lib/` — 共享工具（加密、WebSocket、Markdown 方言转换），由插件源码导入并打包进各插件，不会单独加载。
+- `test/` — `bun test` 测试：清单与产物、Webhook 签名、消息归一化、发送、管理与入群验证（覆盖全部频道）。`test/sdk-mock.ts` 代替 `@tgseek/sdk`、`cordis` 与 `zod`。
+
+## 官方插件
+
+| 插件 | 类型 | 功能 |
+| --- | --- | --- |
+| `channel-telegram` | 频道 | 长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”）；内联按钮；入群申请与验证；完整群管；图片；论坛话题。 |
+| `channel-discord` | 频道 | Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；子区与论坛。 |
+| `channel-feishu` | 频道 | 长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；话题。 |
+| `channel-slack` | 频道 | Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；`thread_ts` 线程。 |
+| `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
+| `chat-notes` | 工具 | 按会话保存笔记（`notes_add`、`notes_list`、`notes_clear`）。 |
+| `web-toolkit` | 工具 | `json_extract` 与 `timezone_format`。 |
+| `github-watch` | 任务 | GitHub 安全告警，可选 AI 研判。 |
+| `http-json-watch` | 任务 | 监视任意 HTTP API 的 JSON 字段。 |
+| `release-watch` | 任务 | GitHub 仓库的新版本发布。 |
+| `rss-watch` | 任务 | RSS / Atom 订阅的新条目。 |
+
+平台限制如实处理，不做掩饰：
+
+- **WebSocket 传输与网页代理。** SDK 没有经代理的 WebSocket，因此实例代理模式为 `proxy` 时，Discord Gateway、Slack Socket Mode、飞书长连接与 OneBot 正向 WebSocket 会拒绝启动（绝不退回直连）。请改用 Webhook 传输，或把实例设为 `direct`。代理模式为 `inherit` 时插件无法得知是否配置了全局代理，套接字会直连。
+- **QQ（OneBot）** 不能编辑消息、没有按钮：回复分段发送、不做流式；选项以 `1. …` 列出，用户回复数字即可（也可私聊机器人回复）。被禁言的 QQ 成员无法作答，所以入群验证默认使用“软禁言”（撤回其其他消息）；`verifyMuteMode: hard` 则调用 `set_group_ban`。QQ 没有限时封禁：封禁即踢出、拒绝再次申请，并在期限内再次入群时自动踢出。
+- **Slack 与飞书** 不允许机器人禁言成员：禁言期间隐藏（Slack）或撤回（飞书）该成员的消息。封禁为踢出加名单，名单内成员再次入群会被移出。Discord 封禁没有期限。
 
 ## v2 `plugin.json`
 
@@ -46,4 +70,15 @@ bun run scripts/build-plugins.ts --check   # 校验产物与 marketplace.json �
 bun run scripts/build-index.ts [--check]   # 上述命令的别名
 ```
 
-产物使用 `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod` 构建，以 SHA-256 命名，同一插件的旧产物会被清理。CI 运行 `--check`。请将源码、`dist/` 与 `marketplace.json` 一起提交并推送，随后更新 tgseek 的子模块指针。
+产物使用 `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod` 构建，以 SHA-256 命名，同一插件的旧产物会被清理。CI 运行 `--check` 与测试。请将源码、`dist/` 与 `marketplace.json` 一起提交并推送，随后更新 tgseek 的子模块指针。
+
+## 开发
+
+```bash
+mise install                    # 按 mise.toml 安装 bun、pnpm、node
+pnpm install --frozen-lockfile  # 仅开发依赖（类型、TypeScript、测试用 zod）
+pnpm run build                  # bun run scripts/build-plugins.ts
+pnpm run check                  # 产物与 marketplace.json 为最新
+pnpm test                       # bun test（使用 test/sdk-mock.ts）
+pnpm run typecheck              # 对照真实 SDK 做 tsc 检查：需作为 tgseek 子模块检出（../src/sdk）
+```

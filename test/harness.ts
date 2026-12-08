@@ -1,0 +1,196 @@
+/**
+ * A fake `ChannelInstanceContext` for driver tests: scripted platform HTTP,
+ * in-memory storage and vault, captured inbound events and status reports.
+ */
+import type { ChannelInstanceContext } from "@tgseek/sdk";
+
+export interface RecordedCall {
+  url: URL;
+  method: string;
+  headers: Headers;
+  /** Parsed JSON body, URL-encoded form fields, or FormData fields as strings. */
+  body: any;
+  raw: string | FormData | null;
+}
+
+export type Route = (call: RecordedCall) => Response | unknown | Promise<Response | unknown>;
+
+export interface Harness<C> {
+  ctx: ChannelInstanceContext<C>;
+  calls: RecordedCall[];
+  events: any[];
+  statuses: Record<string, unknown>[];
+  storage: Map<string, unknown>;
+  logs: Array<{ level: string; msg: string; fields?: unknown }>;
+  /** Calls whose path ends with `suffix`. */
+  callsTo(suffix: string): RecordedCall[];
+  abort(): void;
+}
+
+export interface HarnessOptions {
+  instanceId?: string;
+  platform?: string;
+  secrets?: Record<string, string>;
+  /** Answers platform calls; return a Response, or any JSON value (sent with status 200). Unmatched calls fail with 404. */
+  route?: Route;
+  actions?: Record<string, { kind: string; scopeKey: string; expiresAt: number }>;
+  pending?: Array<[scopeKey: string, userId: string]>;
+  proxyMode?: "inherit" | "direct" | "proxy";
+}
+
+async function bodyOf(init: RequestInit | undefined, headers: Headers): Promise<{ body: any; raw: string | FormData | null }> {
+  const raw = init?.body;
+  if (raw === undefined || raw === null) return { body: undefined, raw: null };
+  if (raw instanceof FormData) {
+    const fields: Record<string, string> = {};
+    for (const [k, v] of raw.entries()) fields[k] = typeof v === "string" ? v : `<file ${(v as File).name}>`;
+    return { body: fields, raw };
+  }
+  if (raw instanceof URLSearchParams) return { body: Object.fromEntries(raw), raw: raw.toString() };
+  const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw as Uint8Array);
+  const type = headers.get("content-type") ?? "";
+  if (type.includes("application/x-www-form-urlencoded")) return { body: Object.fromEntries(new URLSearchParams(text)), raw: text };
+  try {
+    return { body: JSON.parse(text), raw: text };
+  } catch {
+    return { body: text, raw: text };
+  }
+}
+
+export function harness<C>(config: C, options: HarnessOptions = {}): Harness<C> {
+  const instanceId = options.instanceId ?? "inst1";
+  const calls: RecordedCall[] = [];
+  const events: any[] = [];
+  const statuses: Record<string, unknown>[] = [];
+  const storage = new Map<string, unknown>();
+  const logs: Harness<C>["logs"] = [];
+  const controller = new AbortController();
+  const secrets = options.secrets ?? {};
+  const pending = new Set((options.pending ?? []).map(([s, u]) => `${s}|${u}`));
+  const log = (level: string) => (msg: string, fields?: unknown) => void logs.push({ level, msg, fields });
+
+  const ctx = {
+    instanceId,
+    platform: options.platform ?? "test",
+    name: "Test Bot",
+    config,
+    proxyMode: options.proxyMode ?? "direct",
+    log: { debug: log("debug"), info: log("info"), warn: log("warn"), error: log("error") },
+    storage: {
+      get: (key: string) => (storage.has(key) ? structuredClone(storage.get(key)) : undefined),
+      set: (key: string, value: unknown) => void storage.set(key, structuredClone(value)),
+      delete: (key: string) => storage.delete(key),
+      keys: (prefix = "") => [...storage.keys()].filter((k) => k.startsWith(prefix)).sort(),
+    },
+    secrets: {
+      resolve(name: string) {
+        if (!(name in secrets)) throw new Error(`secret ${name} is not released to channel:${instanceId}`);
+        return secrets[name]!;
+      },
+      has: (name: string) => name in secrets,
+    },
+    http: {
+      async fetch(input: string | URL, init?: RequestInit): Promise<Response> {
+        const url = new URL(String(input));
+        const headers = new Headers(init?.headers);
+        const { body, raw } = await bodyOf(init, headers);
+        const call: RecordedCall = { url, method: (init?.method ?? "GET").toUpperCase(), headers, body, raw };
+        calls.push(call);
+        const answer = options.route ? await options.route(call) : undefined;
+        if (answer instanceof Response) return answer;
+        if (answer === undefined) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+        return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    },
+    signal: controller.signal,
+    webhookPath: `/webhooks/channel/${instanceId}`,
+    wsPath: `/ws/channel/${instanceId}`,
+    inbound: {
+      async dispatch(event: unknown) {
+        events.push(event);
+        return true;
+      },
+    },
+    actions: { lookup: (token: string) => options.actions?.[token] ?? null },
+    verification: { isPending: (scopeKey: string, userId: string) => pending.has(`${scopeKey}|${userId}`) },
+    reportStatus: (status: Record<string, unknown>) => void statuses.push(status),
+  } as unknown as ChannelInstanceContext<C>;
+
+  return {
+    ctx,
+    calls,
+    events,
+    statuses,
+    storage,
+    logs,
+    callsTo: (suffix) => calls.filter((c) => c.url.pathname.endsWith(suffix)),
+    abort: () => controller.abort(new Error("test finished")),
+  };
+}
+
+/** Waits until `check` returns a truthy value (background webhook processing, socket frames). */
+export async function until<T>(check: () => T, timeoutMs = 2000): Promise<NonNullable<T>> {
+  const started = Date.now();
+  for (;;) {
+    const value = check();
+    if (value) return value as NonNullable<T>;
+    if (Date.now() - started > timeoutMs) throw new Error("condition not met in time");
+    await Bun.sleep(5);
+  }
+}
+
+type Listener = (ev: any) => void;
+
+/** A scripted WebSocket client: the test plays the server side. */
+export class FakeSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readyState = 0;
+  binaryType = "blob";
+  readonly sent: Array<string | Uint8Array> = [];
+  private readonly listeners = new Map<string, Set<Listener>>();
+  onSend?: (data: string | Uint8Array) => void;
+
+  constructor(readonly url: string) {}
+
+  addEventListener(type: string, fn: Listener): void {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(fn);
+  }
+
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  private emit(type: string, ev: unknown): void {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+  }
+
+  send(data: string | Uint8Array): void {
+    if (this.readyState !== 1) throw new Error("socket not open");
+    this.sent.push(data);
+    this.onSend?.(data);
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    queueMicrotask(() => this.emit("close", { code, reason }));
+  }
+
+  // ---- server side
+  open(): void {
+    this.readyState = 1;
+    this.emit("open", {});
+  }
+
+  receive(data: string | ArrayBuffer | Uint8Array): void {
+    this.emit("message", { data: data instanceof Uint8Array ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data });
+  }
+
+  sentJson(): any[] {
+    return this.sent.filter((d): d is string => typeof d === "string").map((d) => JSON.parse(d));
+  }
+}

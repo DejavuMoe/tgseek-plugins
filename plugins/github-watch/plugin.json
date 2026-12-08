@@ -1,46 +1,27 @@
 {
-  "schemaVersion": 1,
-  "version": "1.0.0",
-  "kind": "plugin",
+  "schemaVersion": 2,
   "id": "github-watch",
-  "name": "GitHub Security Watch",
-  "description": "Track repository issues, pull requests, releases and Dependabot alerts.",
-  "category": "security",
+  "kind": "plugin",
+  "version": "2.0.0",
+  "minCoreVersion": "0.4.0",
   "risk": "elevated",
-  "domains": [
-    "api.github.com"
-  ],
-  "requiredSecrets": [
-    {
-      "kind": "github_pat",
-      "label": "GitHub personal access token",
-      "hint": "Use a vault entry authorized for this plugin and api.github.com with read access to the repository and Dependabot alerts."
-    }
-  ],
-  "playbooks": [
-    {
-      "id": "github-watch",
-      "title": "GitHub Security Watch",
-      "description": "Report repository changes and Dependabot alerts.",
-      "collector": "github-security",
-      "setup": {
-        "defaultCron": "0 9 * * *",
-        "fields": {
-          "repo": {
-            "label": "GitHub repository",
-            "placeholder": "owner/repository"
-          }
-        },
-        "secrets": [
-          {
-            "param": "token",
-            "kind": "github_pat",
-            "label": "GitHub personal access token",
-            "hint": "Use a vault entry authorized for this plugin and api.github.com with read access to the repository and Dependabot alerts."
-          }
-        ]
-      },
-      "secretParam": "token"
-    }
-  ]
+  "category": "security",
+  "name": "GitHub Security Watch",
+  "description": "Daily GitHub intelligence and security patrol: stars, issues and pull requests, Dependabot, code and secret scanning alerts, notifications. Binds an optional read-only GitHub token from the vault.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [],
+    "network": [
+      "*"
+    ],
+    "secrets": [
+      "*"
+    ],
+    "automation": [
+      "playbook:github-security-watch"
+    ]
+  }
 }

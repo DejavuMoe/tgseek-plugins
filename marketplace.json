@@ -4,95 +4,351 @@
   "name": "tgseek Official",
   "items": [
     {
+      "id": "channel-discord",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "Discord",
+      "description": "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification and moderation.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "discord"
+        ],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "*.discord.gg",
+          "cdn.discordapp.com",
+          "discord.com",
+          "gateway.discord.gg",
+          "media.discordapp.net"
+        ],
+        "secrets": [
+          "discord_bot_token"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
+      "sha256": "fde02f59c1a56ace34a5f92ad265e57cc0cee795c5c2b77a2da4eb2f4e61af4e",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/63323a7a52601e37f90853f0c62efd7d906cb3ace3c36b16757990cc9d61c488.mjs",
+      "bundleSha256": "63323a7a52601e37f90853f0c62efd7d906cb3ace3c36b16757990cc9d61c488"
+    },
+    {
+      "id": "channel-feishu",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "Feishu / Lark",
+      "description": "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification and moderation.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "feishu"
+        ],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "*.feishu.cn",
+          "*.feishu.net",
+          "*.larkoffice.com",
+          "*.larksuite.com",
+          "open.feishu.cn",
+          "open.larksuite.com"
+        ],
+        "secrets": [
+          "feishu_app_secret",
+          "feishu_encrypt_key",
+          "feishu_verification_token"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
+      "sha256": "c26e6f632f813d0f03a6432b4d00729d3f5f45f5d63fa2fd3750293807e07e96",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/de18e6e4fb09006662c8b5a023dda8f205616e0cf327ce34c9fb07facd3be3e7.mjs",
+      "bundleSha256": "de18e6e4fb09006662c8b5a023dda8f205616e0cf327ce34c9fb07facd3be3e7"
+    },
+    {
+      "id": "channel-onebot",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "OneBot v11 (QQ)",
+      "description": "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification and moderation.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "onebot"
+        ],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "*"
+        ],
+        "secrets": [
+          "onebot_access_token",
+          "onebot_secret"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
+      "sha256": "b5e0777c5c66d192642f30e95d5f1cde17bb42b01103abe88f98fbe1760a111c",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/3ba1e60670022da09333405c589f9fb5538fa0ceabde1cc7b89dcc85e83276be.mjs",
+      "bundleSha256": "3ba1e60670022da09333405c589f9fb5538fa0ceabde1cc7b89dcc85e83276be"
+    },
+    {
+      "id": "channel-slack",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "Slack",
+      "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification and moderation.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "slack"
+        ],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "*.slack.com",
+          "slack.com"
+        ],
+        "secrets": [
+          "slack_app_token",
+          "slack_bot_token",
+          "slack_signing_secret"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
+      "sha256": "3e5cfd1d6a6d69aabdf391de677b9e53c791c46d281514ea5d627c7cbc4b97ae",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/6f513820fe326217028aa543a0a60b5d2ac1298870b46ab20d3ad25658540ab8.mjs",
+      "bundleSha256": "6f513820fe326217028aa543a0a60b5d2ac1298870b46ab20d3ad25658540ab8"
+    },
+    {
+      "id": "channel-telegram",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "Telegram",
+      "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "telegram"
+        ],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "api.telegram.org"
+        ],
+        "secrets": [
+          "telegram_bot_token",
+          "telegram_webhook_secret"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
+      "sha256": "ac310b455863e0f8cf9421258737469b2cfa795f251ada4c8c96fe50cc113302",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/785c68818004797828dcba498e2c4d6ef9a57d54c51981afecb148fcc1525b81.mjs",
+      "bundleSha256": "785c68818004797828dcba498e2c4d6ef9a57d54c51981afecb148fcc1525b81"
+    },
+    {
       "id": "chat-notes",
       "kind": "plugin",
-      "schemaVersion": 1,
-      "version": "1.0.0",
+      "schemaVersion": 2,
+      "version": "2.0.0",
       "risk": "safe",
       "category": "productivity",
+      "minCoreVersion": "0.4.0",
       "name": "Chat Notes",
-      "description": "Add, list and remove notes scoped to the current conversation.",
+      "description": "Add, list and clear short notes scoped to the current conversation.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [
+          "notes_add",
+          "notes_clear",
+          "notes_list"
+        ],
+        "storage": [
+          "chat"
+        ],
+        "network": [],
+        "secrets": [],
+        "automation": []
+      },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/chat-notes/plugin.json",
-      "sha256": "5b2160fcf6ad83a456aa366b97d263c883eb7040996d21971bbe53db1fa78501"
+      "sha256": "7094c2364472ca6122ea362d0845c3e4d4235b3d6e017a015954156a77eb6f89",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/chat-notes/45cb9f10811d38dcf3972a79ad859d1de2bb479f5b4e7619e2671d65f322e4f1.mjs",
+      "bundleSha256": "45cb9f10811d38dcf3972a79ad859d1de2bb479f5b4e7619e2671d65f322e4f1"
     },
     {
       "id": "github-watch",
       "kind": "plugin",
-      "schemaVersion": 1,
-      "version": "1.0.0",
+      "schemaVersion": 2,
+      "version": "2.0.0",
       "risk": "elevated",
       "category": "security",
+      "minCoreVersion": "0.4.0",
       "name": "GitHub Security Watch",
-      "description": "Track repository issues, pull requests, releases and Dependabot alerts.",
-      "domains": [
-        "api.github.com"
-      ],
-      "requiredSecrets": [
-        {
-          "kind": "github_pat",
-          "label": "GitHub personal access token",
-          "hint": "Use a vault entry authorized for this plugin and api.github.com with read access to the repository and Dependabot alerts."
-        }
-      ],
+      "description": "Daily GitHub intelligence and security patrol: stars, issues and pull requests, Dependabot, code and secret scanning alerts, notifications. Binds an optional read-only GitHub token from the vault.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "*"
+        ],
+        "secrets": [
+          "*"
+        ],
+        "automation": [
+          "playbook:github-security-watch"
+        ]
+      },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/github-watch/plugin.json",
-      "sha256": "dffebbc0586ce3e475227557f225b15fee9aa55ddb5cfb414f02c983f423c528"
+      "sha256": "fa2c58991b0e80fa1a5ad16d64eef55aeb8ba5e5e0b37f5e7f4cc5a242fc3da3",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/github-watch/8fd1532b679c94258e1c83a7d28878a79daaff4828dbb81502f5423ec2915f35.mjs",
+      "bundleSha256": "8fd1532b679c94258e1c83a7d28878a79daaff4828dbb81502f5423ec2915f35"
     },
     {
       "id": "http-json-watch",
       "kind": "plugin",
-      "schemaVersion": 1,
-      "version": "1.0.0",
+      "schemaVersion": 2,
+      "version": "2.0.0",
       "risk": "elevated",
       "category": "monitoring",
+      "minCoreVersion": "0.4.0",
       "name": "HTTP JSON Watch",
-      "description": "Report changes in the GitHub Status JSON API.",
-      "domains": [
-        "www.githubstatus.com"
-      ],
+      "description": "Watch a read-only JSON API and report added, changed and removed items. Binds an optional read-only bearer token from the vault.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "*"
+        ],
+        "secrets": [
+          "*"
+        ],
+        "automation": [
+          "playbook:http-json-watch"
+        ]
+      },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/http-json-watch/plugin.json",
-      "sha256": "505a6d7378f2b58bdf5c9098957c4823c1bc5ea8eeed60aa51aef1d41c4b4b63"
+      "sha256": "a9f4cfe5c7693e92ebd825205761dac17540f13b81720abdba026243c9cb5bd5",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/http-json-watch/7927d4251717df683194b50d0c9a328ac3ecbc0f7d8624ac1dfb6ce344d99188.mjs",
+      "bundleSha256": "7927d4251717df683194b50d0c9a328ac3ecbc0f7d8624ac1dfb6ce344d99188"
     },
     {
       "id": "release-watch",
       "kind": "plugin",
-      "schemaVersion": 1,
-      "version": "1.0.0",
-      "risk": "safe",
+      "schemaVersion": 2,
+      "version": "2.0.0",
+      "risk": "standard",
       "category": "monitoring",
+      "minCoreVersion": "0.4.0",
       "name": "GitHub Release Watch",
       "description": "Report new releases from a public GitHub repository.",
-      "domains": [
-        "api.github.com"
-      ],
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "api.github.com"
+        ],
+        "secrets": [],
+        "automation": [
+          "playbook:release-watch"
+        ]
+      },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
-      "sha256": "47bad27f5581baef4f2a01766355b87c0dd10f03623c052293f861e545ac4355"
+      "sha256": "bf13a0e52e6e54cd425792cac02c95b0d4078b0bda975d6121c44fc63ab321c1",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90.mjs",
+      "bundleSha256": "9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90"
     },
     {
       "id": "rss-watch",
       "kind": "plugin",
-      "schemaVersion": 1,
-      "version": "1.0.0",
-      "risk": "safe",
+      "schemaVersion": 2,
+      "version": "2.0.0",
+      "risk": "standard",
       "category": "monitoring",
+      "minCoreVersion": "0.4.0",
       "name": "RSS Watch",
-      "description": "Follow new Hacker News items through HNRSS.",
-      "domains": [
-        "hnrss.org"
-      ],
+      "description": "Follow any RSS or Atom feed and report new entries.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "*"
+        ],
+        "secrets": [],
+        "automation": [
+          "playbook:rss-watch"
+        ]
+      },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/rss-watch/plugin.json",
-      "sha256": "21e13f96890208860cb855d6be057f9598ed3ce672f69606c65c669016e9daeb"
+      "sha256": "10a756f261fade0229b224e68df71f99ca86177a2543a4d4ed5d96e4a682c96d",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88.mjs",
+      "bundleSha256": "0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88"
     },
     {
       "id": "web-toolkit",
       "kind": "plugin",
-      "schemaVersion": 1,
-      "version": "1.0.0",
+      "schemaVersion": 2,
+      "version": "2.0.0",
       "risk": "safe",
       "category": "utility",
+      "minCoreVersion": "0.4.0",
       "name": "Web Toolkit",
-      "description": "Extract fields from JSON and format timestamps in a chosen time zone.",
+      "description": "Extract JSON fields and format timestamps in an IANA time zone.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [
+          "json_extract",
+          "timezone_format"
+        ],
+        "storage": [],
+        "network": [],
+        "secrets": [],
+        "automation": []
+      },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/web-toolkit/plugin.json",
-      "sha256": "ce49a78d7c103f366f549a13056da0af7a2e248269a6cb6fc04eb53ec138af0c"
+      "sha256": "f251cf43c74869e177cbe965df04d9ab637746248e97e792c9314a3309153b33",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/web-toolkit/a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074.mjs",
+      "bundleSha256": "a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074"
     },
     {
       "id": "daily-rss-digest",

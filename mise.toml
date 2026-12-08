@@ -1,0 +1,5 @@
+# Pinned toolchain for development and CI (the same versions as the tgseek core).
+[tools]
+bun = "1.4.5"     # bundler and test runner
+pnpm = "12.26.0"  # package manager (dev dependencies only: the bundles have none)
+node = "26.14.0"  # runs tsc

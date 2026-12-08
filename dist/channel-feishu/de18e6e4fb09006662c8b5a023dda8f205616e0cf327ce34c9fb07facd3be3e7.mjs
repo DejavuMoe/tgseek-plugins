@@ -1,0 +1,1357 @@
+// @bun
+// plugins/channel-feishu/src/index.ts
+import {
+  defineChannelDriver,
+  definePlugin,
+  z
+} from "@tgseek/sdk";
+
+// lib/common.ts
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted)
+      return reject(signal.reason ?? new Error("aborted"));
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function backoffMs(attempt, maxMs = 60000) {
+  const base = Math.min(maxMs, 1000 * 2 ** Math.min(attempt, 16));
+  return Math.round(base / 2 + Math.random() * (base / 2));
+}
+function errorMessage(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+
+class TtlMap {
+  ttlMs;
+  maxEntries;
+  map = new Map;
+  constructor(ttlMs, maxEntries = 5000) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
+  get(key) {
+    const entry = this.map.get(key);
+    if (!entry)
+      return;
+    if (entry.expiresAt <= Date.now()) {
+      this.map.delete(key);
+      return;
+    }
+    return entry.value;
+  }
+  has(key) {
+    return this.get(key) !== undefined;
+  }
+  set(key, value, ttlMs = this.ttlMs) {
+    this.map.delete(key);
+    this.map.set(key, { value, expiresAt: Date.now() + ttlMs });
+    while (this.map.size > this.maxEntries) {
+      const oldest = this.map.keys().next().value;
+      this.map.delete(oldest);
+    }
+  }
+  delete(key) {
+    return this.map.delete(key);
+  }
+  entries() {
+    const now = Date.now();
+    const out = [];
+    for (const [key, entry] of this.map)
+      if (entry.expiresAt > now)
+        out.push([key, entry.value]);
+    return out;
+  }
+  clear() {
+    this.map.clear();
+  }
+  get size() {
+    return this.map.size;
+  }
+}
+var encoder = new TextEncoder;
+function utf8(text) {
+  return encoder.encode(text);
+}
+function toHex(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let out = "";
+  for (const b of view)
+    out += b.toString(16).padStart(2, "0");
+  return out;
+}
+function fromBase64(text) {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0;i < binary.length; i++)
+    out[i] = binary.charCodeAt(i);
+  return out;
+}
+function toBase64(bytes) {
+  let binary = "";
+  for (const b of bytes)
+    binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+function safeEqual(a, b) {
+  const x = utf8(a);
+  const y = utf8(b);
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0;i < n; i++)
+    diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+async function sha256Hex(data) {
+  return toHex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? utf8(data) : data));
+}
+function json(body, status = 200, headers = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+}
+function text(body, status = 200) {
+  return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+async function readCapped(res, maxBytes) {
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > maxBytes)
+    throw new Error(`file is larger than ${maxBytes} bytes`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > maxBytes)
+    throw new Error(`file is larger than ${maxBytes} bytes`);
+  return bytes;
+}
+function hostAllowed(patterns, host) {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  return patterns.some((pattern) => pattern === "*" || pattern === name || pattern.startsWith("*.") && name.endsWith(pattern.slice(1)) && name.length > pattern.length - 1);
+}
+function openSocket(url, options) {
+  const target = new URL(url);
+  if (target.protocol !== "wss:" && target.protocol !== "ws:")
+    throw new Error(`unsupported WebSocket scheme: ${target.protocol}`);
+  if (!hostAllowed(options.hosts, target.hostname))
+    throw new Error(`WebSocket host ${target.hostname} is not in the plugin's network permissions`);
+  if (options.proxyMode === "proxy") {
+    throw new Error("this transport uses a WebSocket, which cannot be routed through the web proxy; set the instance's proxy mode to direct or use the webhook transport");
+  }
+  const socket = options.headers ? new WebSocket(target.href, { headers: options.headers }) : new WebSocket(target.href);
+  if (options.binaryType)
+    socket.binaryType = options.binaryType;
+  return socket;
+}
+function socketOpened(socket, signal, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => fail(new Error("WebSocket connection timed out")), timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeEventListener("open", onOpen);
+      socket.removeEventListener("error", onError);
+      socket.removeEventListener("close", onClose);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const fail = (err) => {
+      cleanup();
+      try {
+        socket.close();
+      } catch {}
+      reject(err);
+    };
+    const onOpen = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => fail(new Error("WebSocket connection failed"));
+    const onClose = (ev) => fail(new Error(`WebSocket closed during connect (${ev.code})`));
+    const onAbort = () => fail(new Error("aborted"));
+    socket.addEventListener("open", onOpen);
+    socket.addEventListener("error", onError);
+    socket.addEventListener("close", onClose);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+function socketClosed(socket, signal) {
+  return new Promise((resolve) => {
+    if (socket.readyState === WebSocket.CLOSED)
+      return resolve(1006);
+    const onClose = (ev) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(ev.code);
+    };
+    const onAbort = () => {
+      socket.removeEventListener("close", onClose);
+      try {
+        socket.close(1000, "instance stopped");
+      } catch {}
+      resolve(1000);
+    };
+    socket.addEventListener("close", onClose, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+class Inbound {
+  ctx;
+  sink;
+  constructor(ctx) {
+    this.ctx = ctx;
+  }
+  attach(sink) {
+    this.sink = sink;
+  }
+  detach() {
+    this.sink = undefined;
+  }
+  async emit(event) {
+    try {
+      if (this.sink)
+        await this.sink(event);
+      else
+        await this.ctx.inbound.dispatch(event);
+    } catch (err) {
+      this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
+    }
+  }
+}
+
+// lib/markdown.ts
+function splitCode(md) {
+  const out = [];
+  const re = /```[\s\S]*?(?:```|$)|``[^`][\s\S]*?``|`[^`\n]+`/g;
+  let last = 0;
+  for (const m of md.matchAll(re)) {
+    if (m.index > last)
+      out.push({ code: false, text: md.slice(last, m.index) });
+    out.push({ code: true, text: m[0] });
+    last = m.index + m[0].length;
+  }
+  if (last < md.length)
+    out.push({ code: false, text: md.slice(last) });
+  return out;
+}
+function toFeishuMarkdown(md) {
+  return splitCode(md).map(({ code, text }) => code ? text : text.replace(/(^|[\s(\uFF08])_([^_\n]+?)_(?=$|[\s).,!?:;\uFF0C\u3002\uFF01\uFF1F\uFF1A\uFF1B\uFF09])/gm, "$1*$2*").replace(/\|\|([^|\n]+?)\|\|/g, "$1")).join("");
+}
+
+// plugins/channel-feishu/src/api.ts
+var DOMAINS = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" };
+
+class FeishuApiError extends Error {
+  path;
+  code;
+  msg;
+  status;
+  name = "FeishuApiError";
+  constructor(path, code, msg, status = 200) {
+    super(`Feishu ${path} failed (${code}): ${msg}`);
+    this.path = path;
+    this.code = code;
+    this.msg = msg;
+    this.status = status;
+  }
+}
+
+class FeishuApi {
+  http;
+  base;
+  appId;
+  appSecret;
+  token;
+  pending;
+  constructor(http, base, appId, appSecret) {
+    this.http = http;
+    this.base = base;
+    this.appId = appId;
+    this.appSecret = appSecret;
+  }
+  async tenantToken(signal) {
+    if (this.token && this.token.expiresAt > Date.now() + 300000)
+      return this.token.value;
+    this.pending ??= (async () => {
+      try {
+        const res = await this.http.fetch(`${this.base}/open-apis/auth/v3/tenant_access_token/internal`, {
+          method: "POST",
+          headers: { "content-type": "application/json; charset=utf-8" },
+          body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
+          signal
+        });
+        const body = await res.json();
+        if (body.code !== 0 || !body.tenant_access_token)
+          throw new FeishuApiError("tenant_access_token", body.code, body.msg ?? `HTTP ${res.status}`, res.status);
+        this.token = { value: body.tenant_access_token, expiresAt: Date.now() + (body.expire ?? 7200) * 1000 };
+        return body.tenant_access_token;
+      } finally {
+        this.pending = undefined;
+      }
+    })();
+    return this.pending;
+  }
+  async raw(method, path, options = {}) {
+    const token = await this.tenantToken(options.signal);
+    const url = new URL(`${this.base}${path}`);
+    for (const [k, v] of Object.entries(options.query ?? {}))
+      url.searchParams.set(k, v);
+    const headers = { authorization: `Bearer ${token}` };
+    let body;
+    if (options.form)
+      body = options.form;
+    else if (options.body !== undefined) {
+      headers["content-type"] = "application/json; charset=utf-8";
+      body = JSON.stringify(options.body);
+    }
+    try {
+      return await this.http.fetch(url, { method, headers, body, signal: options.signal });
+    } catch (err) {
+      if (options.signal?.aborted)
+        throw err;
+      throw new FeishuApiError(path, -1, `network error: ${errorMessage(err)}`, 0);
+    }
+  }
+  async request(method, path, options = {}) {
+    for (let attempt = 0;; attempt++) {
+      const res = await this.raw(method, path, options);
+      let body;
+      try {
+        body = await res.json();
+      } catch {
+        throw new FeishuApiError(path, -1, `invalid response (HTTP ${res.status})`, res.status);
+      }
+      if ((res.status === 429 || body.code === 99991400) && attempt < 3) {
+        await sleep(1000 * (attempt + 1), options.signal);
+        continue;
+      }
+      if ((body.code === 99991663 || body.code === 99991668 || body.code === 99991661) && attempt < 1) {
+        this.token = undefined;
+        continue;
+      }
+      if (body.code !== 0)
+        throw new FeishuApiError(path.replace(/o[a-z]_[A-Za-z0-9]+/g, ":id"), body.code, body.msg ?? `HTTP ${res.status}`, res.status);
+      return body.data ?? {};
+    }
+  }
+}
+async function decryptEvent(encryptKey, encrypted) {
+  const keyBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(encryptKey)));
+  const data = fromBase64(encrypted);
+  if (data.length < 32 || data.length % 16 !== 0)
+    throw new Error("invalid encrypted payload");
+  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-CBC" }, false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv: data.subarray(0, 16) }, key, data.subarray(16));
+  return new TextDecoder().decode(plain);
+}
+async function verifyLarkSignature(encryptKey, timestamp, nonce, body, signature) {
+  if (!timestamp || !nonce || !signature)
+    return false;
+  return safeEqual(await sha256Hex(`${timestamp}${nonce}${encryptKey}${body}`), signature.toLowerCase());
+}
+
+// plugins/channel-feishu/src/frame.ts
+var FRAME_CONTROL = 0;
+var FRAME_DATA = 1;
+var encoder2 = new TextEncoder;
+var decoder = new TextDecoder;
+
+class Writer {
+  parts = [];
+  varint(value) {
+    let v = BigInt.asUintN(64, BigInt(value));
+    while (v >= 0x80n) {
+      this.parts.push(Number(v & 0x7fn) | 128);
+      v >>= 7n;
+    }
+    this.parts.push(Number(v));
+    return this;
+  }
+  tag(field, wire) {
+    return this.varint(field << 3 | wire);
+  }
+  bytes(field, value) {
+    this.tag(field, 2).varint(value.length);
+    for (const b of value)
+      this.parts.push(b);
+    return this;
+  }
+  string(field, value) {
+    return this.bytes(field, encoder2.encode(value));
+  }
+  finish() {
+    return Uint8Array.from(this.parts);
+  }
+}
+
+class Reader {
+  buf;
+  pos = 0;
+  constructor(buf) {
+    this.buf = buf;
+  }
+  get done() {
+    return this.pos >= this.buf.length;
+  }
+  varint() {
+    let result = 0n;
+    let shift = 0n;
+    for (let i = 0;i < 10; i++) {
+      if (this.pos >= this.buf.length)
+        throw new Error("truncated varint");
+      const byte = this.buf[this.pos++];
+      result |= BigInt(byte & 127) << shift;
+      if ((byte & 128) === 0)
+        return result;
+      shift += 7n;
+    }
+    throw new Error("varint too long");
+  }
+  bytes() {
+    const length = Number(this.varint());
+    if (this.pos + length > this.buf.length)
+      throw new Error("truncated field");
+    const out = this.buf.subarray(this.pos, this.pos + length);
+    this.pos += length;
+    return out;
+  }
+  skip(wire) {
+    if (wire === 0)
+      this.varint();
+    else if (wire === 1)
+      this.pos += 8;
+    else if (wire === 2)
+      this.bytes();
+    else if (wire === 5)
+      this.pos += 4;
+    else
+      throw new Error(`unsupported wire type ${wire}`);
+  }
+}
+function encodeFrame(frame) {
+  const w = new Writer;
+  w.tag(1, 0).varint(frame.seqId);
+  w.tag(2, 0).varint(frame.logId);
+  w.tag(3, 0).varint(frame.service);
+  w.tag(4, 0).varint(frame.method);
+  for (const header of frame.headers) {
+    w.bytes(5, new Writer().string(1, header.key).string(2, header.value).finish());
+  }
+  if (frame.payloadEncoding !== undefined)
+    w.string(6, frame.payloadEncoding);
+  if (frame.payloadType !== undefined)
+    w.string(7, frame.payloadType);
+  if (frame.payload !== undefined)
+    w.bytes(8, frame.payload);
+  if (frame.logIdNew !== undefined)
+    w.string(9, frame.logIdNew);
+  return w.finish();
+}
+function decodeHeader(buf) {
+  const r = new Reader(buf);
+  const header = { key: "", value: "" };
+  while (!r.done) {
+    const tag = Number(r.varint());
+    const field = tag >> 3;
+    if (field === 1 && (tag & 7) === 2)
+      header.key = decoder.decode(r.bytes());
+    else if (field === 2 && (tag & 7) === 2)
+      header.value = decoder.decode(r.bytes());
+    else
+      r.skip(tag & 7);
+  }
+  return header;
+}
+function decodeFrame(buf) {
+  const r = new Reader(buf);
+  const frame = { seqId: 0n, logId: 0n, service: 0, method: 0, headers: [] };
+  while (!r.done) {
+    const tag = Number(r.varint());
+    const field = tag >> 3;
+    const wire = tag & 7;
+    switch (field) {
+      case 1:
+        frame.seqId = r.varint();
+        break;
+      case 2:
+        frame.logId = r.varint();
+        break;
+      case 3:
+        frame.service = Number(BigInt.asIntN(32, r.varint()));
+        break;
+      case 4:
+        frame.method = Number(BigInt.asIntN(32, r.varint()));
+        break;
+      case 5:
+        frame.headers.push(decodeHeader(r.bytes()));
+        break;
+      case 6:
+        frame.payloadEncoding = decoder.decode(r.bytes());
+        break;
+      case 7:
+        frame.payloadType = decoder.decode(r.bytes());
+        break;
+      case 8:
+        frame.payload = r.bytes().slice();
+        break;
+      case 9:
+        frame.logIdNew = decoder.decode(r.bytes());
+        break;
+      default:
+        r.skip(wire);
+    }
+  }
+  return frame;
+}
+function headerOf(frame, key) {
+  return frame.headers.find((h) => h.key === key)?.value;
+}
+
+// plugins/channel-feishu/src/index.ts
+var PLATFORM = "feishu";
+var MAX_MESSAGE = 6000;
+var MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+var DRAFT_INTERVAL_MS = 300;
+var EDIT_DRAFT_INTERVAL_MS = 1000;
+var ANSWER_WAIT_MS = 2500;
+var FeishuConfig = z.object({
+  domain: z.enum(["feishu", "lark"]).default("feishu").describe("feishu: open.feishu.cn; lark: open.larksuite.com"),
+  appId: z.string().regex(/^cli_[A-Za-z0-9]+$/, "a cli_\u2026 App ID"),
+  appSecretSecret: z.string().min(1).max(64).describe("Vault secret (kind feishu_app_secret) with the App Secret"),
+  mode: z.enum(["websocket", "webhook"]).default("websocket").describe("websocket: long connection; webhook: Events request URL"),
+  verificationTokenSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind feishu_verification_token), webhook mode"),
+  encryptKeySecret: z.string().min(1).max(64).optional().describe("Vault secret (kind feishu_encrypt_key), webhook mode"),
+  streaming: z.boolean().default(true).describe("Stream replies with CardKit streaming cards")
+});
+var CAPABILITIES = {
+  richFormat: "markdown",
+  maxMessageLength: MAX_MESSAGE,
+  supportsThreads: true,
+  supportsEdit: true,
+  supportsDelete: true,
+  supportsFiles: true,
+  supportsTyping: false,
+  supportsButtons: true,
+  supportsModeration: true
+};
+function buildCard(markdown, buttons, streaming = false) {
+  const elements = [{ tag: "markdown", element_id: "md", content: markdown || " " }];
+  for (const row of buttons ?? []) {
+    const columns = row.flatMap((b) => {
+      const label = { tag: "plain_text", content: b.text.slice(0, 60) || "\xB7" };
+      if (b.url)
+        return [{ tag: "column", width: "auto", elements: [{ tag: "button", text: label, type: "default", behaviors: [{ type: "open_url", default_url: b.url }] }] }];
+      if (b.data !== undefined)
+        return [{ tag: "column", width: "auto", elements: [{ tag: "button", text: label, type: "default", behaviors: [{ type: "callback", value: { tgseek: b.data } }] }] }];
+      return [];
+    });
+    if (columns.length)
+      elements.push({ tag: "column_set", flex_mode: "flow", horizontal_spacing: "8px", columns });
+  }
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: true,
+      ...streaming ? { streaming_mode: true, streaming_config: { print_frequency_ms: { default: 40 }, print_step: { default: 2 }, print_strategy: "fast" } } : {}
+    },
+    body: { elements }
+  };
+}
+function parseContent(type, content, mentions = []) {
+  let data = {};
+  try {
+    data = JSON.parse(content);
+  } catch {}
+  const withMentions = (value) => mentions.reduce((acc, m) => acc.split(m.key).join(`@${m.name}`), value);
+  switch (type) {
+    case "text":
+      return { text: withMentions(String(data.text ?? "")), imageKeys: [], files: [] };
+    case "post": {
+      const post = data.content ? data : Object.values(data).find((v) => v && typeof v === "object" && ("content" in v));
+      const imageKeys = [];
+      const lines = (post?.content ?? []).map((line) => line.map((node) => {
+        switch (node.tag) {
+          case "text":
+            return node.text ?? "";
+          case "a":
+            return node.href ? `${node.text ?? node.href} (${node.href})` : node.text ?? "";
+          case "at":
+            return `@${node.user_name ?? node.user_id ?? ""}`;
+          case "img":
+            if (node.image_key)
+              imageKeys.push(node.image_key);
+            return "[\u56FE\u7247]";
+          case "code_block":
+            return node.text ?? "";
+          case "emotion":
+            return node.emoji_type ? `:${node.emoji_type}:` : "";
+          default:
+            return node.text ?? "";
+        }
+      }).join(""));
+      const body = [post?.title, ...lines].filter(Boolean).join(`
+`);
+      return { text: withMentions(body), imageKeys, files: [] };
+    }
+    case "image":
+      return { text: "[\u56FE\u7247]", imageKeys: typeof data.image_key === "string" ? [data.image_key] : [], files: [] };
+    case "file":
+      return { text: `[\u6587\u4EF6 ${String(data.file_name ?? "")}]`.replace(" ]", "]"), imageKeys: [], files: [String(data.file_name ?? "file")] };
+    case "audio":
+      return { text: "[\u8BED\u97F3]", imageKeys: [], files: [] };
+    case "media":
+      return { text: "[\u89C6\u9891]", imageKeys: [], files: [] };
+    case "sticker":
+      return { text: "[\u8868\u60C5]", imageKeys: [], files: [] };
+    case "interactive":
+      return { text: "[\u5361\u7247]", imageKeys: [], files: [] };
+    case "share_chat":
+      return { text: "[\u7FA4\u540D\u7247]", imageKeys: [], files: [] };
+    case "share_user":
+      return { text: "[\u4E2A\u4EBA\u540D\u7247]", imageKeys: [], files: [] };
+    case "location":
+      return { text: "[\u4F4D\u7F6E]", imageKeys: [], files: [] };
+    default:
+      return { text: `[${type}]`, imageKeys: [], files: [] };
+  }
+}
+function createFeishuInstance(ctx, deps = {}) {
+  const config = ctx.config;
+  const base = DOMAINS[config.domain];
+  const appSecret = ctx.secrets.resolve(config.appSecretSecret);
+  const verificationToken = config.verificationTokenSecret ? ctx.secrets.resolve(config.verificationTokenSecret) : undefined;
+  const encryptKey = config.encryptKeySecret ? ctx.secrets.resolve(config.encryptKeySecret) : undefined;
+  if (config.mode === "webhook" && !verificationToken && !encryptKey)
+    throw new Error("webhook mode needs verificationTokenSecret or encryptKeySecret to authenticate Feishu requests");
+  const api = new FeishuApi(ctx.http, base, config.appId, appSecret);
+  const inbound = new Inbound(ctx);
+  const names = new TtlMap(3600000, 5000);
+  const chats = new TtlMap(3600000, 2000);
+  const sent = new TtlMap(7 * 86400000, 20000);
+  const seen = new TtlMap(30 * 60000, 20000);
+  const softMuted = new Map;
+  const answers = new Map;
+  const drafts = new Map;
+  const parts = new TtlMap(60000);
+  let me;
+  let running = false;
+  let stopper;
+  let loop;
+  let socket;
+  let cardKitAvailable = config.streaming;
+  async function userName(openId) {
+    const cached = names.get(openId);
+    if (cached)
+      return cached;
+    try {
+      const data = await api.request("GET", `/open-apis/contact/v3/users/${openId}`, { query: { user_id_type: "open_id" } });
+      const name = data.user?.name || openId;
+      names.set(openId, name);
+      return name;
+    } catch {
+      names.set(openId, openId, 600000);
+      return openId;
+    }
+  }
+  async function chatInfo(chatId) {
+    const cached = chats.get(chatId);
+    if (cached)
+      return cached;
+    try {
+      const data = await api.request("GET", `/open-apis/im/v1/chats/${chatId}`, { query: { user_id_type: "open_id" } });
+      const info = { name: data.name || chatId, ...data.owner_id ? { ownerId: data.owner_id } : {} };
+      chats.set(chatId, info);
+      return info;
+    } catch {
+      return { name: chatId };
+    }
+  }
+  function resourceImage(messageId, key) {
+    return {
+      mime: "image/png",
+      async load(signal) {
+        const res = await api.raw("GET", `/open-apis/im/v1/messages/${messageId}/resources/${key}`, { query: { type: "image" }, signal });
+        if (!res.ok)
+          throw new Error(`Feishu image download failed (HTTP ${res.status})`);
+        return readCapped(res, MAX_IMAGE_BYTES);
+      }
+    };
+  }
+  async function onMessage(event) {
+    const msg = event.message;
+    const senderId = event.sender.sender_id.open_id;
+    if (!senderId || event.sender.sender_type !== "user")
+      return;
+    const p2p = msg.chat_type === "p2p";
+    const mutedUntil = p2p ? undefined : softMuted.get(`${msg.chat_id}:${senderId}`);
+    if (mutedUntil !== undefined) {
+      if (mutedUntil > Date.now()) {
+        await api.request("DELETE", `/open-apis/im/v1/messages/${msg.message_id}`).catch(() => {
+          return;
+        });
+        return;
+      }
+      softMuted.delete(`${msg.chat_id}:${senderId}`);
+    }
+    const parsed = parseContent(msg.message_type, msg.content, msg.mentions);
+    const message = {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: p2p ? senderId : msg.chat_id,
+      chatType: p2p ? "private" : "group",
+      chatTitle: p2p ? await userName(senderId) : (await chatInfo(msg.chat_id)).name,
+      chatUsername: null,
+      ...msg.thread_id && msg.root_id ? { threadId: msg.root_id } : {},
+      messageId: msg.message_id,
+      sender: { id: senderId, name: await userName(senderId), isBot: false, kind: "user" },
+      kind: msg.message_type === "text" || msg.message_type === "post" ? "text" : "media",
+      text: parsed.text,
+      ...msg.parent_id ? { replyTo: { messageId: msg.parent_id } } : {},
+      mentionsSelf: Boolean(me && msg.mentions?.some((m) => m.id.open_id === me.openId)),
+      ...parsed.imageKeys.length ? { images: parsed.imageKeys.map((key) => resourceImage(msg.message_id, key)) } : {},
+      ...parsed.imageKeys.length || parsed.files.length ? { attachments: [...parsed.imageKeys.map(() => ({ kind: "photo" })), ...parsed.files.map((name) => ({ kind: "document", name }))] } : {},
+      timestampMs: Number(msg.create_time) || Date.now(),
+      raw: event
+    };
+    await inbound.emit({ type: "message", message });
+  }
+  async function onMembers(kind, event) {
+    const chat = await chatInfo(event.chat_id);
+    const operator = event.operator_id?.open_id;
+    for (const member of event.users ?? []) {
+      const userId = member.user_id.open_id;
+      if (!userId)
+        continue;
+      if (kind === "joined" && isBanned(event.chat_id, userId)) {
+        await removeMember(event.chat_id, userId).catch((err) => ctx.log.warn("feishu: banned member could not be removed", { err: errorMessage(err) }));
+        continue;
+      }
+      await inbound.emit({ type: "member", event: {
+        instanceId: ctx.instanceId,
+        platform: PLATFORM,
+        chatId: event.chat_id,
+        chatType: "group",
+        chatTitle: event.name ?? chat.name,
+        chatUsername: null,
+        kind,
+        user: { id: userId, name: member.name ?? await userName(userId), isBot: false },
+        ...operator && operator !== userId ? { actor: { id: operator, name: await userName(operator), isBot: false } } : {},
+        timestampMs: Date.now()
+      } });
+    }
+  }
+  async function onBotMembership(kind, event) {
+    if (kind === "self_removed")
+      chats.delete(event.chat_id);
+    await inbound.emit({ type: "member", event: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: event.chat_id,
+      chatType: "group",
+      chatTitle: event.name ?? event.chat_id,
+      chatUsername: null,
+      kind,
+      user: { id: me?.openId ?? ctx.instanceId, name: me?.name ?? ctx.name, isBot: true },
+      ...event.operator_id?.open_id ? { actor: { id: event.operator_id.open_id, name: await userName(event.operator_id.open_id), isBot: false } } : {},
+      timestampMs: Date.now()
+    } });
+  }
+  async function onCardAction(action, eventId) {
+    const value = action.action?.value;
+    const data = typeof value === "object" && value !== null ? value.tgseek : undefined;
+    const chatId = action.context?.open_chat_id;
+    const userId = action.operator?.open_id;
+    if (typeof data !== "string" || !chatId || !userId)
+      return {};
+    const messageId = action.context?.open_message_id;
+    const p2p = await isP2p(chatId);
+    const answered = new Promise((resolve) => {
+      answers.set(eventId, resolve);
+      setTimeout(() => resolve(undefined), ANSWER_WAIT_MS);
+    });
+    inbound.emit({ type: "action", action: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: p2p ? userId : chatId,
+      chatType: p2p ? "private" : "group",
+      actionId: eventId,
+      data,
+      ...messageId ? { messageId } : {},
+      user: { id: userId, name: await userName(userId), isBot: false },
+      timestampMs: Date.now()
+    } });
+    const toast = await answered;
+    answers.delete(eventId);
+    return toast ? { toast: { type: "info", content: toast.slice(0, 100) } } : {};
+  }
+  const p2pChats = new TtlMap(86400000);
+  async function isP2p(chatId) {
+    const cached = p2pChats.get(chatId);
+    if (cached !== undefined)
+      return cached;
+    try {
+      const data = await api.request("GET", `/open-apis/im/v1/chats/${chatId}`);
+      const p2p = data.chat_mode === "p2p";
+      p2pChats.set(chatId, p2p);
+      return p2p;
+    } catch {
+      return false;
+    }
+  }
+  async function onEnvelope(envelope) {
+    const header = envelope.header;
+    if (!header)
+      return {};
+    if (header.event_id) {
+      if (seen.has(header.event_id))
+        return {};
+      seen.set(header.event_id, true);
+    }
+    const event = envelope.event;
+    switch (header.event_type) {
+      case "im.message.receive_v1":
+        await onMessage(event);
+        return {};
+      case "im.chat.member.user.added_v1":
+        await onMembers("joined", event);
+        return {};
+      case "im.chat.member.user.deleted_v1":
+      case "im.chat.member.user.withdrawn_v1":
+        await onMembers("left", event);
+        return {};
+      case "im.chat.member.bot.added_v1":
+        await onBotMembership("self_added", event);
+        return {};
+      case "im.chat.member.bot.deleted_v1":
+        await onBotMembership("self_removed", event);
+        return {};
+      case "card.action.trigger":
+        return onCardAction(event, header.event_id);
+      default:
+        return {};
+    }
+  }
+  async function deliver(chatId, msgType, content, opts = {}) {
+    const payload = { msg_type: msgType, content: JSON.stringify(content) };
+    const replyTarget = opts.replyTo ?? opts.threadId;
+    if (replyTarget) {
+      try {
+        const data = await api.request("POST", `/open-apis/im/v1/messages/${replyTarget}/reply`, {
+          body: { ...payload, ...opts.threadId ? { reply_in_thread: true } : {} }
+        });
+        return data.message_id;
+      } catch (err) {
+        ctx.log.debug("feishu reply failed, sending normally", { err: errorMessage(err) });
+      }
+    }
+    const idType = chatId.startsWith("oc_") ? "chat_id" : chatId.startsWith("on_") ? "union_id" : "open_id";
+    const data = await api.request("POST", "/open-apis/im/v1/messages", {
+      query: { receive_id_type: idType },
+      body: { receive_id: chatId, ...payload }
+    });
+    return data.message_id;
+  }
+  function contentOf(message, buttons) {
+    if (buttons?.length) {
+      const md = message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text;
+      return { type: "interactive", content: buildCard(md, buttons), kind: { kind: "card" } };
+    }
+    if (message.format === "markdown") {
+      return { type: "post", content: { zh_cn: { content: [[{ tag: "md", text: toFeishuMarkdown(message.text) }]] } }, kind: { kind: "post" } };
+    }
+    return { type: "text", content: { text: message.text }, kind: { kind: "text" } };
+  }
+  async function updateCardKit(cardId, kind, markdown, buttons) {
+    kind.sequence++;
+    await api.request("PUT", `/open-apis/cardkit/v1/cards/${cardId}`, {
+      body: { card: { type: "card_json", data: JSON.stringify(buildCard(markdown, buttons)) }, sequence: kind.sequence }
+    });
+  }
+  async function editMessage(messageId, message, buttons) {
+    const kind = sent.get(messageId);
+    const md = message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text;
+    if (kind?.kind === "cardkit")
+      return updateCardKit(kind.cardId, kind, md, buttons);
+    if (kind?.kind === "card" || !kind && buttons !== undefined) {
+      await api.request("PATCH", `/open-apis/im/v1/messages/${messageId}`, { body: { content: JSON.stringify(buildCard(md, buttons)) } });
+      return;
+    }
+    const { type, content } = contentOf(message);
+    await api.request("PUT", `/open-apis/im/v1/messages/${messageId}`, { body: { msg_type: type, content: JSON.stringify(content) } });
+  }
+  const draftKey = (chatId, threadId) => `${chatId}\x00${threadId ?? ""}`;
+  async function removeMember(chatId, userId) {
+    await api.request("DELETE", `/open-apis/im/v1/chats/${chatId}/members`, { query: { member_id_type: "open_id" }, body: { id_list: [userId] } });
+  }
+  function isBanned(chatId, userId) {
+    const until = ctx.storage.get(`ban:${chatId}:${userId}`);
+    if (until === undefined)
+      return false;
+    if (until !== 0 && until < Date.now()) {
+      ctx.storage.delete(`ban:${chatId}:${userId}`);
+      return false;
+    }
+    return true;
+  }
+  const port = {
+    get identity() {
+      return me ? { platform: PLATFORM, id: me.openId, name: me.name } : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
+    },
+    async send(chatId, message, opts = {}) {
+      const draft = drafts.get(draftKey(chatId, opts.threadId));
+      if (draft) {
+        drafts.delete(draftKey(chatId, opts.threadId));
+        try {
+          await editMessage(draft.messageId, message, opts.buttons ?? []);
+          return draft.messageId;
+        } catch (err) {
+          ctx.log.debug("feishu preview adoption failed", { err: errorMessage(err) });
+          await api.request("DELETE", `/open-apis/im/v1/messages/${draft.messageId}`).catch(() => {
+            return;
+          });
+        }
+      }
+      const { type, content, kind } = contentOf(message, opts.buttons);
+      const id = await deliver(chatId, type, content, opts);
+      sent.set(id, kind);
+      return id;
+    },
+    async edit(_chatId, messageId, message, opts = {}) {
+      await editMessage(messageId, message, opts.buttons);
+    },
+    async deleteMessage(_chatId, messageId) {
+      try {
+        await api.request("DELETE", `/open-apis/im/v1/messages/${messageId}`);
+        return true;
+      } catch (err) {
+        ctx.log.debug("feishu recall failed", { err: errorMessage(err) });
+        return false;
+      }
+    },
+    async sendDocument(chatId, file, caption, opts = {}) {
+      const image = /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file.name) && file.bytes.byteLength <= MAX_IMAGE_BYTES;
+      const form = new FormData;
+      let msgType;
+      let content;
+      if (image) {
+        form.set("image_type", "message");
+        form.set("image", new Blob([file.bytes]), file.name);
+        const data = await api.request("POST", "/open-apis/im/v1/images", { form });
+        msgType = "image";
+        content = { image_key: data.image_key };
+      } else {
+        form.set("file_type", "stream");
+        form.set("file_name", file.name);
+        form.set("file", new Blob([file.bytes]), file.name);
+        const data = await api.request("POST", "/open-apis/im/v1/files", { form });
+        msgType = "file";
+        content = { file_key: data.file_key };
+      }
+      const id = await deliver(chatId, msgType, content, opts);
+      if (caption)
+        await deliver(chatId, "text", { text: caption }, { ...opts.threadId ? { threadId: opts.threadId } : {}, replyTo: id }).catch(() => {
+          return;
+        });
+      return id;
+    },
+    directory: {
+      async lookupChat(query) {
+        if (!query.startsWith("oc_"))
+          return null;
+        try {
+          const data = await api.request("GET", `/open-apis/im/v1/chats/${query}`);
+          return { chatId: query, chatType: data.chat_mode === "p2p" ? "private" : "group", title: data.name || query };
+        } catch {
+          return null;
+        }
+      },
+      async getMember(chatId, userId) {
+        const chat = await chatInfo(chatId);
+        let pageToken;
+        for (let page = 0;page < 50; page++) {
+          const data = await api.request("GET", `/open-apis/im/v1/chats/${chatId}/members`, { query: { member_id_type: "open_id", page_size: "100", ...pageToken ? { page_token: pageToken } : {} } });
+          const found = data.items?.find((m) => m.member_id === userId);
+          if (found) {
+            const restricted = (softMuted.get(`${chatId}:${userId}`) ?? 0) > Date.now();
+            const status = chat.ownerId === userId ? "owner" : restricted ? "restricted" : "member";
+            return { id: userId, name: found.name || await userName(userId), isBot: false, status };
+          }
+          if (!data.has_more || !data.page_token)
+            break;
+          pageToken = data.page_token;
+        }
+        return { id: userId, name: await userName(userId), isBot: false, status: isBanned(chatId, userId) ? "banned" : "left" };
+      },
+      async listAdministrators(chatId) {
+        chats.delete(chatId);
+        const chat = await chatInfo(chatId);
+        return chat.ownerId ? [{ id: chat.ownerId, name: await userName(chat.ownerId), isBot: false, status: "owner" }] : [];
+      }
+    }
+  };
+  const modPort = {
+    async mute(chatId, userId, untilMs) {
+      softMuted.set(`${chatId}:${userId}`, untilMs ?? Number.MAX_SAFE_INTEGER);
+    },
+    async unmute(chatId, userId) {
+      softMuted.delete(`${chatId}:${userId}`);
+    },
+    async ban(chatId, userId, opts = {}) {
+      ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
+      softMuted.delete(`${chatId}:${userId}`);
+      await removeMember(chatId, userId);
+    },
+    async unban(chatId, userId) {
+      ctx.storage.delete(`ban:${chatId}:${userId}`);
+    },
+    async kick(chatId, userId) {
+      softMuted.delete(`${chatId}:${userId}`);
+      await removeMember(chatId, userId);
+    },
+    async lockChat(chatId, mode) {
+      if (mode === "links")
+        throw new Error("Feishu groups cannot restrict links only");
+      const current = await api.request("GET", `/open-apis/im/v1/chats/${chatId}/moderation`, { query: { user_id_type: "open_id" } });
+      await api.request("PUT", `/open-apis/im/v1/chats/${chatId}/moderation`, { query: { user_id_type: "open_id" }, body: { moderation_setting: "only_owner" } });
+      return { moderation_setting: current.moderation_setting ?? "all_members" };
+    },
+    async unlockChat(chatId, snapshot) {
+      const setting = snapshot?.moderation_setting ?? "all_members";
+      await api.request("PUT", `/open-apis/im/v1/chats/${chatId}/moderation`, { query: { user_id_type: "open_id" }, body: { moderation_setting: setting } });
+    },
+    async pin(_chatId, messageId) {
+      await api.request("POST", "/open-apis/im/v1/pins", { body: { message_id: messageId } });
+    },
+    async unpin(_chatId, messageId) {
+      await api.request("DELETE", `/open-apis/im/v1/pins/${messageId}`);
+    }
+  };
+  async function startCardKitDraft(chatId, markdown, opts) {
+    const created = await api.request("POST", "/open-apis/cardkit/v1/cards", {
+      body: { type: "card_json", data: JSON.stringify(buildCard(markdown, undefined, true)) }
+    });
+    const id = await deliver(chatId, "interactive", { type: "card", data: { card_id: created.card_id } }, opts);
+    sent.set(id, { kind: "cardkit", cardId: created.card_id, sequence: 0 });
+    return id;
+  }
+  async function sendDraft(chatId, draftId, message, opts = {}) {
+    const key = draftKey(chatId, opts.threadId);
+    const markdown = message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text;
+    const draft = drafts.get(key);
+    if (draft && draft.draftId === draftId) {
+      const interval = draft.cardKit ? DRAFT_INTERVAL_MS : EDIT_DRAFT_INTERVAL_MS;
+      if (Date.now() - draft.lastAt < interval || draft.lastText === markdown)
+        return true;
+      draft.lastAt = Date.now();
+      draft.lastText = markdown;
+      const kind = sent.get(draft.messageId);
+      if (kind?.kind === "cardkit") {
+        kind.sequence++;
+        await api.request("PUT", `/open-apis/cardkit/v1/cards/${kind.cardId}/elements/md/content`, { body: { content: markdown || " ", sequence: kind.sequence }, signal: opts.signal });
+      } else {
+        await api.request("PATCH", `/open-apis/im/v1/messages/${draft.messageId}`, { body: { content: JSON.stringify(buildCard(`${markdown} \u258C`)) }, signal: opts.signal });
+      }
+      return true;
+    }
+    if (draft)
+      await api.request("DELETE", `/open-apis/im/v1/messages/${draft.messageId}`).catch(() => {
+        return;
+      });
+    let messageId;
+    let cardKit = false;
+    if (cardKitAvailable) {
+      try {
+        messageId = await startCardKitDraft(chatId, markdown, opts);
+        cardKit = true;
+      } catch (err) {
+        if (err instanceof FeishuApiError)
+          cardKitAvailable = false;
+        ctx.log.info("feishu CardKit streaming unavailable, using card edits", { err: errorMessage(err) });
+        messageId = await deliver(chatId, "interactive", buildCard(`${markdown} \u258C`), opts);
+        sent.set(messageId, { kind: "card" });
+      }
+    } else {
+      messageId = await deliver(chatId, "interactive", buildCard(`${markdown} \u258C`), opts);
+      sent.set(messageId, { kind: "card" });
+    }
+    drafts.set(key, { messageId, draftId, lastAt: Date.now(), lastText: markdown, cardKit });
+    const timer = setTimeout(() => {
+      const current = drafts.get(key);
+      if (current?.messageId === messageId) {
+        drafts.delete(key);
+        api.request("DELETE", `/open-apis/im/v1/messages/${messageId}`).catch(() => {
+          return;
+        });
+      }
+    }, 120000);
+    timer.unref?.();
+    return true;
+  }
+  async function endpoint(signal) {
+    const res = await ctx.http.fetch(`${base}/callback/ws/endpoint`, {
+      method: "POST",
+      headers: { "content-type": "application/json", locale: "zh" },
+      body: JSON.stringify({ AppID: config.appId, AppSecret: appSecret }),
+      signal
+    });
+    const body = await res.json();
+    if (body.code !== 0 || !body.data?.URL) {
+      throw new FeishuApiError("callback/ws/endpoint", body.code, body.msg ?? `HTTP ${res.status}` + (body.code === 514 ? " (enable the long connection in the developer console)" : ""));
+    }
+    return { url: body.data.URL, pingIntervalSec: body.data.ClientConfig?.PingInterval ?? 120, reconnectIntervalSec: body.data.ClientConfig?.ReconnectInterval ?? 120 };
+  }
+  async function onFrame(ws, frame, serviceId, setPing) {
+    const type = headerOf(frame, "type");
+    if (frame.method === FRAME_CONTROL) {
+      if (type === "pong" && frame.payload?.length) {
+        try {
+          const cfg = JSON.parse(new TextDecoder().decode(frame.payload));
+          if (cfg.PingInterval)
+            setPing(cfg.PingInterval);
+        } catch {}
+      }
+      return;
+    }
+    if (frame.method !== FRAME_DATA)
+      return;
+    const sum = Number(headerOf(frame, "sum") ?? "1");
+    let payload = frame.payload ?? new Uint8Array;
+    if (sum > 1) {
+      const id = headerOf(frame, "message_id") ?? "";
+      const seq = Number(headerOf(frame, "seq") ?? "0");
+      const list = parts.get(id) ?? new Array(sum);
+      list[seq] = payload;
+      parts.set(id, list);
+      if (list.filter(Boolean).length < sum)
+        return;
+      parts.delete(id);
+      const total = list.reduce((n, p) => n + p.length, 0);
+      payload = new Uint8Array(total);
+      let offset = 0;
+      for (const p of list) {
+        payload.set(p, offset);
+        offset += p.length;
+      }
+    }
+    const started = Date.now();
+    let result = {};
+    try {
+      const envelope = JSON.parse(new TextDecoder().decode(payload));
+      if (type === "card" || envelope.header?.event_type === "card.action.trigger")
+        result = await onEnvelope(envelope);
+      else
+        onEnvelope(envelope).catch((err) => ctx.log.warn("feishu event failed", { err: errorMessage(err) }));
+    } catch (err) {
+      ctx.log.warn("feishu frame could not be handled", { err: errorMessage(err) });
+    }
+    const response = { code: 200, headers: {}, data: toBase64(utf8(JSON.stringify(result))) };
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(encodeFrame({ ...frame, service: frame.service || serviceId, headers: [...frame.headers, { key: "biz_rt", value: String(Date.now() - started) }], payload: utf8(JSON.stringify(response)) }));
+    }
+  }
+  async function wsLoop(signal, first) {
+    let failures = 0;
+    let settled = false;
+    while (!signal.aborted) {
+      let ping;
+      try {
+        const ep = await endpoint(signal);
+        const serviceId = Number(new URL(ep.url).searchParams.get("service_id") ?? "0");
+        const ws = deps.connect ? deps.connect(ep.url) : openSocket(ep.url, { hosts: ["*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"], proxyMode: ctx.proxyMode, binaryType: "arraybuffer" });
+        ws.binaryType = "arraybuffer";
+        socket = ws;
+        const sendPing = () => {
+          if (ws.readyState === WebSocket.OPEN)
+            ws.send(encodeFrame({ seqId: 0n, logId: 0n, service: serviceId, method: FRAME_CONTROL, headers: [{ key: "type", value: "ping" }] }));
+        };
+        const setPing = (sec) => {
+          clearInterval(ping);
+          ping = setInterval(sendPing, Math.max(10, sec) * 1000);
+        };
+        ws.addEventListener("message", (ev) => {
+          const data = ev.data;
+          const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data instanceof Uint8Array ? data : null;
+          if (!bytes)
+            return;
+          let frame;
+          try {
+            frame = decodeFrame(bytes);
+          } catch (err) {
+            ctx.log.warn("feishu: invalid frame", { err: errorMessage(err) });
+            return;
+          }
+          onFrame(ws, frame, serviceId, setPing);
+        });
+        await socketOpened(ws, signal);
+        failures = 0;
+        setPing(ep.pingIntervalSec);
+        sendPing();
+        ctx.reportStatus({ state: "connected", transport: "websocket", account: me?.name });
+        if (!settled) {
+          settled = true;
+          first.resolve();
+        }
+        await socketClosed(ws, signal);
+      } catch (err) {
+        if (signal.aborted)
+          break;
+        failures++;
+        ctx.log.warn("feishu long connection failed", { err: errorMessage(err), failures });
+        if (!settled) {
+          settled = true;
+          first.reject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+      } finally {
+        clearInterval(ping);
+      }
+      if (signal.aborted)
+        break;
+      ctx.reportStatus({ state: "reconnecting", transport: "websocket" });
+      await sleep(backoffMs(failures, 60000), signal).catch(() => {
+        return;
+      });
+    }
+  }
+  const adapter = {
+    port,
+    modPort,
+    interactionPort: {
+      async answerAction(actionId, textValue) {
+        answers.get(actionId)?.(textValue);
+      }
+    },
+    ...config.streaming ? { streamPort: { sendDraft } } : {},
+    isRunning: () => running,
+    async start(sink) {
+      inbound.attach(sink);
+      const res = await api.raw("GET", "/open-apis/bot/v3/info", { signal: ctx.signal });
+      const info = await res.json().catch(() => ({}));
+      const bot = info.bot;
+      if (info.code !== 0 || !bot?.open_id)
+        throw new FeishuApiError("bot/v3/info", info.code ?? -1, info.msg ?? "the bot's open_id is missing (is the bot capability enabled?)");
+      me = { openId: bot.open_id, name: bot.app_name ?? ctx.name };
+      stopper = new AbortController;
+      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
+      if (config.mode === "websocket") {
+        const first = Promise.withResolvers();
+        loop = wsLoop(signal, first);
+        try {
+          await first.promise;
+        } catch (err) {
+          stopper.abort(err);
+          await loop.catch(() => {
+            return;
+          });
+          loop = undefined;
+          throw err;
+        }
+      } else {
+        ctx.reportStatus({ state: "connected", transport: "webhook", account: me.name });
+      }
+      running = true;
+    },
+    async stop() {
+      running = false;
+      stopper?.abort(new Error("instance stopped"));
+      try {
+        socket?.close(1000, "instance stopped");
+      } catch {}
+      await loop?.catch(() => {
+        return;
+      });
+      loop = undefined;
+      for (const resolve of answers.values())
+        resolve(undefined);
+      answers.clear();
+      drafts.clear();
+      inbound.detach();
+    },
+    async handleWebhook(req) {
+      if (config.mode !== "webhook")
+        return text("this instance uses the long connection", 404);
+      if (req.method !== "POST")
+        return text("method not allowed", 405);
+      const raw = await req.text();
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return text("invalid JSON", 400);
+      }
+      let authentic = false;
+      const signature = req.headers.get("x-lark-signature");
+      if (encryptKey && signature) {
+        const ok = await verifyLarkSignature(encryptKey, req.headers.get("x-lark-request-timestamp") ?? "", req.headers.get("x-lark-request-nonce") ?? "", raw, signature);
+        if (!ok)
+          return text("invalid signature", 401);
+        authentic = true;
+      }
+      if (body.encrypt !== undefined) {
+        if (!encryptKey)
+          return text("encrypted events need encryptKeySecret", 400);
+        try {
+          body = JSON.parse(await decryptEvent(encryptKey, body.encrypt));
+        } catch {
+          return text("cannot decrypt", 401);
+        }
+        authentic = true;
+      }
+      if (encryptKey && !signature && body.type !== "url_verification")
+        return text("unsigned request", 401);
+      const token = body.header?.token ?? body.token;
+      if (verificationToken) {
+        if (typeof token !== "string" || !safeEqual(token, verificationToken))
+          return text("invalid verification token", 401);
+        authentic = true;
+      }
+      if (!authentic)
+        return text("unauthenticated request", 401);
+      if (body.type === "url_verification")
+        return json({ challenge: body.challenge });
+      if (!running)
+        return text("not ready", 503);
+      if (body.header?.event_type === "card.action.trigger")
+        return json(await onEnvelope(body));
+      onEnvelope(body).catch((err) => ctx.log.warn("feishu event failed", { err: errorMessage(err) }));
+      return json({});
+    }
+  };
+  return adapter;
+}
+var feishuDriver = defineChannelDriver({
+  platform: PLATFORM,
+  name: "Feishu / Lark",
+  description: "Feishu or Lark bot: long connection or Events webhook, CardKit streaming, card buttons, join verification, moderation and topics.",
+  capabilities: CAPABILITIES,
+  instanceConfigSchema: FeishuConfig,
+  createInstance: (ctx) => createFeishuInstance(ctx)
+});
+var src_default = definePlugin({
+  id: "channel-feishu",
+  name: "Feishu / Lark",
+  description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification and moderation.",
+  version: "1.0.0",
+  risk: "elevated",
+  category: "channel",
+  permissions: {
+    channel: [PLATFORM],
+    network: ["open.feishu.cn", "open.larksuite.com", "*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"],
+    secrets: ["feishu_app_secret", "feishu_verification_token", "feishu_encrypt_key"],
+    storage: ["plugin"]
+  },
+  setup(api) {
+    api.channel(feishuDriver);
+  }
+});
+export {
+  CAPABILITIES,
+  FeishuConfig,
+  MAX_MESSAGE,
+  PLATFORM,
+  buildCard,
+  createFeishuInstance,
+  src_default as default,
+  feishuDriver,
+  parseContent
+};

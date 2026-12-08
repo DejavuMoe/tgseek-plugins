@@ -1,34 +1,27 @@
 {
-  "schemaVersion": 1,
-  "version": "1.0.0",
-  "kind": "plugin",
+  "schemaVersion": 2,
   "id": "http-json-watch",
-  "name": "HTTP JSON Watch",
-  "description": "Report changes in the GitHub Status JSON API.",
-  "category": "monitoring",
+  "kind": "plugin",
+  "version": "2.0.0",
+  "minCoreVersion": "0.4.0",
   "risk": "elevated",
-  "domains": [
-    "www.githubstatus.com"
-  ],
-  "playbooks": [
-    {
-      "id": "http-json-watch",
-      "title": "HTTP JSON Watch",
-      "description": "Compare successive status or summary responses.",
-      "collector": "http-json",
-      "setup": {
-        "defaultCron": "0 9 * * *",
-        "fields": {
-          "resource": {
-            "label": "Status API resource",
-            "choices": [
-              "status",
-              "summary"
-            ]
-          }
-        }
-      },
-      "url": "https://www.githubstatus.com/api/v2/{resource}.json"
-    }
-  ]
+  "category": "monitoring",
+  "name": "HTTP JSON Watch",
+  "description": "Watch a read-only JSON API and report added, changed and removed items. Binds an optional read-only bearer token from the vault.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [],
+    "network": [
+      "*"
+    ],
+    "secrets": [
+      "*"
+    ],
+    "automation": [
+      "playbook:http-json-watch"
+    ]
+  }
 }

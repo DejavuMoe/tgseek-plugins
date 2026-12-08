@@ -6,12 +6,21 @@ on:
 permissions:
   contents: read
 
+env:
+  # mise itself; the tools it installs (bun, pnpm, node) are pinned in mise.toml.
+  MISE_VERSION: "2026.12.4"
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
         with:
-          bun-version: "1.4.5"
-      - run: bun run scripts/build-index.ts --check
+          version: ${{ env.MISE_VERSION }}
+      - run: pnpm install --frozen-lockfile
+      # Bundles in dist/ and marketplace.json must match the sources.
+      - run: pnpm run check
+      # Unit tests run against a stand-in for the host modules (test/sdk-mock.ts); no tgseek checkout needed.
+      - run: pnpm test
