@@ -387,18 +387,6 @@
       "sha256": "f251cf43c74869e177cbe965df04d9ab637746248e97e792c9314a3309153b33",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/web-toolkit/a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074.mjs",
       "bundleSha256": "a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074"
-    },
-    {
-      "id": "daily-rss-digest",
-      "kind": "template",
-      "schemaVersion": 1,
-      "version": "1.0.0",
-      "risk": "safe",
-      "category": "monitoring",
-      "name": "Daily RSS Digest",
-      "description": "Report unseen entries from a GitHub releases Atom feed each day.",
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/templates/daily-rss-digest/template.json",
-      "sha256": "11cf5ffe50dd68f5c33c9ae2dda0bcfb7957b5fdeb502d463083bcfd50eeb3cc"
     }
   ]
 }
