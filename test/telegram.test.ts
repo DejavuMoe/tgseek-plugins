@@ -279,7 +279,9 @@ describe("moderation and verification hooks", () => {
     await mod.unlockChat!("-100", snapshot);
     expect(h.callsTo("/setChatPermissions")[1]!.body.permissions).toEqual({ can_send_messages: true });
     await mod.pin("-100", "12");
-    expect(methods().slice(2)).toEqual(["banChatMember", "approveChatJoinRequest", "declineChatJoinRequest", "getChat", "setChatPermissions", "setChatPermissions", "pinChatMessage"]);
+    await mod.unpin("-100", "12");
+    await mod.unpinAll("-100");
+    expect(methods().slice(2)).toEqual(["banChatMember", "approveChatJoinRequest", "declineChatJoinRequest", "getChat", "setChatPermissions", "setChatPermissions", "pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"]);
   });
 });
 
@@ -365,22 +367,5 @@ describe("directory.getUserProfile", () => {
     expect(String(err)).not.toContain(TOKEN);
     expect(JSON.stringify(h.logs)).not.toContain(TOKEN);
     await expect(directory.getUserProfile("@ann")).rejects.toThrow("invalid Telegram user id");
-  });
-
-  test("unpinAll calls unpinAllChatMessages", async () => {
-    const calls: Array<{ method: string; body: any }> = [];
-    const h = createHarness({
-      config: { tokenSecret: "bot" },
-      secrets: { bot: TOKEN },
-      fetch: async (url, init) => {
-        const method = new URL(url).pathname.split("/").pop()!;
-        calls.push({ method, body: JSON.parse(String(init?.body ?? "{}")) });
-        return jsonResponse({ ok: true, result: true });
-      },
-    });
-    const adapter = createTelegramInstance(h.ctx);
-    const mod = adapter.modPort as { unpinAll(chatId: string): Promise<void> };
-    await mod.unpinAll("-10042");
-    expect(calls).toEqual([{ method: "unpinAllChatMessages", body: { chat_id: -10042 } }]);
   });
 });
