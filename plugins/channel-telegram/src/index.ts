@@ -578,7 +578,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
-  version: "1.0.0",
+  version: "1.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {
