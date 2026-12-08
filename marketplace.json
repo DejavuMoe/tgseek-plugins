@@ -178,6 +178,44 @@
       "bundleSha256": "785c68818004797828dcba498e2c4d6ef9a57d54c51981afecb148fcc1525b81"
     },
     {
+      "id": "channel-wecom",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "WeCom (企业微信)",
+      "description": "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "wecom"
+        ],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "*.weixin.qq.com",
+          "*.work.weixin.qq.com",
+          "openws.work.weixin.qq.com",
+          "qyapi.weixin.qq.com"
+        ],
+        "secrets": [
+          "wecom_bot_secret",
+          "wecom_callback_token",
+          "wecom_corp_secret",
+          "wecom_encoding_aes_key"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-wecom/plugin.json",
+      "sha256": "f5c507fdfe1bd87392217055caa1b67f160fae53528b8d1e5b913bfab98bfbfd",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/24af3f3f23d841835e85afb815dbe4a563050ba92a84b5ca9457c73808b8ee8f.mjs",
+      "bundleSha256": "24af3f3f23d841835e85afb815dbe4a563050ba92a84b5ca9457c73808b8ee8f"
+    },
+    {
       "id": "chat-notes",
       "kind": "plugin",
       "schemaVersion": 2,

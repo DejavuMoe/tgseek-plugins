@@ -60,7 +60,7 @@ function registrations(plugin: any) {
 
 test("there are the official plugins", () => {
   expect(ids).toEqual([
-    "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram",
+    "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom",
     "chat-notes", "github-watch", "http-json-watch", "release-watch", "rss-watch", "web-toolkit",
   ]);
 });
