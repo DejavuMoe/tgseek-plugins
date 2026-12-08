@@ -366,4 +366,21 @@ describe("directory.getUserProfile", () => {
     expect(JSON.stringify(h.logs)).not.toContain(TOKEN);
     await expect(directory.getUserProfile("@ann")).rejects.toThrow("invalid Telegram user id");
   });
+
+  test("unpinAll calls unpinAllChatMessages", async () => {
+    const calls: Array<{ method: string; body: any }> = [];
+    const h = createHarness({
+      config: { tokenSecret: "bot" },
+      secrets: { bot: TOKEN },
+      fetch: async (url, init) => {
+        const method = new URL(url).pathname.split("/").pop()!;
+        calls.push({ method, body: JSON.parse(String(init?.body ?? "{}")) });
+        return jsonResponse({ ok: true, result: true });
+      },
+    });
+    const adapter = createTelegramInstance(h.ctx);
+    const mod = adapter.modPort as { unpinAll(chatId: string): Promise<void> };
+    await mod.unpinAll("-10042");
+    expect(calls).toEqual([{ method: "unpinAllChatMessages", body: { chat_id: -10042 } }]);
+  });
 });

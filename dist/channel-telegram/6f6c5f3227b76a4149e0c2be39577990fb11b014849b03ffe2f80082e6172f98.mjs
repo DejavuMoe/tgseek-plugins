@@ -857,6 +857,9 @@ function createTelegramInstance(ctx) {
     },
     async unpin(chatId, messageId) {
       await api.call("unpinChatMessage", { chat_id: tgChatId(chatId), ...messageId ? { message_id: tgNumber(messageId, "message id") } : {} });
+    },
+    async unpinAll(chatId) {
+      await api.call("unpinAllChatMessages", { chat_id: tgChatId(chatId) });
     }
   };
   const adapter = {
@@ -990,7 +993,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
-  version: "1.1.0",
+  version: "1.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {
