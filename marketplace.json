@@ -1,22 +1,24 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "official",
   "name": "tgseek Official",
   "items": [
     {
       "id": "chat-notes",
       "kind": "plugin",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "safe",
       "category": "productivity",
       "name": "Chat Notes",
       "description": "Add, list and remove notes scoped to the current conversation.",
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/plugins/chat-notes/plugin.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/chat-notes/plugin.json",
       "sha256": "5b2160fcf6ad83a456aa366b97d263c883eb7040996d21971bbe53db1fa78501"
     },
     {
       "id": "github-watch",
       "kind": "plugin",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "elevated",
       "category": "security",
@@ -32,12 +34,13 @@
           "hint": "Use a vault entry authorized for this plugin and api.github.com with read access to the repository and Dependabot alerts."
         }
       ],
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/plugins/github-watch/plugin.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/github-watch/plugin.json",
       "sha256": "dffebbc0586ce3e475227557f225b15fee9aa55ddb5cfb414f02c983f423c528"
     },
     {
       "id": "http-json-watch",
       "kind": "plugin",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "elevated",
       "category": "monitoring",
@@ -46,12 +49,13 @@
       "domains": [
         "www.githubstatus.com"
       ],
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/plugins/http-json-watch/plugin.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/http-json-watch/plugin.json",
       "sha256": "505a6d7378f2b58bdf5c9098957c4823c1bc5ea8eeed60aa51aef1d41c4b4b63"
     },
     {
       "id": "release-watch",
       "kind": "plugin",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "safe",
       "category": "monitoring",
@@ -60,12 +64,13 @@
       "domains": [
         "api.github.com"
       ],
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/plugins/release-watch/plugin.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
       "sha256": "47bad27f5581baef4f2a01766355b87c0dd10f03623c052293f861e545ac4355"
     },
     {
       "id": "rss-watch",
       "kind": "plugin",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "safe",
       "category": "monitoring",
@@ -74,29 +79,31 @@
       "domains": [
         "hnrss.org"
       ],
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/plugins/rss-watch/plugin.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/rss-watch/plugin.json",
       "sha256": "21e13f96890208860cb855d6be057f9598ed3ce672f69606c65c669016e9daeb"
     },
     {
       "id": "web-toolkit",
       "kind": "plugin",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "safe",
       "category": "utility",
       "name": "Web Toolkit",
       "description": "Extract fields from JSON and format timestamps in a chosen time zone.",
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/plugins/web-toolkit/plugin.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/web-toolkit/plugin.json",
       "sha256": "ce49a78d7c103f366f549a13056da0af7a2e248269a6cb6fc04eb53ec138af0c"
     },
     {
       "id": "daily-rss-digest",
       "kind": "template",
+      "schemaVersion": 1,
       "version": "1.0.0",
       "risk": "safe",
       "category": "monitoring",
       "name": "Daily RSS Digest",
       "description": "Report unseen entries from a GitHub releases Atom feed each day.",
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/main/templates/daily-rss-digest/template.json",
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/templates/daily-rss-digest/template.json",
       "sha256": "11cf5ffe50dd68f5c33c9ae2dda0bcfb7957b5fdeb502d463083bcfd50eeb3cc"
     }
   ]
