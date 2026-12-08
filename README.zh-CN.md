@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-在 tgseek 管理后台打开「插件与模板 → 插件商店」，即可浏览和安装官方插件与任务模板。
+在 tgseek 管理后台打开「扩展 → 插件市场」，即可浏览和安装官方插件与任务模板。
 
 - **许可证**：[MIT](LICENSE)，Copyright (c) 2026 DejavuMoe。
 - **默认分支**：`master`。目录中的 URL 基于 `https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/`。
@@ -39,6 +39,23 @@
 - **WebSocket 传输与网页代理。** SDK 没有经代理的 WebSocket，因此实例代理模式为 `proxy` 时，Discord Gateway、Slack Socket Mode、飞书长连接与 OneBot 正向 WebSocket 会拒绝启动（绝不退回直连）。请改用 Webhook 传输，或把实例设为 `direct`。代理模式为 `inherit` 时插件无法得知是否配置了全局代理，套接字会直连。
 - **QQ（OneBot）** 不能编辑消息、没有按钮：回复分段发送、不做流式；选项以 `1. …` 列出，用户回复数字即可（也可私聊机器人回复）。被禁言的 QQ 成员无法作答，所以入群验证默认使用“软禁言”（撤回其其他消息）；`verifyMuteMode: hard` 则调用 `set_group_ban`。QQ 没有限时封禁：封禁即踢出、拒绝再次申请，并在期限内再次入群时自动踢出。
 - **Slack 与飞书** 不允许机器人禁言成员：禁言期间隐藏（Slack）或撤回（飞书）该成员的消息。封禁为踢出加名单，名单内成员再次入群会被移出。Discord 封禁没有期限。
+
+## 通道实例与凭据配置
+
+通道实例配置里**不直接存放明文 Token**。所有密钥都保存在 **系统与安全 → 凭据保险箱** 中，实例表单只引用凭据**名称**。通道插件读取凭据时，核心会同时校验两项：
+
+1. **授权使用方**：凭据必须授权给 `channel:<实例编号>`（在「通道 → 新建通道实例」表单中直接新建或选择凭据时，保存会自动完成授权）。
+2. **凭据类型（`kind`）**：必须与该通道插件清单 `permissions.secrets` 声明的类型完全一致（见下表；在新建通道实例时直接点「新建凭据…」会自动预填对应类型）。
+
+| 插件 | 默认接入模式 | 凭据字段 | 对应的保险箱 `kind` | 配置要点 |
+| --- | --- | --- | --- | --- |
+| `channel-telegram` | `polling` 长轮询（无需公网地址） | `tokenSecret`（必填）<br>`webhookSecret`（可选，Webhook 模式） | `telegram_bot_token`<br>`telegram_webhook_secret` | 从 `@BotFather` 获取 Bot Token；使用 `webhook` 模式时需填 `publicUrl`（管理后台的 `https://` 公网域名）。 |
+| `channel-discord` | `gateway`（无需公网地址） | `tokenSecret`（必填） | `discord_bot_token` | 在 Discord Developer Portal 开启 **Message Content Intent**（如需入群验证，再开启 **Server Members Intent**）。 |
+| `channel-feishu` | `ws` 长连接（无需公网地址） | `appSecretSecret`（必填）<br>`verificationTokenSecret`（Webhook）<br>`encryptKeySecret`（Webhook） | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | 另需填写 `appId` 与 `domain`（`feishu` 或 `lark`）。Webhook 模式至少配置 Verification Token 或 Encrypt Key 之一。 |
+| `channel-slack` | `socket` Socket Mode（无需公网地址） | `botTokenSecret`（`xoxb-`，必填）<br>`appTokenSecret`（`xapp-`，Socket Mode）<br>`signingSecret`（Events API 模式） | `slack_bot_token`<br>`slack_app_token`<br>`slack_signing_secret` | Socket Mode 需要同时配置 `botTokenSecret` 与 `appTokenSecret`；`events` 模式需要 `botTokenSecret` 与 `signingSecret`。 |
+| `channel-onebot` | `reverse` 反向 WebSocket（`/ws/channel/<id>`） | `accessTokenSecret`（`reverse` 必填；`forward`/`http` 可选）<br>`signatureSecret`（`http` 必填） | `onebot_access_token`<br>`onebot_secret` | `reverse` 模式下，在 NapCat / Lagrange / LLOneBot 中把反向 WS 地址指向 `ws(s)://<域名>/ws/channel/<实例编号>` 并填好 Access Token。 |
+
+保存并启动实例后，在 **通道 → 所有者身份** 中点击「生成配对码」，用对应平台账号私聊机器人发送 `/pair XXXX-XXXX`，即可绑定为该实例的所有者。
 
 ## v2 `plugin.json`
 

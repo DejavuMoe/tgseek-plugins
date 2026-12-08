@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Open **Plugins → Store** in the tgseek Web Admin Console to browse and install official plugins and task templates.
+Open **Extensions → Marketplace** in the tgseek Web Admin Console to browse and install official plugins and task templates.
 
 - **License**: [MIT](LICENSE), Copyright (c) 2026 DejavuMoe.
 - **Default branch**: `master`. Catalog URLs resolve against `https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/`.
@@ -39,6 +39,23 @@ Platform limits are handled honestly rather than hidden:
 - **WebSocket transports and the web proxy.** The SDK offers no proxied WebSocket, so the Discord Gateway, Slack Socket Mode, the Feishu long connection and OneBot forward WebSocket refuse to start when the instance's proxy mode is `proxy` (they never fall back to direct egress). Use a webhook transport, or set the instance to `direct`. With `inherit` the plugin cannot see whether a global proxy is set, so the socket connects directly.
 - **QQ (OneBot)** cannot edit messages or show buttons: replies arrive in segments without streaming, and options are listed as `1. …` for the user to answer with the number (also privately to the bot). A muted QQ member cannot answer, so new members under verification are muted softly by default (their other messages are recalled); `verifyMuteMode: hard` uses `set_group_ban`. QQ has no timed ban: a ban kicks, refuses rejoin requests and re-kicks while it lasts.
 - **Slack and Feishu** have no member mute for bots: a mute hides (Slack) or recalls (Feishu) the member's messages until it ends. Bans are kicks plus a list that removes the member again on rejoin. Discord bans have no expiry.
+
+## Channel setup & Vault secrets
+
+Channel instances never store raw tokens in their settings. Each credential lives in the **Secrets Vault** (**System & Security → Secrets Vault**) and is referenced by **name** in the instance form. Two conditions must match for a channel plugin to read a secret:
+
+1. **Consumer**: the secret must allow `channel:<instanceId>` (the **Channels → New channel instance** form grants this automatically when you pick or create a secret inline).
+2. **Secret kind**: the secret's `kind` must match one of the kinds declared in the plugin's `permissions.secrets` (see the table below).
+
+| Plugin | Default mode | Secret field(s) | Required Vault `kind` | Notes |
+| --- | --- | --- | --- | --- |
+| `channel-telegram` | `polling` (no public URL needed) | `tokenSecret` (required)<br>`webhookSecret` (optional, webhook mode) | `telegram_bot_token`<br>`telegram_webhook_secret` | Get the Bot Token from `@BotFather`. For `webhook` mode, set `publicUrl` to your console's `https://` origin. |
+| `channel-discord` | `gateway` (no public URL needed) | `tokenSecret` (required) | `discord_bot_token` | Enable **Message Content Intent** (and **Server Members Intent** for join verification) in the Discord Developer Portal. |
+| `channel-feishu` | `ws` long connection (no public URL needed) | `appSecretSecret` (required)<br>`verificationTokenSecret` (webhook)<br>`encryptKeySecret` (webhook) | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | Also fill in `appId` (and `domain`: `feishu` or `lark`). Webhook mode requires at least one of Verification Token or Encrypt Key. |
+| `channel-slack` | `socket` Socket Mode (no public URL needed) | `botTokenSecret` (`xoxb-`, required)<br>`appTokenSecret` (`xapp-`, Socket Mode)<br>`signingSecret` (Events API mode) | `slack_bot_token`<br>`slack_app_token`<br>`slack_signing_secret` | Socket Mode needs both `botTokenSecret` and `appTokenSecret`; `events` mode needs `botTokenSecret` and `signingSecret`. |
+| `channel-onebot` | `reverse` WebSocket (`/ws/channel/<id>`) | `accessTokenSecret` (`reverse` required; `forward`/`http` optional)<br>`signatureSecret` (`http` required) | `onebot_access_token`<br>`onebot_secret` | In `reverse` mode, point NapCat/Lagrange/LLOneBot to `ws(s)://<host>/ws/channel/<instanceId>` with the access token. |
+
+After saving and starting the instance, go to **Channels → Owner identities**, generate a pairing code, and send `/pair XXXX-XXXX` to the bot in a private chat to bind yourself as owner of that instance.
 
 ## v2 `plugin.json`
 
