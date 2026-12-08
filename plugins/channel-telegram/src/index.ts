@@ -72,10 +72,11 @@ export const CAPABILITIES = {
   supportsModeration: true,
 } as const;
 
-/** Moderation extended with pinning (not yet used by the core). */
+/** Moderation extended with pinning. */
 export interface TelegramModeration extends ChannelModeration {
   pin(chatId: string, messageId: string, silent?: boolean): Promise<void>;
   unpin(chatId: string, messageId?: string): Promise<void>;
+  unpinAll(chatId: string): Promise<void>;
 }
 
 /** Numeric ids travel as numbers, `@channel` handles as strings. */
@@ -440,6 +441,9 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     async unpin(chatId, messageId) {
       await api.call("unpinChatMessage", { chat_id: tgChatId(chatId), ...(messageId ? { message_id: tgNumber(messageId, "message id") } : {}) });
     },
+    async unpinAll(chatId) {
+      await api.call("unpinAllChatMessages", { chat_id: tgChatId(chatId) });
+    },
   };
 
   const adapter: ChannelAdapter = {
@@ -578,7 +582,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
-  version: "1.1.0",
+  version: "1.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {
