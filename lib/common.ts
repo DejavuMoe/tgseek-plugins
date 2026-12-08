@@ -176,32 +176,42 @@ export function hostAllowed(patterns: readonly string[], host: string): boolean 
 
 // ---------------------------------------------------------------- WebSocket client
 
-export interface SocketOptions {
-  /** Hosts this plugin declared in `permissions.network`; a socket to any other host is refused. */
-  hosts: readonly string[];
-  /** The instance's proxy mode: a WebSocket cannot go through the web proxy, so `proxy` fails closed. */
-  proxyMode: ChannelInstanceContext["proxyMode"];
+interface SocketConnectOptions {
   headers?: Record<string, string>;
+  protocols?: string | string[];
+}
+
+export interface ChannelWebSocketLike {
+  connect(url: string, options?: SocketConnectOptions): WebSocket;
+}
+
+export interface SocketOptions extends SocketConnectOptions {
+  /** Allowed hosts for the direct fallback on older cores. */
+  hosts: readonly string[];
+  /** Older cores refuse explicit proxy mode because they lack WebSocket routing. */
+  proxyMode: ChannelInstanceContext["proxyMode"];
+  ws?: ChannelWebSocketLike;
   binaryType?: "arraybuffer";
 }
 
-/**
- * Opens a WebSocket client connection after the same host check the host
- * applies to `http.fetch`. The SDK has no proxied socket facade, so an
- * instance whose proxy mode is `proxy` refuses to connect instead of silently
- * leaving the host directly.
- */
+/** Uses the core's host checks and routing when it provides the socket facade. */
 export function openSocket(url: string, options: SocketOptions): WebSocket {
-  const target = new URL(url);
-  if (target.protocol !== "wss:" && target.protocol !== "ws:") throw new Error(`unsupported WebSocket scheme: ${target.protocol}`);
-  if (!hostAllowed(options.hosts, target.hostname)) throw new Error(`WebSocket host ${target.hostname} is not in the plugin's network permissions`);
-  if (options.proxyMode === "proxy") {
-    throw new Error("this transport uses a WebSocket, which cannot be routed through the web proxy; set the instance's proxy mode to direct or use the webhook transport");
+  const { headers, protocols } = options;
+  let socket: WebSocket;
+  if (options.ws) {
+    socket = options.ws.connect(url, { headers, protocols });
+  } else {
+    const target = new URL(url);
+    if (target.protocol !== "wss:" && target.protocol !== "ws:") throw new Error(`unsupported WebSocket scheme: ${target.protocol}`);
+    if (!hostAllowed(options.hosts, target.hostname)) throw new Error(`WebSocket host ${target.hostname} is not in the plugin's network permissions`);
+    if (options.proxyMode === "proxy") {
+      throw new Error("this transport uses a WebSocket, which cannot be routed through the web proxy; set the instance's proxy mode to direct or use the webhook transport");
+    }
+    // Bun accepts headers in its WebSocket options; the DOM type omits them.
+    socket = headers
+      ? new WebSocket(target.href, { headers, protocols } as unknown as string[])
+      : new WebSocket(target.href, protocols);
   }
-  // Bun accepts `{ headers }` as the second argument of the WebSocket constructor.
-  const socket = options.headers
-    ? new WebSocket(target.href, { headers: options.headers } as unknown as string[])
-    : new WebSocket(target.href);
   if (options.binaryType) socket.binaryType = options.binaryType;
   return socket;
 }

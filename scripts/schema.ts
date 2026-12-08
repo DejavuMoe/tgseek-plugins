@@ -1,5 +1,5 @@
 /**
- * tgseek v0.4.0 `plugin.json` manifest contract (schemaVersion 2).
+ * tgseek marketplace source contracts for `plugin.json` and `SKILL.md`.
  *
  * Dependency-free on purpose: this repository has no runtime dependencies, so
  * validation is hand-written. Keep it aligned with the tgseek core loader.
@@ -40,7 +40,7 @@ export interface PluginManifestV2 {
   configSchema?: Record<string, unknown>;
 }
 
-const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const ENTRY_RE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.(?:ts|mts|js|mjs)$/;
 const TOP_KEYS = new Set<string>([
@@ -100,4 +100,26 @@ export function validateManifestV2(manifest: unknown): string[] {
 export function assertManifestV2(manifest: unknown, label: string): asserts manifest is PluginManifestV2 {
   const errors = validateManifestV2(manifest);
   if (errors.length) throw new Error(`Invalid manifest ${label}:\n  - ${errors.join("\n  - ")}`);
+}
+
+/** Read the YAML header separately so Markdown in the skill body is never parsed as YAML. */
+export function parseSkillFrontmatter(markdown: string): { name: string; description: string; triggers: string[] } {
+  const source = markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const header = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(source);
+  if (!header) throw new Error("Expected --- delimited YAML frontmatter");
+
+  const fields = Bun.YAML.parse(header[1]!);
+  if (!isRecord(fields)) throw new Error("Frontmatter must be a YAML mapping");
+  const name = typeof fields.name === "string" ? fields.name.trim() : "";
+  const description = typeof fields.description === "string" ? fields.description.trim() : "";
+  if (!name || name.length > 128) throw new Error("name must be a non-empty string (max 128 chars)");
+  if (!description || description.length > 1024) throw new Error("description must be a non-empty string (max 1024 chars)");
+
+  const rawTriggers = typeof fields.triggers === "string" ? fields.triggers.split(",") : fields.triggers ?? [];
+  if (!Array.isArray(rawTriggers) || rawTriggers.some((value) => typeof value !== "string")) {
+    throw new Error("triggers must be strings");
+  }
+  const triggers = rawTriggers.map((value: string) => value.trim()).filter(Boolean);
+  if (triggers.length > 32) throw new Error("triggers must have at most 32 values");
+  return { name, description, triggers };
 }

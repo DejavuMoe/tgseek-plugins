@@ -8,12 +8,13 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { PERMISSION_DOMAINS, validateManifestV2, type PluginManifestV2 } from "../scripts/schema.ts";
+import { parseSkillFrontmatter, PERMISSION_DOMAINS, validateManifestV2, type PluginManifestV2 } from "../scripts/schema.ts";
 
 const root = join(import.meta.dir, "..");
 const ids = readdirSync(join(root, "plugins"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
 const manifests = new Map<string, PluginManifestV2>(ids.map((id) => [id, JSON.parse(readFileSync(join(root, "plugins", id, "plugin.json"), "utf8"))]));
 const index = JSON.parse(readFileSync(join(root, "marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
+const skillIds = readdirSync(join(root, "skills"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
 
 /** Mirrors the core's permission entry rules (src/plugins/permissions.ts). */
 const PLATFORM_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
@@ -63,6 +64,37 @@ test("there are the official plugins", () => {
     "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom",
     "chat-notes", "github-watch", "http-json-watch", "release-watch", "rss-watch", "web-toolkit",
   ]);
+});
+
+test("the marketplace lists each official skill once", () => {
+  expect(skillIds).toEqual(["code-review", "daily-briefing", "log-triage", "tech-translator"]);
+  expect(index.items.filter((item) => item.kind === "skill").map((item) => item.id).sort()).toEqual(skillIds);
+});
+
+for (const id of skillIds) {
+  test(`${id} has a valid skill file and marketplace entry`, () => {
+    const path = `skills/${id}/SKILL.md`;
+    const bytes = readFileSync(join(root, path));
+    const { name, description, triggers } = parseSkillFrontmatter(bytes.toString("utf8"));
+    expect(triggers.length).toBeGreaterThan(0);
+    expect(index.items.find((item) => item.id === id)).toEqual({
+      id, kind: "skill", schemaVersion: 2, name, description, version: "1.0.0", minCoreVersion: "0.4.2",
+      risk: "safe", category: "productivity", author: "DejavuMoe",
+      skillUrl: `https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/${path}`,
+      skillSha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
+    });
+  });
+}
+
+test("skill frontmatter accepts CRLF and quoted values without requiring triggers", () => {
+  const markdown = '\uFEFF---\r\nname: \'Reviewer\'\r\ndescription: "Review: code"\r\n---\r\n# Markdown\r\n';
+  expect(parseSkillFrontmatter(markdown)).toEqual({ name: "Reviewer", description: "Review: code", triggers: [] });
+});
+
+test("skill frontmatter rejects invalid metadata", () => {
+  expect(() => parseSkillFrontmatter("# Missing frontmatter")).toThrow("YAML frontmatter");
+  expect(() => parseSkillFrontmatter("---\nname: Review\n---\n")).toThrow("description must be");
+  expect(() => parseSkillFrontmatter("---\nname: Review\ndescription: Review code\ntriggers: [1]\n---\n")).toThrow("triggers must be strings");
 });
 
 for (const id of ids) {

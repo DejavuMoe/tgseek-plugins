@@ -32,7 +32,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, errorMessage, hmacHex, Inbound, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap,
+  backoffMs, errorMessage, hmacHex, Inbound, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { describe, numericChoice, segmentsOf, type Segment } from "./segments.ts";
 
@@ -643,7 +643,10 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       try {
         ws = deps.connect
           ? deps.connect(config.url!)
-          : openSocket(config.url!, { hosts: ["*"], proxyMode: ctx.proxyMode, ...(accessToken ? { headers: { authorization: `Bearer ${accessToken}` } } : {}) });
+          : openSocket(config.url!, {
+            hosts: ["*"], proxyMode: ctx.proxyMode, ws: (ctx as { ws?: ChannelWebSocketLike }).ws,
+            ...(accessToken ? { headers: { authorization: `Bearer ${accessToken}` } } : {}),
+          });
         const socket = ws;
         socket.addEventListener("message", (ev) => void onFrame(socketText((ev as MessageEvent).data)));
         await socketOpened(socket, signal);

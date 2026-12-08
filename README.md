@@ -11,7 +11,7 @@ Open **Extensions → Marketplace** in the tgseek Web Admin Console to browse an
 
 - `plugins/<id>/plugin.json` — plugin manifest. `schemaVersion: 2` marks a v0.4.0 TypeScript ESM plugin; `schemaVersion: 1` is a legacy declarative manifest (still indexed during the transition).
 - `plugins/<id>/src/index.ts` — v2 plugin source (the manifest `entry`). Import only `@tgseek/sdk`, `cordis`, `zod` and your own files; native `.node` addons are rejected.
-- `templates/<id>/template.json` — standalone schedulable playbook templates (v1).
+- `skills/<id>/SKILL.md` — curated `SKILL.md` skill packs (`kind: "skill"`, `schemaVersion: 2`), indexed with SHA-256 into `marketplace.json` for one-click install on tgseek `v0.4.2+`.
 - `dist/<id>/<sha256>.mjs` — content-addressed ESM bundles built from v2 plugins. Committed; never edit by hand.
 - `marketplace.json` — generated catalog (index `schemaVersion: 2`). Each item carries the SHA-256 of its manifest, and v2 items also `bundleUrl` / `bundleSha256`.
 - `scripts/schema.ts` — the v2 `plugin.json` contract; `scripts/build-plugins.ts` — build and index pipeline.
@@ -34,10 +34,14 @@ Open **Extensions → Marketplace** in the tgseek Web Admin Console to browse an
 | `http-json-watch` | playbook | Watches a JSON value of any HTTP API. |
 | `release-watch` | playbook | New releases of a GitHub repository. |
 | `rss-watch` | playbook | New entries of an RSS or Atom feed. |
+| `code-review` | skill | Structured code review checklist ranked by severity (`SKILL.md`). |
+| `daily-briefing` | skill | Concise group/channel daily briefing with decisions and action items (`SKILL.md`). |
+| `log-triage` | skill | Systematic incident and stack-trace triage (`SKILL.md`). |
+| `tech-translator` | skill | Accurate EN ↔ zh-CN technical translation preserving terminology (`SKILL.md`). |
 
 Platform limits are handled honestly rather than hidden:
 
-- **WebSocket transports and the web proxy.** The SDK offers no proxied WebSocket, so the Discord Gateway, Slack Socket Mode, the Feishu long connection, WeCom AI Bot long connection and OneBot forward WebSocket refuse to start when the instance's proxy mode is `proxy` (they never fall back to direct egress). Use a webhook transport, or set the instance to `direct`. With `inherit` the plugin cannot see whether a global proxy is set, so the socket connects directly.
+- **WebSocket transports and the web proxy.** On tgseek `v0.4.2+`, all five WebSocket channel transports (Discord Gateway, Slack Socket Mode, Feishu long connection, WeCom AI Bot long connection and OneBot forward WebSocket) use `ctx.ws.connect()` and follow the instance's `ProxyRouter` policy (`proxy`, `inherit`, `direct`) just like HTTP. On older `v0.4.0`–`v0.4.1` cores without `ctx.ws`, they fall back to direct sockets and refuse `proxyMode: "proxy"` (fail closed).
 - **WeCom (企业微信)** bots have no group moderation or message edit/delete APIs. `aibot` mode supports streaming and template card buttons; `app` (Self-built App) mode is webhook + REST Markdown without streaming or buttons.
 - **QQ (OneBot)** cannot edit messages or show buttons: replies arrive in segments without streaming, and options are listed as `1. …` for the user to answer with the number (also privately to the bot). A muted QQ member cannot answer, so new members under verification are muted softly by default (their other messages are recalled); `verifyMuteMode: hard` uses `set_group_ban`. QQ has no timed ban: a ban kicks, refuses rejoin requests and re-kicks while it lasts.
 - **Slack and Feishu** have no member mute for bots: a mute hides (Slack) or recalls (Feishu) the member's messages until it ends. Bans are kicks plus a list that removes the member again on rejoin. Discord bans have no expiry.

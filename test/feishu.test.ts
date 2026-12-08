@@ -198,7 +198,7 @@ describe("long connection (protobuf frames)", () => {
     await adapter.stop();
   });
 
-  test("a proxy-only instance refuses the WebSocket (fails closed)", async () => {
+  test("a proxy-only instance without the core socket facade fails closed", async () => {
     const h = harness(FeishuConfig.parse({ appId: "cli_x", appSecretSecret: "app" }), {
       secrets: { app: "s" }, proxyMode: "proxy",
       route: (call) => call.url.pathname.endsWith("/bot/v3/info") ? { code: 0, bot: { open_id: BOT } }

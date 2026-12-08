@@ -25,7 +25,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, errorMessage, Inbound, json, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8,
+  backoffMs, errorMessage, Inbound, json, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { toFeishuMarkdown } from "../../../lib/markdown.ts";
 import {
@@ -679,7 +679,12 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       try {
         const ep = await endpoint(signal);
         const serviceId = Number(new URL(ep.url).searchParams.get("service_id") ?? "0");
-        const ws = deps.connect ? deps.connect(ep.url) : openSocket(ep.url, { hosts: ["*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"], proxyMode: ctx.proxyMode, binaryType: "arraybuffer" });
+        const ws = deps.connect ? deps.connect(ep.url) : openSocket(ep.url, {
+          hosts: ["*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"],
+          proxyMode: ctx.proxyMode,
+          ws: (ctx as { ws?: ChannelWebSocketLike }).ws,
+          binaryType: "arraybuffer",
+        });
         ws.binaryType = "arraybuffer";
         socket = ws;
         const sendPing = () => {

@@ -22,7 +22,7 @@ import {
   type OutboundMessage,
   type OutboundOptions,
 } from "@tgseek/sdk";
-import { DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8 } from "../../../lib/common.ts";
+import { DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
 import { DiscordGateway } from "./gateway.ts";
 import { displayName, normalizeInteraction, normalizeMessage, type DiscordNormalizeContext } from "./normalize.ts";
 import { CHANNEL, DiscordApiError, DiscordRest, INTENT, PERM, type DAttachment, type DChannel, type DGuild, type DInteraction, type DMember, type DMessage, type DRole, type DUser } from "./rest.ts";
@@ -538,7 +538,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     token,
     intents,
     resolveUrl: async () => (await rest.get<{ url: string }>("/gateway/bot")).url,
-    socket: { hosts: ["gateway.discord.gg", "*.discord.gg"], proxyMode: ctx.proxyMode },
+    socket: { hosts: ["gateway.discord.gg", "*.discord.gg"], proxyMode: ctx.proxyMode, ws: (ctx as { ws?: ChannelWebSocketLike }).ws },
     onDispatch,
     onStatus: (status) => ctx.reportStatus({ ...status, ...(me ? { account: me.username } : {}) }),
     log: ctx.log,
