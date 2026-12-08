@@ -27,6 +27,7 @@
 | `channel-feishu` | 频道 | 长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；话题。 |
 | `channel-slack` | 频道 | Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；`thread_ts` 线程。 |
 | `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
+| `channel-wecom` | 频道 | 企业微信（WeCom）：智能机器人长连接（`wss://openws.work.weixin.qq.com`，`aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送、AES-256-CBC 图片解密）或自建应用加密 XML 回调 + REST API（`qyapi.weixin.qq.com`）。 |
 | `chat-notes` | 工具 | 按会话保存笔记（`notes_add`、`notes_list`、`notes_clear`）。 |
 | `web-toolkit` | 工具 | `json_extract` 与 `timezone_format`。 |
 | `github-watch` | 任务 | GitHub 安全告警，可选 AI 研判。 |
@@ -36,7 +37,8 @@
 
 平台限制如实处理，不做掩饰：
 
-- **WebSocket 传输与网页代理。** SDK 没有经代理的 WebSocket，因此实例代理模式为 `proxy` 时，Discord Gateway、Slack Socket Mode、飞书长连接与 OneBot 正向 WebSocket 会拒绝启动（绝不退回直连）。请改用 Webhook 传输，或把实例设为 `direct`。代理模式为 `inherit` 时插件无法得知是否配置了全局代理，套接字会直连。
+- **WebSocket 传输与网页代理。** SDK 没有经代理的 WebSocket，因此实例代理模式为 `proxy` 时，Discord Gateway、Slack Socket Mode、飞书长连接、企业微信智能机器人长连接与 OneBot 正向 WebSocket 会拒绝启动（绝不退回直连）。请改用 Webhook 传输，或把实例设为 `direct`。代理模式为 `inherit` 时插件无法得知是否配置了全局代理，套接字会直连。
+- **企业微信（WeCom）** 机器人没有群管或编辑/撤回消息接口。`aibot` 长连接模式支持流式输出与模板卡片按钮；`app` 自建应用模式为加密 XML 回调 + REST Markdown 回复，不支持流式与按钮。
 - **QQ（OneBot）** 不能编辑消息、没有按钮：回复分段发送、不做流式；选项以 `1. …` 列出，用户回复数字即可（也可私聊机器人回复）。被禁言的 QQ 成员无法作答，所以入群验证默认使用“软禁言”（撤回其其他消息）；`verifyMuteMode: hard` 则调用 `set_group_ban`。QQ 没有限时封禁：封禁即踢出、拒绝再次申请，并在期限内再次入群时自动踢出。
 - **Slack 与飞书** 不允许机器人禁言成员：禁言期间隐藏（Slack）或撤回（飞书）该成员的消息。封禁为踢出加名单，名单内成员再次入群会被移出。Discord 封禁没有期限。
 
@@ -54,6 +56,7 @@
 | `channel-feishu` | `ws` 长连接（无需公网地址） | `appSecretSecret`（必填）<br>`verificationTokenSecret`（Webhook）<br>`encryptKeySecret`（Webhook） | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | 另需填写 `appId` 与 `domain`（`feishu` 或 `lark`）。Webhook 模式至少配置 Verification Token 或 Encrypt Key 之一。 |
 | `channel-slack` | `socket` Socket Mode（无需公网地址） | `botTokenSecret`（`xoxb-`，必填）<br>`appTokenSecret`（`xapp-`，Socket Mode）<br>`signingSecret`（Events API 模式） | `slack_bot_token`<br>`slack_app_token`<br>`slack_signing_secret` | Socket Mode 需要同时配置 `botTokenSecret` 与 `appTokenSecret`；`events` 模式需要 `botTokenSecret` 与 `signingSecret`。 |
 | `channel-onebot` | `reverse` 反向 WebSocket（`/ws/channel/<id>`） | `accessTokenSecret`（`reverse` 必填；`forward`/`http` 可选）<br>`signatureSecret`（`http` 必填） | `onebot_access_token`<br>`onebot_secret` | `reverse` 模式下，在 NapCat / Lagrange / LLOneBot 中把反向 WS 地址指向 `ws(s)://<域名>/ws/channel/<实例编号>` 并填好 Access Token。 |
+| `channel-wecom` | `aibot` 智能机器人长连接（无需公网地址） | `botSecretSecret`（`aibot` 必填）<br>`corpSecretSecret`、`callbackTokenSecret`、`encodingAesKeySecret`（`app` 必填） | `wecom_bot_secret`<br>`wecom_corp_secret`、`wecom_callback_token`、`wecom_encoding_aes_key` | 默认 `aibot` 模式在企业微信后台开启「智能机器人 → API 模式 → 使用长连接」，填写 `botId` 和 `botSecretSecret` 即可。`app` 自建应用模式需填 `corpId`、`agentId` 并将接收消息 URL 设为 `https://<域名>/webhooks/channel/<实例编号>`。 |
 
 保存并启动实例后，在 **通道 → 所有者身份** 中点击「生成配对码」，用对应平台账号私聊机器人发送 `/pair XXXX-XXXX`，即可绑定为该实例的所有者。
 
