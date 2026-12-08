@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "kind": "plugin",
+  "id": "http-json-watch",
+  "name": "HTTP JSON Watch",
+  "description": "Report changes in the GitHub Status JSON API.",
+  "category": "monitoring",
+  "risk": "elevated",
+  "domains": [
+    "www.githubstatus.com"
+  ],
+  "playbooks": [
+    {
+      "id": "http-json-watch",
+      "title": "HTTP JSON Watch",
+      "description": "Compare successive status or summary responses.",
+      "collector": "http-json",
+      "setup": {
+        "defaultCron": "0 9 * * *",
+        "fields": {
+          "resource": {
+            "label": "Status API resource",
+            "choices": [
+              "status",
+              "summary"
+            ]
+          }
+        }
+      },
+      "url": "https://www.githubstatus.com/api/v2/{resource}.json"
+    }
+  ]
+}

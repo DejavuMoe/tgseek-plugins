@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "kind": "plugin",
+  "id": "chat-notes",
+  "name": "Chat Notes",
+  "description": "Add, list and remove notes scoped to the current conversation.",
+  "category": "productivity",
+  "risk": "safe",
+  "tools": [
+    {
+      "name": "chat_notes",
+      "description": "Add, list or remove notes in the current chat.",
+      "primitive": "kv-notes",
+      "anyOf": [
+        "chat",
+        "mod"
+      ],
+      "scopes": [
+        "chat",
+        "dm"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "kind": "plugin",
+  "id": "release-watch",
+  "name": "GitHub Release Watch",
+  "description": "Report new releases from a public GitHub repository.",
+  "category": "monitoring",
+  "risk": "safe",
+  "domains": [
+    "api.github.com"
+  ],
+  "playbooks": [
+    {
+      "id": "release-watch",
+      "title": "GitHub Release Watch",
+      "description": "Track the latest published release.",
+      "collector": "github-releases",
+      "setup": {
+        "defaultCron": "0 9 * * *",
+        "fields": {
+          "repo": {
+            "label": "GitHub repository",
+            "placeholder": "owner/repository"
+          }
+        }
+      }
+    }
+  ]
+}

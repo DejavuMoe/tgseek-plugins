@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "kind": "template",
+  "id": "daily-rss-digest",
+  "category": "monitoring",
+  "risk": "safe",
+  "playbook": {
+    "id": "daily-rss-digest",
+    "title": "Daily RSS Digest",
+    "description": "Report unseen entries from a GitHub releases Atom feed each day.",
+    "collector": "rss-feed",
+    "setup": {
+      "defaultCron": "0 9 * * *",
+      "fields": {
+        "owner": {
+          "label": "Repository owner"
+        },
+        "repository": {
+          "label": "Repository name"
+        }
+      }
+    },
+    "url": "https://github.com/{owner}/{repository}/releases.atom"
+  }
+}

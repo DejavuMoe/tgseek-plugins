@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "kind": "plugin",
+  "id": "rss-watch",
+  "name": "RSS Watch",
+  "description": "Follow new Hacker News items through HNRSS.",
+  "category": "monitoring",
+  "risk": "safe",
+  "domains": [
+    "hnrss.org"
+  ],
+  "playbooks": [
+    {
+      "id": "rss-watch",
+      "title": "RSS Watch",
+      "description": "Report new items in the selected Hacker News feed.",
+      "collector": "rss-feed",
+      "setup": {
+        "defaultCron": "0 9 * * *",
+        "fields": {
+          "feed": {
+            "label": "Hacker News feed",
+            "choices": [
+              "frontpage",
+              "newest"
+            ]
+          }
+        }
+      },
+      "url": "https://hnrss.org/{feed}"
+    }
+  ]
+}
