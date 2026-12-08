@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "id": "channel-weixin",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "elevated",
+  "category": "channel",
+  "name": "WeChat (微信 ClawBot)",
+  "description": "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator and encrypted media.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [
+      "weixin"
+    ],
+    "tools": [],
+    "storage": [
+      "plugin"
+    ],
+    "network": [
+      "ilinkai.weixin.qq.com",
+      "novac2c.cdn.weixin.qq.com"
+    ],
+    "secrets": [
+      "weixin_bot_token"
+    ],
+    "automation": []
+  }
+}

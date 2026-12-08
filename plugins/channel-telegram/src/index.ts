@@ -13,6 +13,7 @@ import {
   type ButtonRows,
   type ChannelAdapter,
   type ChannelChatInfo,
+  type ChannelDirectory,
   type ChannelInstanceContext,
   type ChannelMember,
   type ChannelMessagePort,
@@ -33,6 +34,7 @@ import {
   type TgMessage,
   type TgUpdate,
   type TgUser,
+  type TgUserProfilePhotos,
 } from "./api.ts";
 import { chatTitle, chatTypeOf, normalizeUpdate, userName, type NormalizeContext } from "./normalize.ts";
 
@@ -42,6 +44,8 @@ export const MAX_MESSAGE = 4096;
 const MAX_CALLBACK_BYTES = 64;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const DRAFT_INTERVAL_MS = 250;
+/** Avatars above this size fall back to a smaller variant. */
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 export const TelegramConfig = z.object({
   tokenSecret: z.string().min(1).max(64).describe("Vault secret (kind telegram_bot_token) that holds the bot token"),
@@ -85,6 +89,29 @@ function tgNumber(value: string, what: string): number {
 }
 
 const IMAGE_EXT = /\.(?:jpe?g|png|webp)$/i;
+
+/** A user's public profile (mirrors the core's `ChannelUserProfile`). */
+export interface ChannelUserProfile {
+  userId: string;
+  displayName?: string;
+  username?: string;
+  bio?: string;
+  avatar?: InboundImage;
+}
+
+/** `ChannelDirectory` plus the profile lookup newer cores call. */
+export interface TelegramDirectory extends ChannelDirectory {
+  getUserProfile(userId: string, signal?: AbortSignal): Promise<ChannelUserProfile | null>;
+}
+
+/** The largest variant of a profile photo that stays within `MAX_AVATAR_BYTES` (sizes come smallest first). */
+export function pickAvatar<T extends { file_size?: number }>(sizes: readonly T[]): T | undefined {
+  for (let i = sizes.length - 1; i >= 0; i--) {
+    const size = sizes[i]!;
+    if (size.file_size === undefined || size.file_size <= MAX_AVATAR_BYTES) return size;
+  }
+  return sizes[0];
+}
 
 export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfig>): ChannelAdapter {
   const config = ctx.config;
@@ -190,6 +217,62 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     }
   }
 
+  const directory: TelegramDirectory = {
+    async lookupChat(query) {
+      try {
+        const chat = await api.call<TgChatFull>("getChat", { chat_id: tgChatId(query.startsWith("@") || /^-?\d+$/.test(query) ? query : `@${query}`) });
+        return { chatId: String(chat.id), chatType: chatTypeOf(chat), title: chatTitle(chat), ...(chat.username ? { username: chat.username } : {}) };
+      } catch {
+        return null;
+      }
+    },
+    async getMember(chatId, userId, signal) {
+      try {
+        return memberOf(await api.call<TgChatMember>("getChatMember", { chat_id: tgChatId(chatId), user_id: tgNumber(userId, "user id") }, { signal }));
+      } catch (err) {
+        if (err instanceof TelegramApiError && err.code === 400) return null;
+        throw err;
+      }
+    },
+    async listAdministrators(chatId) {
+      return (await api.call<TgChatMember[]>("getChatAdministrators", { chat_id: tgChatId(chatId) })).map(memberOf);
+    },
+    /**
+     * Name, username, bio and avatar of a user. Best effort: `getChat` fails
+     * for users the bot has never met, `getUserProfilePhotos` for hidden
+     * avatars; null when neither tells anything. The avatar downloads lazily
+     * through `getFile`, so the bot token never leaves this module.
+     */
+    async getUserProfile(userId, signal) {
+      const id = tgNumber(userId, "user id");
+      let chat: TgChatFull | undefined;
+      try {
+        chat = await api.call<TgChatFull>("getChat", { chat_id: id }, { signal });
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        ctx.log.debug("telegram getChat for profile failed", { err: errorMessage(err) });
+      }
+      let avatar: InboundImage | undefined;
+      try {
+        const photos = await api.call<TgUserProfilePhotos>("getUserProfilePhotos", { user_id: id, limit: 1 }, { signal });
+        const photo = pickAvatar(photos.photos?.[0] ?? []);
+        if (photo?.file_id) avatar = imageLoader(photo.file_id, "image/jpeg", photo.file_size);
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        ctx.log.debug("telegram getUserProfilePhotos failed", { err: errorMessage(err) });
+      }
+      if (!chat && !avatar) return null;
+      const displayName = chat ? [chat.first_name, chat.last_name].filter(Boolean).join(" ").trim() || chat.title : undefined;
+      return {
+        userId,
+        ...(displayName ? { displayName } : {}),
+        ...(chat?.username ? { username: chat.username } : {}),
+        ...(chat?.bio ? { bio: chat.bio } : {}),
+        ...(avatar ? { avatar } : {}),
+      };
+    },
+  };
+
   const port: ChannelMessagePort = {
     get identity() {
       return me
@@ -287,27 +370,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
       return internal ? `https://t.me/c/${internal}/${messageId}` : null;
     },
 
-    directory: {
-      async lookupChat(query) {
-        try {
-          const chat = await api.call<TgChatFull>("getChat", { chat_id: tgChatId(query.startsWith("@") || /^-?\d+$/.test(query) ? query : `@${query}`) });
-          return { chatId: String(chat.id), chatType: chatTypeOf(chat), title: chatTitle(chat), ...(chat.username ? { username: chat.username } : {}) };
-        } catch {
-          return null;
-        }
-      },
-      async getMember(chatId, userId, signal) {
-        try {
-          return memberOf(await api.call<TgChatMember>("getChatMember", { chat_id: tgChatId(chatId), user_id: tgNumber(userId, "user id") }, { signal }));
-        } catch (err) {
-          if (err instanceof TelegramApiError && err.code === 400) return null;
-          throw err;
-        }
-      },
-      async listAdministrators(chatId) {
-        return (await api.call<TgChatMember[]>("getChatAdministrators", { chat_id: tgChatId(chatId) })).map(memberOf);
-      },
-    },
+    directory,
   };
 
   async function defaultPermissions(chatId: string): Promise<TgChatPermissions> {
@@ -515,7 +578,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
-  version: "1.0.0",
+  version: "1.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

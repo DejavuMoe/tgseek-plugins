@@ -22,12 +22,13 @@
 
 | 插件 | 类型 | 功能 |
 | --- | --- | --- |
-| `channel-telegram` | 频道 | 长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”）；内联按钮；入群申请与验证；完整群管；图片；论坛话题。 |
+| `channel-telegram` | 频道 | 长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；图片；论坛话题。 |
 | `channel-discord` | 频道 | Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；子区与论坛。 |
 | `channel-feishu` | 频道 | 长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；话题。 |
 | `channel-slack` | 频道 | Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；`thread_ts` 线程。 |
 | `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
 | `channel-wecom` | 频道 | 企业微信（WeCom）：智能机器人长连接（`wss://openws.work.weixin.qq.com`，`aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送、AES-256-CBC 图片解密）或自建应用加密 XML 回调 + REST API（`qyapi.weixin.qq.com`）。 |
+| `channel-weixin` | 频道 | 个人微信（微信 ClawBot，基于腾讯官方 iLink Bot API `ilinkai.weixin.qq.com`）：管理后台内联二维码扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。 |
 | `chat-notes` | 工具 | 按会话保存笔记（`notes_add`、`notes_list`、`notes_clear`）。 |
 | `web-toolkit` | 工具 | `json_extract` 与 `timezone_format`。 |
 | `github-watch` | 任务 | GitHub 安全告警，可选 AI 研判。 |
@@ -61,6 +62,7 @@
 | `channel-slack` | `socket` Socket Mode（无需公网地址） | `botTokenSecret`（`xoxb-`，必填）<br>`appTokenSecret`（`xapp-`，Socket Mode）<br>`signingSecret`（Events API 模式） | `slack_bot_token`<br>`slack_app_token`<br>`slack_signing_secret` | Socket Mode 需要同时配置 `botTokenSecret` 与 `appTokenSecret`；`events` 模式需要 `botTokenSecret` 与 `signingSecret`。 |
 | `channel-onebot` | `reverse` 反向 WebSocket（`/ws/channel/<id>`） | `accessTokenSecret`（`reverse` 必填；`forward`/`http` 可选）<br>`signatureSecret`（`http` 必填） | `onebot_access_token`<br>`onebot_secret` | `reverse` 模式下，在 NapCat / Lagrange / LLOneBot 中把反向 WS 地址指向 `ws(s)://<域名>/ws/channel/<实例编号>` 并填好 Access Token。 |
 | `channel-wecom` | `aibot` 智能机器人长连接（无需公网地址） | `botSecretSecret`（`aibot` 必填）<br>`corpSecretSecret`、`callbackTokenSecret`、`encodingAesKeySecret`（`app` 必填） | `wecom_bot_secret`<br>`wecom_corp_secret`、`wecom_callback_token`、`wecom_encoding_aes_key` | 默认 `aibot` 模式在企业微信后台开启「智能机器人 → API 模式 → 使用长连接」，填写 `botId` 和 `botSecretSecret` 即可。`app` 自建应用模式需填 `corpId`、`agentId` 并将接收消息 URL 设为 `https://<域名>/webhooks/channel/<实例编号>`。 |
+| `channel-weixin` | HTTP 长轮询（`ilinkai.weixin.qq.com`，无需公网地址） | `tokenSecret`（可选——留空即可直接在后台扫码绑定） | `weixin_bot_token` | 新建实例时 `tokenSecret` 留空并启动，在「通道」卡片中用手机微信扫描内联二维码确认即可绑定 ClawBot。 |
 
 保存并启动实例后，在 **通道 → 所有者身份** 中点击「生成配对码」，用对应平台账号私聊机器人发送 `/pair XXXX-XXXX`，即可绑定为该实例的所有者。
 
