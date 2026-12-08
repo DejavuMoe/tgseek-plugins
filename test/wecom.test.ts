@@ -239,7 +239,7 @@ describe("aibot long connection", () => {
     expect(frames("aibot_send_msg")[0].body).toMatchObject({ chatid: "wrgroup1", chat_type: 2, msgtype: "template_card" });
   });
 
-  test("a proxy-only instance refuses the WebSocket (fails closed)", async () => {
+  test("a proxy-only instance without the core socket facade fails closed", async () => {
     const h = harness(WeComConfig.parse({ botId: "bot1", botSecretSecret: "bs" }), { platform: "wecom", secrets: { bs: "s" }, proxyMode: "proxy" });
     active.push(h as Harness<unknown>);
     const adapter = createWeComInstance(h.ctx);

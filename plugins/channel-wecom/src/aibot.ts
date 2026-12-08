@@ -19,7 +19,7 @@ import type {
   ButtonRows, ChannelAdapter, ChannelInstanceContext, ChannelMessagePort, InboundImage, InboundMessage, OutboundMessage, OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, clip, errorMessage, flatButtons, Inbound, isRawId, openSocket, readCapped, sleep, socketClosed, socketOpened, socketText, text, TtlMap,
+  backoffMs, clip, errorMessage, flatButtons, Inbound, isRawId, openSocket, readCapped, sleep, socketClosed, socketOpened, socketText, text, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { decryptWeComMedia } from "./crypto.ts";
 import { MAX_IMAGE_BYTES, MAX_PUSH_BYTES, MAX_STREAM_BYTES, newId, PLATFORM, render, splitBytes } from "./format.ts";
@@ -358,7 +358,9 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     while (!signal.aborted) {
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       try {
-        const ws = deps.connect ? deps.connect(config.wsUrl) : openSocket(config.wsUrl, { hosts: AIBOT_SOCKET_HOSTS, proxyMode: ctx.proxyMode });
+        const ws = deps.connect ? deps.connect(config.wsUrl) : openSocket(config.wsUrl, {
+          hosts: AIBOT_SOCKET_HOSTS, proxyMode: ctx.proxyMode, ws: (ctx as { ws?: ChannelWebSocketLike }).ws,
+        });
         socket = ws;
         ws.addEventListener("message", (ev) => onFrame(socketText((ev as MessageEvent).data)));
         ws.addEventListener("close", () => rejectPending(new Error("the WeCom AI Bot long connection closed")));

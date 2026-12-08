@@ -26,7 +26,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, DraftPreviews, errorMessage, hmacHex, Inbound, json, openSocket, readCapped, safeEqual, sleep,
+  backoffMs, DraftPreviews, errorMessage, hmacHex, Inbound, json, openSocket, readCapped, safeEqual, sleep, type ChannelWebSocketLike,
   socketClosed, socketOpened, socketText, text, TtlMap,
 } from "../../../lib/common.ts";
 import { slackPlain, toSlackMrkdwn } from "../../../lib/markdown.ts";
@@ -470,7 +470,9 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     while (!signal.aborted) {
       try {
         const { url } = await appApi!.call<{ url: string }>("apps.connections.open", {}, signal);
-        const ws = deps.connect ? deps.connect(url) : openSocket(url, { hosts: ["*.slack.com"], proxyMode: ctx.proxyMode });
+        const ws = deps.connect ? deps.connect(url) : openSocket(url, {
+          hosts: ["*.slack.com"], proxyMode: ctx.proxyMode, ws: (ctx as { ws?: ChannelWebSocketLike }).ws,
+        });
         socket = ws;
         ws.addEventListener("message", (ev) => void onSocketMessage(ws, socketText((ev as MessageEvent).data)));
         await socketOpened(ws, signal);

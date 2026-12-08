@@ -8,11 +8,12 @@
  *   content-addressed `dist/<id>/<sha256>.mjs`.
  * - v1 declarative manifests (`plugins/*` and `templates/*`) are indexed by the SHA-256 of
  *   their manifest bytes, exactly as before.
+ * - Skills (`skills/<id>/SKILL.md`) are indexed by the SHA-256 of their Markdown bytes.
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertManifestV2, type PluginManifestV2 } from "./schema.ts";
+import { assertManifestV2, ID_RE, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
 
 const root = new URL("../", import.meta.url);
 const rootDir = fileURLToPath(root);
@@ -22,7 +23,7 @@ const INDEX_SCHEMA_VERSION = 2;
 
 const sha256 = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 const posix = (path: string): string => path.replaceAll("\\", "/");
-const decode = (bytes: Uint8Array): unknown => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+const decode = (bytes: Uint8Array): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 const rawUrl = (path: string): string => new URL(path, RAW_ROOT).href;
 
 type Json = Record<string, any>;
@@ -80,16 +81,17 @@ function staleFiles(bundles: Bundle[]): string[] {
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   const check = argv.includes("--check");
-  const v1Paths = [...scan("plugins/*/plugin.json"), ...scan("templates/*/template.json")];
-  if (!v1Paths.length) throw new Error("No manifests found");
+  const manifestPaths = [...scan("plugins/*/plugin.json"), ...scan("templates/*/template.json")];
+  const skillPaths = scan("skills/*/SKILL.md");
+  if (!manifestPaths.length && !skillPaths.length) throw new Error("No manifests or skills found");
 
   const items: Json[] = [];
   const bundles: Bundle[] = [];
   const seen = new Set<string>();
 
-  for (const path of v1Paths) {
+  for (const path of manifestPaths) {
     const bytes = await Bun.file(new URL(path, root)).bytes();
-    const manifest = decode(bytes) as Json;
+    const manifest = JSON.parse(decode(bytes)) as Json;
     const id = manifest.id as string;
     if (seen.has(id)) throw new Error(`Duplicate id "${id}" (${path})`);
     seen.add(id);
@@ -123,6 +125,26 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     });
   }
 
+  for (const path of skillPaths) {
+    const id = path.split("/")[1]!;
+    if (!ID_RE.test(id)) throw new Error(`Invalid skill id "${id}" (${path})`);
+    if (seen.has(id)) throw new Error(`Duplicate id "${id}" (${path})`);
+    seen.add(id);
+
+    const bytes = await Bun.file(new URL(path, root)).bytes();
+    if (bytes.byteLength > 64 * 1024) throw new Error(`${path}: skill exceeds 64 KiB`);
+    try {
+      const { name, description } = parseSkillFrontmatter(decode(bytes));
+      items.push({
+        id, kind: "skill", schemaVersion: 2, name, description, version: "1.0.0", minCoreVersion: "0.4.2",
+        risk: "safe", category: "productivity", author: "DejavuMoe",
+        skillUrl: rawUrl(path), skillSha256: sha256(bytes),
+      });
+    } catch (cause) {
+      throw new Error(`${path}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
+  }
+
   const index = JSON.stringify({ schemaVersion: INDEX_SCHEMA_VERSION, id: "official", name: "tgseek Official", items }, null, 2) + "\n";
   const target = Bun.file(new URL("marketplace.json", root));
   const stale = staleFiles(bundles);
@@ -148,7 +170,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     }
     await Bun.write(target, index);
   }
-  console.log(`Verified index for ${items.length} manifests (${bundles.length} bundled plugins)`);
+  console.log(`Verified index for ${items.length} items (${bundles.length} bundled plugins, ${skillPaths.length} skills)`);
 }
 
 if (import.meta.main) await main();

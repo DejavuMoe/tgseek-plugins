@@ -109,15 +109,21 @@ function hostAllowed(patterns, host) {
   return patterns.some((pattern) => pattern === "*" || pattern === name || pattern.startsWith("*.") && name.endsWith(pattern.slice(1)) && name.length > pattern.length - 1);
 }
 function openSocket(url, options) {
-  const target = new URL(url);
-  if (target.protocol !== "wss:" && target.protocol !== "ws:")
-    throw new Error(`unsupported WebSocket scheme: ${target.protocol}`);
-  if (!hostAllowed(options.hosts, target.hostname))
-    throw new Error(`WebSocket host ${target.hostname} is not in the plugin's network permissions`);
-  if (options.proxyMode === "proxy") {
-    throw new Error("this transport uses a WebSocket, which cannot be routed through the web proxy; set the instance's proxy mode to direct or use the webhook transport");
+  const { headers, protocols } = options;
+  let socket;
+  if (options.ws) {
+    socket = options.ws.connect(url, { headers, protocols });
+  } else {
+    const target = new URL(url);
+    if (target.protocol !== "wss:" && target.protocol !== "ws:")
+      throw new Error(`unsupported WebSocket scheme: ${target.protocol}`);
+    if (!hostAllowed(options.hosts, target.hostname))
+      throw new Error(`WebSocket host ${target.hostname} is not in the plugin's network permissions`);
+    if (options.proxyMode === "proxy") {
+      throw new Error("this transport uses a WebSocket, which cannot be routed through the web proxy; set the instance's proxy mode to direct or use the webhook transport");
+    }
+    socket = headers ? new WebSocket(target.href, { headers, protocols }) : new WebSocket(target.href, protocols);
   }
-  const socket = options.headers ? new WebSocket(target.href, { headers: options.headers }) : new WebSocket(target.href);
   if (options.binaryType)
     socket.binaryType = options.binaryType;
   return socket;
@@ -1198,7 +1204,7 @@ function createDiscordInstance(ctx, deps = {}) {
     token,
     intents,
     resolveUrl: async () => (await rest.get("/gateway/bot")).url,
-    socket: { hosts: ["gateway.discord.gg", "*.discord.gg"], proxyMode: ctx.proxyMode },
+    socket: { hosts: ["gateway.discord.gg", "*.discord.gg"], proxyMode: ctx.proxyMode, ws: ctx.ws },
     onDispatch,
     onStatus: (status) => ctx.reportStatus({ ...status, ...me ? { account: me.username } : {} }),
     log: ctx.log,

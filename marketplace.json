@@ -34,8 +34,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
       "sha256": "fde02f59c1a56ace34a5f92ad265e57cc0cee795c5c2b77a2da4eb2f4e61af4e",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/63323a7a52601e37f90853f0c62efd7d906cb3ace3c36b16757990cc9d61c488.mjs",
-      "bundleSha256": "63323a7a52601e37f90853f0c62efd7d906cb3ace3c36b16757990cc9d61c488"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/e03d6e3ef465ffbb4c83625196463fa7c251e502fc8f14d27bc1e533bc5d951d.mjs",
+      "bundleSha256": "e03d6e3ef465ffbb4c83625196463fa7c251e502fc8f14d27bc1e533bc5d951d"
     },
     {
       "id": "channel-feishu",
@@ -73,8 +73,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
       "sha256": "c26e6f632f813d0f03a6432b4d00729d3f5f45f5d63fa2fd3750293807e07e96",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/de18e6e4fb09006662c8b5a023dda8f205616e0cf327ce34c9fb07facd3be3e7.mjs",
-      "bundleSha256": "de18e6e4fb09006662c8b5a023dda8f205616e0cf327ce34c9fb07facd3be3e7"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/102c1d0432d2c2225f177146f9dc72e5f89188db7158b1bcde48eb164b8166d9.mjs",
+      "bundleSha256": "102c1d0432d2c2225f177146f9dc72e5f89188db7158b1bcde48eb164b8166d9"
     },
     {
       "id": "channel-onebot",
@@ -106,8 +106,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
       "sha256": "b5e0777c5c66d192642f30e95d5f1cde17bb42b01103abe88f98fbe1760a111c",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/3ba1e60670022da09333405c589f9fb5538fa0ceabde1cc7b89dcc85e83276be.mjs",
-      "bundleSha256": "3ba1e60670022da09333405c589f9fb5538fa0ceabde1cc7b89dcc85e83276be"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/a3ad731402c5b517ccd2eec31590994a88e7e364266cb6fc14c28eab3bd57bd3.mjs",
+      "bundleSha256": "a3ad731402c5b517ccd2eec31590994a88e7e364266cb6fc14c28eab3bd57bd3"
     },
     {
       "id": "channel-slack",
@@ -141,8 +141,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
       "sha256": "3e5cfd1d6a6d69aabdf391de677b9e53c791c46d281514ea5d627c7cbc4b97ae",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/6f513820fe326217028aa543a0a60b5d2ac1298870b46ab20d3ad25658540ab8.mjs",
-      "bundleSha256": "6f513820fe326217028aa543a0a60b5d2ac1298870b46ab20d3ad25658540ab8"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/5fa2eeffc10decccac49d7ed39f8850341170320f7c72b32ed9325144e26a14c.mjs",
+      "bundleSha256": "5fa2eeffc10decccac49d7ed39f8850341170320f7c72b32ed9325144e26a14c"
     },
     {
       "id": "channel-telegram",
@@ -212,8 +212,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-wecom/plugin.json",
       "sha256": "f5c507fdfe1bd87392217055caa1b67f160fae53528b8d1e5b913bfab98bfbfd",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/24af3f3f23d841835e85afb815dbe4a563050ba92a84b5ca9457c73808b8ee8f.mjs",
-      "bundleSha256": "24af3f3f23d841835e85afb815dbe4a563050ba92a84b5ca9457c73808b8ee8f"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/b8f56363cc29006adc13291930e0ec5495004392fa18a0ddbc25f670988fa16c.mjs",
+      "bundleSha256": "b8f56363cc29006adc13291930e0ec5495004392fa18a0ddbc25f670988fa16c"
     },
     {
       "id": "chat-notes",
@@ -387,6 +387,62 @@
       "sha256": "f251cf43c74869e177cbe965df04d9ab637746248e97e792c9314a3309153b33",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/web-toolkit/a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074.mjs",
       "bundleSha256": "a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074"
+    },
+    {
+      "id": "code-review",
+      "kind": "skill",
+      "schemaVersion": 2,
+      "name": "Code Review",
+      "description": "Review a code change for correctness, security, edge cases, and maintainability. Return actionable findings ranked by severity.",
+      "version": "1.0.0",
+      "minCoreVersion": "0.4.2",
+      "risk": "safe",
+      "category": "productivity",
+      "author": "DejavuMoe",
+      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/code-review/SKILL.md",
+      "skillSha256": "e42dae82c276c239b355d8f8127ab7afc8b95965492c538beda79d12a583e69f"
+    },
+    {
+      "id": "daily-briefing",
+      "kind": "skill",
+      "schemaVersion": 2,
+      "name": "Daily Briefing",
+      "description": "Turn the available group or channel conversation into a concise daily briefing with decisions, blockers, and action items.",
+      "version": "1.0.0",
+      "minCoreVersion": "0.4.2",
+      "risk": "safe",
+      "category": "productivity",
+      "author": "DejavuMoe",
+      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/daily-briefing/SKILL.md",
+      "skillSha256": "7d8f820e9acb54bcee3244003950783c87df57d4e627f0998298ba7cb90eac8b"
+    },
+    {
+      "id": "log-triage",
+      "kind": "skill",
+      "schemaVersion": 2,
+      "name": "Log Triage",
+      "description": "Triage incidents from logs and stack traces. Establish the likely cause, scope of impact, and the lowest-risk recovery step.",
+      "version": "1.0.0",
+      "minCoreVersion": "0.4.2",
+      "risk": "safe",
+      "category": "productivity",
+      "author": "DejavuMoe",
+      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/log-triage/SKILL.md",
+      "skillSha256": "2ffd27ef42e304401da5fe954fcd06898f80e81f24e41e0c1dc9fdf08859205a"
+    },
+    {
+      "id": "tech-translator",
+      "kind": "skill",
+      "schemaVersion": 2,
+      "name": "Tech Translator",
+      "description": "Translate technical text between English and Simplified Chinese while preserving identifiers, CLI flags, formatting, and terminology.",
+      "version": "1.0.0",
+      "minCoreVersion": "0.4.2",
+      "risk": "safe",
+      "category": "productivity",
+      "author": "DejavuMoe",
+      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/tech-translator/SKILL.md",
+      "skillSha256": "6e7889952819f0ca21f9a9aefb1ebbb84c682bb4decd61ab2ecf9caaa93e56f8"
     }
   ]
 }
