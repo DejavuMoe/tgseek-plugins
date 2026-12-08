@@ -174,8 +174,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
       "sha256": "ac310b455863e0f8cf9421258737469b2cfa795f251ada4c8c96fe50cc113302",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/785c68818004797828dcba498e2c4d6ef9a57d54c51981afecb148fcc1525b81.mjs",
-      "bundleSha256": "785c68818004797828dcba498e2c4d6ef9a57d54c51981afecb148fcc1525b81"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/9c3d40b5b95abcedd1e37d646d21c4ae8d4d4ac876e352926941977516767dc8.mjs",
+      "bundleSha256": "9c3d40b5b95abcedd1e37d646d21c4ae8d4d4ac876e352926941977516767dc8"
     },
     {
       "id": "channel-wecom",
@@ -214,6 +214,39 @@
       "sha256": "f5c507fdfe1bd87392217055caa1b67f160fae53528b8d1e5b913bfab98bfbfd",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/b8f56363cc29006adc13291930e0ec5495004392fa18a0ddbc25f670988fa16c.mjs",
       "bundleSha256": "b8f56363cc29006adc13291930e0ec5495004392fa18a0ddbc25f670988fa16c"
+    },
+    {
+      "id": "channel-weixin",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "channel",
+      "minCoreVersion": "0.4.0",
+      "name": "WeChat (微信 ClawBot)",
+      "description": "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator and encrypted media.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [
+          "weixin"
+        ],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "ilinkai.weixin.qq.com",
+          "novac2c.cdn.weixin.qq.com"
+        ],
+        "secrets": [
+          "weixin_bot_token"
+        ],
+        "automation": []
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
+      "sha256": "2d272af7cba45a89ee6827105dadb2d05bec86fe510894f56ccfca72ffe9230f",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/474c6e88b5097ef0f4b1cfb355c2a81d220536f1924ff106ead9939b17c3ba26.mjs",
+      "bundleSha256": "474c6e88b5097ef0f4b1cfb355c2a81d220536f1924ff106ead9939b17c3ba26"
     },
     {
       "id": "chat-notes",

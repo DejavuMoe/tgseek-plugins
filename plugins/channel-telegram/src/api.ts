@@ -121,6 +121,14 @@ export interface TgChat {
 
 export interface TgChatFull extends TgChat {
   permissions?: TgChatPermissions;
+  /** Private chats: the user's bio. */
+  bio?: string;
+}
+
+export interface TgUserProfilePhotos {
+  total_count: number;
+  /** Each photo in up to four sizes, smallest first. */
+  photos: Array<Array<{ file_id: string; file_size?: number; width?: number; height?: number }>>;
 }
 
 export interface TgPhotoSize {

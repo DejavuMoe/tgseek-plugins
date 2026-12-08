@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ChannelFormatError } from "./sdk-mock.ts";
 import { harness, until, type Harness, type RecordedCall } from "./harness.ts";
-import { createTelegramInstance, tgChatId, TelegramConfig, type TelegramModeration } from "../plugins/channel-telegram/src/index.ts";
+import { createTelegramInstance, pickAvatar, tgChatId, TelegramConfig, type TelegramDirectory, type TelegramModeration } from "../plugins/channel-telegram/src/index.ts";
 import { normalizeUpdate, type NormalizeContext } from "../plugins/channel-telegram/src/normalize.ts";
 
 const TOKEN = "123456:ABC-secret_token";
@@ -280,5 +280,90 @@ describe("moderation and verification hooks", () => {
     expect(h.callsTo("/setChatPermissions")[1]!.body.permissions).toEqual({ can_send_messages: true });
     await mod.pin("-100", "12");
     expect(methods().slice(2)).toEqual(["banChatMember", "approveChatJoinRequest", "declineChatJoinRequest", "getChat", "setChatPermissions", "setChatPermissions", "pinChatMessage"]);
+  });
+});
+
+describe("directory.getUserProfile", () => {
+  function profileSetup(answers: Record<string, Answer>) {
+    const h = harness(TelegramConfig.parse({ tokenSecret: "tg" }), {
+      platform: "telegram",
+      secrets: { tg: TOKEN },
+      route(call) {
+        expect(call.url.host).toBe("api.telegram.org");
+        if (call.url.pathname.startsWith(`/file/bot${TOKEN}/`)) return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), { status: 200 });
+        const method = call.url.pathname.split("/").pop()!;
+        expect(call.url.pathname).toBe(`/bot${TOKEN}/${method}`);
+        const answer = answers[method];
+        return answer ? answer(call.body, call) : { ok: false, error_code: 400, description: "Bad Request: not scripted" };
+      },
+    });
+    active.push(h as Harness<unknown>);
+    const adapter = createTelegramInstance(h.ctx);
+    return { h, directory: adapter.port.directory as TelegramDirectory };
+  }
+
+  test("reads getChat and getUserProfilePhotos, loading the largest avatar lazily", async () => {
+    const { h, directory } = profileSetup({
+      getChat: () => ({ ok: true, result: { id: 5, type: "private", first_name: "Ann", last_name: "Lee", username: "ann", bio: "hello there" } }),
+      getUserProfilePhotos: () => ({ ok: true, result: { total_count: 1, photos: [[
+        { file_id: "small", file_size: 1000 }, { file_id: "medium", file_size: 50_000 }, { file_id: "large", file_size: 200_000 },
+      ]] } }),
+      getFile: (body) => ({ ok: true, result: { file_id: body.file_id, file_path: `photos/${body.file_id}.jpg`, file_size: 200_000 } }),
+    });
+    const profile = await directory.getUserProfile("5");
+    expect(profile).toMatchObject({ userId: "5", displayName: "Ann Lee", username: "ann", bio: "hello there" });
+    expect(h.callsTo("/getChat")[0]!.body).toEqual({ chat_id: 5 });
+    expect(h.callsTo("/getUserProfilePhotos")[0]!.body).toEqual({ user_id: 5, limit: 1 });
+    expect(h.callsTo("/getFile")).toHaveLength(0); // lazy
+    expect(profile!.avatar).toMatchObject({ mime: "image/jpeg", size: 200_000 });
+    const bytes = await profile!.avatar!.load();
+    expect([...bytes]).toEqual([0xff, 0xd8, 0xff, 0xe0]);
+    expect(h.callsTo("/getFile")[0]!.body).toEqual({ file_id: "large" });
+    expect(h.callsTo("/large.jpg")).toHaveLength(1);
+    expect(JSON.stringify(profile)).not.toContain(TOKEN);
+  });
+
+  test("an oversized largest variant falls back to a smaller one", async () => {
+    expect(pickAvatar([{ file_id: "s", file_size: 1 }, { file_id: "m", file_size: 4_000_000 }, { file_id: "l", file_size: 6_000_000 }])?.file_id).toBe("m");
+    expect(pickAvatar([])).toBeUndefined();
+  });
+
+  test("a hidden avatar leaves avatar undefined", async () => {
+    const { directory } = profileSetup({
+      getChat: () => ({ ok: true, result: { id: 6, type: "private", first_name: "Bob" } }),
+      getUserProfilePhotos: () => ({ ok: true, result: { total_count: 0, photos: [] } }),
+    });
+    const profile = await directory.getUserProfile("6");
+    expect(profile).toEqual({ userId: "6", displayName: "Bob" });
+    expect(profile!.avatar).toBeUndefined();
+  });
+
+  test("getChat failure still returns the avatar; nothing at all is null", async () => {
+    const withPhoto = profileSetup({
+      getChat: () => ({ ok: false, error_code: 400, description: "Bad Request: chat not found" }),
+      getUserProfilePhotos: () => ({ ok: true, result: { total_count: 1, photos: [[{ file_id: "only" }]] } }),
+    });
+    const profile = await withPhoto.directory.getUserProfile("7");
+    expect(profile).toMatchObject({ userId: "7" });
+    expect(profile!.avatar?.mime).toBe("image/jpeg");
+    expect(profile!.displayName).toBeUndefined();
+
+    const empty = profileSetup({});
+    expect(await empty.directory.getUserProfile("8")).toBeNull();
+  });
+
+  test("never leaks the bot token in errors or results", async () => {
+    const { h, directory } = profileSetup({
+      getChat: () => ({ ok: false, error_code: 403, description: `Forbidden: see https://api.telegram.org/bot${TOKEN}/getChat` }),
+      getUserProfilePhotos: () => ({ ok: true, result: { total_count: 1, photos: [[{ file_id: "p" }]] } }),
+      getFile: () => ({ ok: false, error_code: 400, description: `Bad Request: file https://api.telegram.org/file/bot${TOKEN}/x` }),
+    });
+    const profile = await directory.getUserProfile("9");
+    expect(JSON.stringify(profile)).not.toContain(TOKEN);
+    const err = await profile!.avatar!.load().catch((e) => e as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect(String(err)).not.toContain(TOKEN);
+    expect(JSON.stringify(h.logs)).not.toContain(TOKEN);
+    await expect(directory.getUserProfile("@ann")).rejects.toThrow("invalid Telegram user id");
   });
 });

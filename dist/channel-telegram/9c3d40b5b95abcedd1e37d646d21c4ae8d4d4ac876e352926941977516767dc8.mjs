@@ -488,6 +488,7 @@ var MAX_MESSAGE = 4096;
 var MAX_CALLBACK_BYTES = 64;
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 var DRAFT_INTERVAL_MS = 250;
+var MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 var TelegramConfig = z.object({
   tokenSecret: z.string().min(1).max(64).describe("Vault secret (kind telegram_bot_token) that holds the bot token"),
   mode: z.enum(["polling", "webhook"]).default("polling").describe("polling: getUpdates long polling; webhook: Telegram calls the console URL"),
@@ -517,6 +518,14 @@ function tgNumber(value, what) {
   return Number(value);
 }
 var IMAGE_EXT = /\.(?:jpe?g|png|webp)$/i;
+function pickAvatar(sizes) {
+  for (let i = sizes.length - 1;i >= 0; i--) {
+    const size = sizes[i];
+    if (size.file_size === undefined || size.file_size <= MAX_AVATAR_BYTES)
+      return size;
+  }
+  return sizes[0];
+}
 function createTelegramInstance(ctx) {
   const config = ctx.config;
   if (config.mode === "webhook" && !config.publicUrl)
@@ -625,6 +634,60 @@ function createTelegramInstance(ctx) {
       }
     }
   }
+  const directory = {
+    async lookupChat(query) {
+      try {
+        const chat = await api.call("getChat", { chat_id: tgChatId(query.startsWith("@") || /^-?\d+$/.test(query) ? query : `@${query}`) });
+        return { chatId: String(chat.id), chatType: chatTypeOf(chat), title: chatTitle(chat), ...chat.username ? { username: chat.username } : {} };
+      } catch {
+        return null;
+      }
+    },
+    async getMember(chatId, userId, signal) {
+      try {
+        return memberOf(await api.call("getChatMember", { chat_id: tgChatId(chatId), user_id: tgNumber(userId, "user id") }, { signal }));
+      } catch (err) {
+        if (err instanceof TelegramApiError && err.code === 400)
+          return null;
+        throw err;
+      }
+    },
+    async listAdministrators(chatId) {
+      return (await api.call("getChatAdministrators", { chat_id: tgChatId(chatId) })).map(memberOf);
+    },
+    async getUserProfile(userId, signal) {
+      const id = tgNumber(userId, "user id");
+      let chat;
+      try {
+        chat = await api.call("getChat", { chat_id: id }, { signal });
+      } catch (err) {
+        if (signal?.aborted)
+          throw err;
+        ctx.log.debug("telegram getChat for profile failed", { err: errorMessage(err) });
+      }
+      let avatar;
+      try {
+        const photos = await api.call("getUserProfilePhotos", { user_id: id, limit: 1 }, { signal });
+        const photo = pickAvatar(photos.photos?.[0] ?? []);
+        if (photo?.file_id)
+          avatar = imageLoader(photo.file_id, "image/jpeg", photo.file_size);
+      } catch (err) {
+        if (signal?.aborted)
+          throw err;
+        ctx.log.debug("telegram getUserProfilePhotos failed", { err: errorMessage(err) });
+      }
+      if (!chat && !avatar)
+        return null;
+      const displayName = chat ? [chat.first_name, chat.last_name].filter(Boolean).join(" ").trim() || chat.title : undefined;
+      return {
+        userId,
+        ...displayName ? { displayName } : {},
+        ...chat?.username ? { username: chat.username } : {},
+        ...chat?.bio ? { bio: chat.bio } : {},
+        ...avatar ? { avatar } : {}
+      };
+    }
+  };
   const port = {
     get identity() {
       return me ? { platform: PLATFORM, id: String(me.id), name: userName(me), ...me.username ? { username: me.username } : {} } : { platform: PLATFORM, id: botIdFromToken ?? ctx.instanceId, name: ctx.name };
@@ -721,28 +784,7 @@ function createTelegramInstance(ctx) {
       const internal = /^-100(\d+)$/.exec(chat.chatId)?.[1];
       return internal ? `https://t.me/c/${internal}/${messageId}` : null;
     },
-    directory: {
-      async lookupChat(query) {
-        try {
-          const chat = await api.call("getChat", { chat_id: tgChatId(query.startsWith("@") || /^-?\d+$/.test(query) ? query : `@${query}`) });
-          return { chatId: String(chat.id), chatType: chatTypeOf(chat), title: chatTitle(chat), ...chat.username ? { username: chat.username } : {} };
-        } catch {
-          return null;
-        }
-      },
-      async getMember(chatId, userId, signal) {
-        try {
-          return memberOf(await api.call("getChatMember", { chat_id: tgChatId(chatId), user_id: tgNumber(userId, "user id") }, { signal }));
-        } catch (err) {
-          if (err instanceof TelegramApiError && err.code === 400)
-            return null;
-          throw err;
-        }
-      },
-      async listAdministrators(chatId) {
-        return (await api.call("getChatAdministrators", { chat_id: tgChatId(chatId) })).map(memberOf);
-      }
-    }
+    directory
   };
   async function defaultPermissions(chatId) {
     const chat = await api.call("getChat", { chat_id: tgChatId(chatId) });
@@ -969,6 +1011,7 @@ export {
   createTelegramInstance,
   src_default as default,
   memberOf,
+  pickAvatar,
   telegramDriver,
   tgChatId
 };
