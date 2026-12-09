@@ -3,7 +3,7 @@
  * a thread (or forum post) is a `threadId` inside its parent channel; a DM's
  * chat id is the peer's user id (tgseek's DM rule).
  */
-import type { ChatType, InboundAction, InboundImage, InboundMessage, InboundReplyTarget, InboundSender, StoredAttachment } from "@tgseek/sdk";
+import type { ChatType, InboundAction, InboundAttachment, InboundAttachmentKind, InboundImage, InboundMessage, InboundReplyTarget, InboundSender } from "@tgseek/sdk";
 import { isThread, type DAttachment, type DChannel, type DInteraction, type DMessage, type DUser } from "./rest.ts";
 
 export interface DiscordNormalizeContext {
@@ -13,6 +13,8 @@ export interface DiscordNormalizeContext {
   channel(id: string): DChannel | undefined;
   guildName(id: string): string | undefined;
   image(attachment: DAttachment): InboundImage;
+  /** A lazy loader for a non-image file (`url` on Discord's CDN). */
+  file(url: string, meta: Omit<InboundAttachment, "load">): InboundAttachment;
   resolveData?(data: string): string | undefined;
 }
 
@@ -43,17 +45,58 @@ export function placeOf(channelId: string, ctx: Pick<DiscordNormalizeContext, "c
   };
 }
 
-function attachmentsOf(atts: DAttachment[] | undefined): StoredAttachment[] {
-  return (atts ?? []).map((a) => ({ kind: a.content_type?.startsWith("image/") ? "photo" : "document", name: a.filename, ...(a.content_type ? { mime: a.content_type } : {}), size: a.size }));
+/** Discord's "voice message" attachment flag. */
+const IS_VOICE_MESSAGE = 1 << 13;
+
+function kindOf(a: DAttachment): InboundAttachmentKind {
+  const type = a.content_type ?? "";
+  if (((a.flags ?? 0) & IS_VOICE_MESSAGE) !== 0) return "voice";
+  if (type === "image/gif") return "animation";
+  if (type.startsWith("audio/")) return "audio";
+  if (type.startsWith("video/")) return "video";
+  return "document";
 }
 
+/** Sticker formats Discord serves as images: PNG (1), APNG (2) and GIF (4); Lottie (3) is JSON and skipped. */
+function stickerUrl(sticker: { id: string; format_type?: number }): string | undefined {
+  const format = sticker.format_type ?? 1;
+  if (format === 3) return undefined;
+  return `https://media.discordapp.net/stickers/${sticker.id}.${format === 4 ? "gif" : "png"}`;
+}
+
+/** Non-image attachments and stickers as lazy loaders; images travel as `images`. */
+export function attachmentsOf(atts: DAttachment[] | undefined, stickers: DMessage["sticker_items"], ctx: Pick<DiscordNormalizeContext, "file">): InboundAttachment[] {
+  const out: InboundAttachment[] = [];
+  for (const a of atts ?? []) {
+    if (isImage(a) && a.content_type !== "image/gif") continue;
+    out.push(ctx.file(a.url, {
+      kind: kindOf(a),
+      filename: a.filename,
+      size: a.size,
+      ...(a.content_type ? { mime: a.content_type } : {}),
+      ...(a.duration_secs !== undefined ? { durationSec: Math.round(a.duration_secs) } : {}),
+    }));
+  }
+  for (const sticker of stickers ?? []) {
+    const url = stickerUrl(sticker);
+    if (url) out.push(ctx.file(url, { kind: "sticker", filename: `${sticker.name}.${url.endsWith(".gif") ? "gif" : "png"}`, mime: url.endsWith(".gif") ? "image/gif" : "image/png" }));
+  }
+  return out;
+}
+
+const isImage = (a: DAttachment): boolean => Boolean(a.content_type?.startsWith("image/")) && a.content_type !== "image/svg+xml";
+
 export function imageAttachments(atts: DAttachment[] | undefined): DAttachment[] {
-  return (atts ?? []).filter((a) => a.content_type?.startsWith("image/") && a.content_type !== "image/svg+xml");
+  return (atts ?? []).filter((a) => isImage(a) && a.content_type !== "image/gif");
 }
 
 function placeholder(msg: Pick<DMessage, "attachments" | "sticker_items">): string {
   const atts = msg.attachments ?? [];
-  if (atts.length) return atts.every((a) => a.content_type?.startsWith("image/")) ? "[图片]" : `[文件 ${atts.map((a) => a.filename).join(", ")}]`;
+  if (atts.length) {
+    if (atts.every((a) => a.content_type?.startsWith("image/"))) return "[图片]";
+    if (atts.length === 1 && ((atts[0]!.flags ?? 0) & IS_VOICE_MESSAGE) !== 0) return "[语音]";
+    return `[文件 ${atts.map((a) => a.filename).join(", ")}]`;
+  }
   if (msg.sticker_items?.length) return `[贴纸 ${msg.sticker_items[0]!.name}]`;
   return "";
 }
@@ -62,12 +105,14 @@ function replyOf(msg: DMessage, ctx: DiscordNormalizeContext): InboundReplyTarge
   const ref = msg.referenced_message;
   if (!ref || (msg.message_reference?.type ?? 0) !== 0) return undefined;
   const images = imageAttachments(ref.attachments).map(ctx.image);
+  const attachments = attachmentsOf(ref.attachments, ref.sticker_items, ctx);
   return {
     messageId: ref.id,
     sender: senderOf(ref.author, ref.member?.nick, Boolean(ref.webhook_id)),
     text: ref.content || placeholder(ref),
     fromSelf: ref.author.id === ctx.selfId,
     ...(images.length ? { images } : {}),
+    ...(attachments.length ? { attachments } : {}),
   };
 }
 
@@ -85,6 +130,7 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
     ? { chatId: msg.author.id, chatType: "private" as const, title: displayName(msg.author) }
     : placeOf(msg.channel_id, ctx, msg.guild_id);
   const images = imageAttachments(atts).map(ctx.image);
+  const attachments = attachmentsOf(atts, msg.sticker_items, ctx);
   const replyTo = replyOf(msg, ctx);
   const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
   return {
@@ -104,7 +150,7 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
     mentionsSelf,
     ...(edit ? { isEdit: true } : {}),
     ...(images.length ? { images } : {}),
-    ...(atts.length ? { attachments: attachmentsOf(atts) } : {}),
+    ...(attachments.length ? { attachments } : {}),
     timestampMs: Date.parse((edit && msg.edited_timestamp) || msg.timestamp) || Date.now(),
     raw: msg,
   };

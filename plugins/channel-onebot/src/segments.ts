@@ -1,6 +1,7 @@
 /**
  * OneBot v11 message segments: array format and CQ-code strings, both ways.
  */
+import type { InboundAttachmentKind } from "@tgseek/sdk";
 
 export interface Segment {
   type: string;
@@ -50,12 +51,40 @@ export function toCq(segments: Segment[]): string {
     : `[CQ:${s.type}${Object.entries(s.data).map(([k, v]) => `,${k}=${escapeCqParam(v)}`).join("")}]`).join("");
 }
 
+/** Where a non-image file of a message can be fetched from (`url`, or the implementation's `get_file` / `get_group_file_url`). */
+export interface MediaRef {
+  kind: InboundAttachmentKind;
+  url?: string;
+  file?: string;
+  fileId?: string;
+  busid?: string;
+  filename?: string;
+  size?: number;
+}
+
 export interface ParsedMessage {
   text: string;
   mentionsSelf: boolean;
   replyId?: string;
   images: Array<{ url: string; file: string }>;
-  attachments: Array<{ kind: string; name?: string }>;
+  attachments: MediaRef[];
+}
+
+const httpUrl = (value: string | undefined): string | undefined => (value && /^https?:\/\//.test(value) ? value : undefined);
+
+function mediaRef(kind: InboundAttachmentKind, data: Record<string, string>): MediaRef {
+  const url = httpUrl(data.url) ?? httpUrl(data.file);
+  const size = Number(data.file_size ?? data.size ?? "");
+  const filename = data.name || data.file_name || (kind === "document" && data.file && !url ? data.file : undefined);
+  return {
+    kind,
+    ...(url ? { url } : {}),
+    ...(data.file && !httpUrl(data.file) ? { file: data.file } : {}),
+    ...(data.file_id ? { fileId: data.file_id } : {}),
+    ...(data.busid ? { busid: data.busid } : {}),
+    ...(filename ? { filename } : {}),
+    ...(Number.isFinite(size) && size > 0 ? { size } : {}),
+  };
 }
 
 /** Plain text of a message for the model, with placeholders for media. */
@@ -81,15 +110,17 @@ export function describe(segments: Segment[], selfId: string | undefined, name: 
       case "image": {
         const url = seg.data.url ?? (/^https?:\/\//.test(seg.data.file ?? "") ? seg.data.file! : "");
         if (url) images.push({ url, file: seg.data.file ?? "" });
-        attachments.push({ kind: "photo" });
         text += seg.data.summary && seg.data.summary !== "" ? seg.data.summary : "[图片]";
         break;
       }
       case "face": text += "[表情]"; break;
-      case "mface": text += seg.data.summary || "[表情]"; break;
-      case "record": text += "[语音]"; attachments.push({ kind: "voice" }); break;
-      case "video": text += "[视频]"; attachments.push({ kind: "video" }); break;
-      case "file": text += `[文件 ${seg.data.name ?? seg.data.file ?? ""}]`; attachments.push({ kind: "document", ...(seg.data.name ? { name: seg.data.name } : {}) }); break;
+      case "mface":
+        text += seg.data.summary || "[表情]";
+        if (httpUrl(seg.data.url)) attachments.push({ kind: "sticker", url: seg.data.url!, filename: `${seg.data.emoji_id || "sticker"}.gif` });
+        break;
+      case "record": text += "[语音]"; attachments.push(mediaRef("voice", seg.data)); break;
+      case "video": text += "[视频]"; attachments.push(mediaRef("video", seg.data)); break;
+      case "file": text += `[文件 ${seg.data.name ?? seg.data.file ?? ""}]`; attachments.push(mediaRef("document", seg.data)); break;
       case "forward": text += "[合并转发]"; break;
       case "json": case "xml": text += "[卡片]"; break;
       case "location": text += "[位置]"; break;

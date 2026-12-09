@@ -4,7 +4,7 @@ import {
   ChannelFormatError,
   defineChannelDriver,
   definePlugin,
-  z
+  z as z2
 } from "@tgseek/sdk";
 
 // lib/common.ts
@@ -401,18 +401,63 @@ function userDisplayName(user, fallback) {
   return user?.profile?.display_name || user?.profile?.real_name || user?.real_name || user?.name || fallback;
 }
 
+// plugins/channel-slack/src/tools.ts
+import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+var SLACK_TOOL_NAMES = ["slack_set_channel_info"];
+function createSlackTools(deps) {
+  function ownInstance(ctx) {
+    if (ctx.chat.instanceId !== deps.instanceId)
+      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 Slack \u5E94\u7528\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+  }
+  async function call(method, params, signal) {
+    try {
+      await deps.api.call(method, params, signal);
+    } catch (err) {
+      if (err instanceof SlackApiError)
+        throw new PluginToolError(`Slack \u62D2\u7EDD\u4E86 ${method}\uFF1A${err.error}`);
+      throw err;
+    }
+  }
+  const setChannelInfo = defineChannelTool({
+    name: "slack_set_channel_info",
+    description: "Set the topic and/or the purpose (description) of the current Slack channel. An empty string clears the field.",
+    schema: z.object({
+      topic: z.string().trim().max(250).optional().describe("New channel topic"),
+      purpose: z.string().trim().max(250).optional().describe("New channel purpose / description")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      if (args.topic === undefined && args.purpose === undefined)
+        throw new PluginToolError("\u8BF7\u81F3\u5C11\u63D0\u4F9B topic \u6216 purpose\u3002");
+      const channel = ctx.chat.chatId;
+      if (!/^[CG][A-Z0-9]+$/.test(channel))
+        throw new PluginToolError("\u53EA\u80FD\u4FEE\u6539\u9891\u9053\u7684\u8BDD\u9898\u548C\u7528\u9014\u3002");
+      if (args.topic !== undefined)
+        await call("conversations.setTopic", { channel, topic: args.topic }, ctx.signal);
+      if (args.purpose !== undefined)
+        await call("conversations.setPurpose", { channel, purpose: args.purpose }, ctx.signal);
+      deps.forgetConversation(channel);
+      return { ok: true, ...args.topic !== undefined ? { topic: args.topic } : {}, ...args.purpose !== undefined ? { purpose: args.purpose } : {} };
+    }
+  });
+  return [setChannelInfo];
+}
+
 // plugins/channel-slack/src/index.ts
 var PLATFORM = "slack";
 var MAX_MESSAGE = 3000;
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var DRAFT_INTERVAL_MS = 1200;
 var SIGNATURE_WINDOW_SEC = 300;
-var SlackConfig = z.object({
-  botTokenSecret: z.string().min(1).max(64).describe("Vault secret (kind slack_bot_token) with the xoxb- bot token"),
-  mode: z.enum(["socket", "events"]).default("socket").describe("socket: Socket Mode WebSocket; events: Events API + Interactivity request URLs"),
-  appTokenSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind slack_app_token) with the xapp- token (Socket Mode)"),
-  signingSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind slack_signing_secret) to verify request URLs (events mode)"),
-  streaming: z.boolean().default(true).describe("Stream replies by updating a preview message")
+var SlackConfig = z2.object({
+  botTokenSecret: z2.string().min(1).max(64).describe("Vault secret (kind slack_bot_token) with the xoxb- bot token"),
+  mode: z2.enum(["socket", "events"]).default("socket").describe("socket: Socket Mode WebSocket; events: Events API + Interactivity request URLs"),
+  appTokenSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind slack_app_token) with the xapp- token (Socket Mode)"),
+  signingSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind slack_signing_secret) to verify request URLs (events mode)"),
+  streaming: z2.boolean().default(true).describe("Stream replies by updating a preview message")
 });
 var CAPABILITIES = {
   richFormat: "markdown",
@@ -433,6 +478,76 @@ async function verifySlackSignature(secret, timestamp, body, signature, nowSec =
 }
 function decodeSlackText(raw, userName) {
   return raw.replace(/<@([UW][A-Z0-9]+)(?:\|([^>]+))?>/g, (_m, id, label) => `@${label ?? userName(id) ?? id}`).replace(/<#([CG][A-Z0-9]+)(?:\|([^>]*))?>/g, (_m, id, label) => `#${label || id}`).replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1").replace(/<!subteam\^[A-Z0-9]+(?:\|([^>]+))?>/g, (_m, label) => label ?? "@group").replace(/<((?:https?|mailto):[^|>]+)\|([^>]+)>/g, "$2 ($1)").replace(/<((?:https?|mailto):[^>]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+var SLACK_EMOJI = {
+  "\uD83D\uDC4D": "+1",
+  "\uD83D\uDC4E": "-1",
+  "\u2764\uFE0F": "heart",
+  "\u2764": "heart",
+  "\uD83D\uDD25": "fire",
+  "\uD83D\uDC4F": "clap",
+  "\uD83D\uDE02": "joy",
+  "\uD83E\uDD23": "rolling_on_the_floor_laughing",
+  "\uD83D\uDE04": "smile",
+  "\uD83D\uDE0A": "blush",
+  "\uD83C\uDF89": "tada",
+  "\uD83D\uDC4C": "ok_hand",
+  "\uD83D\uDE4F": "pray",
+  "\uD83D\uDCAA": "muscle",
+  "\u2705": "white_check_mark",
+  "\u274C": "x",
+  "\uD83E\uDD14": "thinking_face",
+  "\uD83D\uDE2D": "sob",
+  "\uD83D\uDE22": "cry",
+  "\uD83D\uDE2E": "open_mouth",
+  "\uD83D\uDE31": "scream",
+  "\uD83D\uDCAF": "100",
+  "\uD83D\uDC40": "eyes",
+  "\uD83D\uDE80": "rocket",
+  "\uD83D\uDE21": "rage",
+  "\uD83D\uDE18": "kissing_heart",
+  "\uD83D\uDE09": "wink",
+  "\u2615": "coffee",
+  "\uD83C\uDFC6": "trophy",
+  "\uD83D\uDC4B": "wave",
+  "\uD83E\uDD1D": "handshake",
+  "\uD83D\uDE4C": "raised_hands",
+  "\uD83D\uDE05": "sweat_smile",
+  "\uD83D\uDCA9": "hankey",
+  "\uD83D\uDC94": "broken_heart",
+  "\uD83C\uDF39": "rose",
+  "\uD83C\uDF7A": "beer",
+  "\uD83C\uDF82": "birthday",
+  "\uD83C\uDF81": "gift",
+  "\u2B50": "star",
+  "\u2728": "sparkles",
+  "\uD83D\uDE0E": "sunglasses",
+  "\uD83E\uDD17": "hugging_face",
+  "\uD83D\uDE34": "sleeping",
+  "\uD83D\uDC80": "skull",
+  "\uD83E\uDEE1": "saluting_face",
+  "\uD83D\uDE10": "neutral_face"
+};
+function slackReactionName(emoji) {
+  const mapped = SLACK_EMOJI[emoji] ?? SLACK_EMOJI[emoji.replace(/\uFE0F/g, "")];
+  if (mapped)
+    return mapped;
+  const name = /^:?([a-z0-9_+'-]{1,100}):?$/.exec(emoji)?.[1];
+  if (name)
+    return name;
+  throw new Error(`Slack has no reaction name for ${emoji}; pass a Slack emoji name such as :thumbsup:`);
+}
+function fileKind(file) {
+  const type = file.mimetype ?? "";
+  if (file.subtype === "slack_audio")
+    return "voice";
+  if (type === "image/gif")
+    return "animation";
+  if (type.startsWith("audio/"))
+    return "audio";
+  if (type.startsWith("video/"))
+    return "video";
+  return "document";
 }
 var isUserId = (id) => /^[UW][A-Z0-9]{2,}$/.test(id);
 var isDmChannel = (id) => id.startsWith("D");
@@ -497,21 +612,40 @@ function createSlackInstance(ctx, deps = {}) {
     dmChannels.set(chatId, res.channel.id);
     return res.channel.id;
   }
+  async function download(url, maxBytes, signal) {
+    const res = await api.download(url, signal);
+    if (!res.ok)
+      throw new Error(`Slack file download failed (HTTP ${res.status})`);
+    const type = res.headers.get("content-type") ?? "";
+    if (type.startsWith("text/html"))
+      throw new Error("Slack returned a sign-in page: add the files:read scope to the app");
+    return readCapped(res, maxBytes);
+  }
+  const isImage = (file) => Boolean(file.mimetype?.startsWith("image/")) && file.mimetype !== "image/svg+xml" && file.mimetype !== "image/gif";
   function imageOf(file) {
     const url = file.url_private_download ?? file.url_private;
-    if (!url || !file.mimetype?.startsWith("image/") || file.mimetype === "image/svg+xml")
+    if (!url || !isImage(file))
       return null;
     return {
       mime: file.mimetype,
       ...file.size ? { size: file.size } : {},
+      load: (signal) => download(url, MAX_IMAGE_BYTES, signal)
+    };
+  }
+  function attachmentOf(file) {
+    const url = file.url_private_download ?? file.url_private;
+    if (!url || isImage(file))
+      return null;
+    return {
+      kind: fileKind(file),
+      ...file.name ? { filename: file.name } : {},
+      ...file.mimetype ? { mime: file.mimetype } : {},
+      ...file.size ? { size: file.size } : {},
+      ...file.duration_ms ? { durationSec: Math.round(file.duration_ms / 1000) } : {},
       async load(signal) {
-        const res = await api.download(url, signal);
-        if (!res.ok)
-          throw new Error(`Slack file download failed (HTTP ${res.status})`);
-        const type = res.headers.get("content-type") ?? "";
-        if (type.startsWith("text/html"))
-          throw new Error("Slack returned a sign-in page: add the files:read scope to the app");
-        return readCapped(res, MAX_IMAGE_BYTES);
+        if (file.size !== undefined && file.size > MAX_FILE_BYTES)
+          throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        return download(url, MAX_FILE_BYTES, signal);
       }
     };
   }
@@ -541,6 +675,7 @@ function createSlackInstance(ctx, deps = {}) {
     const author = await user(event.user);
     const files = event.files ?? [];
     const images = files.map(imageOf).filter((i) => i !== null);
+    const attachments = files.map(attachmentOf).filter((a) => a !== null);
     const mentioned = [...new Set([...(event.text ?? "").matchAll(/<@([UW][A-Z0-9]+)>/g)].map((m) => m[1]))].filter((id) => id !== me?.userId).slice(0, 5);
     await Promise.all(mentioned.map((id) => user(id)));
     const body = decodeSlackText(event.text ?? "", (id) => id === me?.userId ? me.name : users.get(id) ? userDisplayName(users.get(id), id) : undefined);
@@ -566,7 +701,7 @@ function createSlackInstance(ctx, deps = {}) {
       mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
       ...edit ? { isEdit: true } : {},
       ...images.length ? { images } : {},
-      ...files.length ? { attachments: files.map((f) => ({ kind: f.mimetype?.startsWith("image/") ? "photo" : "document", ...f.name ? { name: f.name } : {}, ...f.mimetype ? { mime: f.mimetype } : {}, ...f.size ? { size: f.size } : {} })) } : {},
+      ...attachments.length ? { attachments } : {},
       timestampMs: Math.round(Number(edit && event.edited?.ts || event.ts) * 1000),
       raw
     };
@@ -679,6 +814,33 @@ function createSlackInstance(ctx, deps = {}) {
     });
     return out;
   }
+  async function uploadFile(chatId, file, caption, threadId) {
+    const channel = await channelFor(chatId);
+    const target = await api.call("files.getUploadURLExternal", {
+      filename: file.name,
+      length: file.bytes.byteLength,
+      ...file.altText ? { alt_txt: file.altText } : {}
+    });
+    await api.upload(target.upload_url, file.bytes);
+    const done = await api.call("files.completeUploadExternal", {
+      files: [{ id: target.file_id, title: file.title ?? file.name }],
+      channel_id: channel,
+      ...caption ? { initial_comment: caption } : {},
+      ...threadId ? { thread_ts: threadId } : {}
+    });
+    const shareTs = (f) => f?.shares?.public?.[channel]?.[0]?.ts ?? f?.shares?.private?.[channel]?.[0]?.ts;
+    let ts = shareTs(done.files?.[0]);
+    if (!ts)
+      ts = shareTs((await api.call("files.info", { file: target.file_id }).catch(() => {
+        return;
+      }))?.file);
+    if (ts) {
+      messageChannel.set(ts, channel);
+      return ts;
+    }
+    return target.file_id;
+  }
+  const reactions = new TtlMap(7 * 86400000, 20000);
   const render = (message) => message.format === "markdown" ? toSlackMrkdwn(message.text) : slackPlain(message.text);
   function rethrow(err, message) {
     if (err instanceof SlackApiError && message.format !== "plain" && /invalid_blocks|invalid_attachments/.test(err.error))
@@ -744,16 +906,38 @@ function createSlackInstance(ctx, deps = {}) {
       }
     },
     async sendDocument(chatId, file, caption, opts = {}) {
-      const channel = await channelFor(chatId);
-      const target = await api.call("files.getUploadURLExternal", { filename: file.name, length: file.bytes.byteLength });
-      await api.upload(target.upload_url, file.bytes);
-      await api.call("files.completeUploadExternal", {
-        files: [{ id: target.file_id, title: file.name }],
-        channel_id: channel,
-        ...caption ? { initial_comment: caption } : {},
-        ...opts.threadId ? { thread_ts: opts.threadId } : {}
-      });
-      return target.file_id;
+      return uploadFile(chatId, file, caption, opts.threadId);
+    },
+    async sendMedia(chatId, media, opts = {}) {
+      return uploadFile(chatId, {
+        name: media.filename,
+        bytes: media.bytes,
+        ...media.kind === "photo" && media.caption ? { altText: media.caption.slice(0, 1000) } : {}
+      }, media.caption, opts.threadId);
+    },
+    async react(chatId, messageId, emoji) {
+      const channel = messageChannel.get(messageId) ?? await channelFor(chatId);
+      const name = emoji?.trim() ? slackReactionName(emoji.trim()) : null;
+      const previous = reactions.get(messageId);
+      if (name && previous === name)
+        return;
+      let stale = previous ? [previous] : [];
+      if (!previous && !name && me) {
+        const res = await api.call("reactions.get", { channel, timestamp: messageId, full: true });
+        stale = (res.message?.reactions ?? []).filter((r) => r.users?.includes(me.userId)).map((r) => r.name);
+      }
+      for (const old of stale) {
+        await api.call("reactions.remove", { channel, timestamp: messageId, name: old }).catch((err) => ctx.log.debug("slack reaction removal failed", { err: errorMessage(err) }));
+      }
+      if (name) {
+        await api.call("reactions.add", { channel, timestamp: messageId, name }).catch((err) => {
+          if (!(err instanceof SlackApiError && err.error === "already_reacted"))
+            throw err;
+        });
+        reactions.set(messageId, name);
+      } else {
+        reactions.delete(messageId);
+      }
     },
     messageLink(chat, messageId) {
       const channel = messageChannel.get(messageId) ?? (chat.chatType === "private" ? dmChannels.get(chat.chatId) : chat.chatId);
@@ -894,6 +1078,7 @@ function createSlackInstance(ctx, deps = {}) {
   const adapter = {
     port,
     modPort,
+    tools: createSlackTools({ instanceId: ctx.instanceId, api, forgetConversation: (id) => conversations.delete(id) }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const action = actions.get(actionId);
@@ -1014,7 +1199,7 @@ function createSlackInstance(ctx, deps = {}) {
 var slackDriver = defineChannelDriver({
   platform: PLATFORM,
   name: "Slack",
-  description: "Slack app: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation and threads.",
+  description: "Slack app: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions, threads and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: SlackConfig,
   createInstance: (ctx) => createSlackInstance(ctx)
@@ -1022,15 +1207,16 @@ var slackDriver = defineChannelDriver({
 var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
-  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
     network: ["slack.com", "*.slack.com"],
     secrets: ["slack_bot_token", "slack_app_token", "slack_signing_secret"],
-    storage: ["plugin"]
+    storage: ["plugin"],
+    tools: [...SLACK_TOOL_NAMES]
   },
   setup(api) {
     api.channel(slackDriver);
@@ -1038,12 +1224,16 @@ var src_default = definePlugin({
 });
 export {
   CAPABILITIES,
+  MAX_FILE_BYTES,
   MAX_MESSAGE,
   PLATFORM,
+  SLACK_EMOJI,
+  SLACK_TOOL_NAMES,
   SlackConfig,
   createSlackInstance,
   decodeSlackText,
   src_default as default,
   slackDriver,
+  slackReactionName,
   verifySlackSignature
 };

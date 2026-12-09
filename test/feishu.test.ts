@@ -303,3 +303,144 @@ test("an encrypted URL check without a signature decrypts and answers", async ()
   const forged = JSON.stringify({ encrypt: toBase64(crypto.getRandomValues(new Uint8Array(48))) });
   expect((await post(adapter, forged)).status).toBe(401);
 });
+
+describe("SDK v2.1: files, media, reactions", () => {
+  test("inbound file, audio and video messages carry lazy InboundAttachments", async () => {
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" }, {
+      "GET /open-apis/im/v1/messages/om_f/resources/file_k": (call) => {
+        expect(call.url.searchParams.get("type")).toBe("file");
+        return new Response(new Uint8Array([7, 8]));
+      },
+    });
+    await adapter.start(async (e) => void h.events.push(e));
+    await post(adapter, receive({ message_id: "om_f", message_type: "file", content: JSON.stringify({ file_key: "file_k", file_name: "a.pdf" }) }, "f1"));
+    await post(adapter, receive({ message_id: "om_a", message_type: "audio", content: JSON.stringify({ file_key: "aud_k", duration: 3200 }) }, "f2"));
+    await post(adapter, receive({ message_id: "om_v", message_type: "media", content: JSON.stringify({ file_key: "vid_k", image_key: "cover", file_name: "v.mp4", duration: 1000 }) }, "f3"));
+    await until(() => h.events.length === 3);
+    const byId = (id: string) => h.events.find((e) => e.message.messageId === id).message;
+    const file = byId("om_f");
+    expect(file.text).toBe("[文件 a.pdf]");
+    expect(file.attachments).toHaveLength(1);
+    expect(file.attachments[0]).toMatchObject({ kind: "document", filename: "a.pdf" });
+    expect(await file.attachments[0].load()).toEqual(new Uint8Array([7, 8]));
+    expect(byId("om_a").attachments[0]).toMatchObject({ kind: "voice", mime: "audio/opus", durationSec: 3 });
+    expect(byId("om_v").attachments[0]).toMatchObject({ kind: "video", filename: "v.mp4", durationSec: 1 });
+    expect(parseContent("sticker", JSON.stringify({ file_key: "st" })).files).toEqual([]);
+    await adapter.stop();
+  });
+
+  test("sendMedia: image, opus audio, mp4 video and documents; captions follow as replies", async () => {
+    let files = 0;
+    const { h, adapter } = setup({}, {
+      "POST /open-apis/im/v1/images": () => ({ code: 0, data: { image_key: "img_up" } }),
+      "POST /open-apis/im/v1/files": () => ({ code: 0, data: { file_key: `file_${++files}` } }),
+    });
+    const photoId = await adapter.port.sendMedia!("oc_group", { kind: "photo", bytes: new Uint8Array([1]), filename: "a.png", mime: "image/png", caption: "look" });
+    const images = h.callsTo("/open-apis/im/v1/images")[0]!;
+    expect(images.body).toMatchObject({ image_type: "message", image: "<file a.png>" });
+    const sends = () => h.calls.filter((c) => c.method === "POST" && (c.url.pathname === "/open-apis/im/v1/messages" || c.url.pathname.endsWith("/reply")));
+    expect(sends()[0]!.body).toMatchObject({ receive_id: "oc_group", msg_type: "image", content: JSON.stringify({ image_key: "img_up" }) });
+    expect(sends()[1]!.url.pathname).toBe(`/open-apis/im/v1/messages/${photoId}/reply`);
+    expect(sends()[1]!.body).toMatchObject({ msg_type: "text", content: JSON.stringify({ text: "look" }) });
+
+    await adapter.port.sendMedia!("ou_ann", { kind: "voice", bytes: new Uint8Array([1]), filename: "v.ogg", mime: "audio/ogg", durationSec: 2.5 });
+    expect(h.callsTo("/open-apis/im/v1/files")[0]!.body).toMatchObject({ file_type: "opus", file_name: "v.ogg", duration: "2500" });
+    expect(sends()[2]!.body).toMatchObject({ receive_id: "ou_ann", msg_type: "audio", content: JSON.stringify({ file_key: "file_1" }) });
+    expect(sends()[2]!.url.searchParams.get("receive_id_type")).toBe("open_id");
+
+    await adapter.port.sendMedia!("oc_group", { kind: "video", bytes: new Uint8Array([1]), filename: "c.mp4", mime: "video/mp4" });
+    expect(h.callsTo("/open-apis/im/v1/files")[1]!.body).toMatchObject({ file_type: "mp4" });
+    expect(sends()[3]!.body.msg_type).toBe("media");
+
+    await adapter.port.sendMedia!("oc_group", { kind: "document", bytes: new Uint8Array([1]), filename: "r.pdf" });
+    expect(h.callsTo("/open-apis/im/v1/files")[2]!.body).toMatchObject({ file_type: "pdf" });
+    expect(sends()[4]!.body.msg_type).toBe("file");
+
+    // A wav "voice" is not Opus: it goes out as a file.
+    await adapter.port.sendMedia!("oc_group", { kind: "voice", bytes: new Uint8Array([1]), filename: "x.wav", mime: "audio/wav" });
+    expect(h.callsTo("/open-apis/im/v1/files")[3]!.body).toMatchObject({ file_type: "stream" });
+    expect(sends()[5]!.body.msg_type).toBe("file");
+  });
+
+  test("react maps emoji to emoji_type, replaces and removes the bot's reaction", async () => {
+    let n = 0;
+    const { h, adapter } = setup({}, {
+      "POST /open-apis/im/v1/messages/om_1/reactions": () => ({ code: 0, data: { reaction_id: `r${++n}` } }),
+      "GET /open-apis/im/v1/messages/om_2/reactions": () => ({ code: 0, data: { items: [
+        { reaction_id: "mine", operator: { operator_id: "cli_test", operator_type: "app" } },
+        { reaction_id: "theirs", operator: { operator_id: "ou_ann", operator_type: "user" } },
+      ] } }),
+    });
+    await adapter.port.react!("oc_group", "om_1", "👍");
+    expect(h.calls.at(-1)!.body).toEqual({ reaction_type: { emoji_type: "THUMBSUP" } });
+    await adapter.port.react!("oc_group", "om_1", "👍");
+    expect(h.callsTo("/om_1/reactions")).toHaveLength(1);
+    await adapter.port.react!("oc_group", "om_1", "DONE");
+    expect(h.calls.at(-2)).toMatchObject({ method: "DELETE" });
+    expect(h.calls.at(-2)!.url.pathname).toEndWith("/om_1/reactions/r1");
+    expect(h.calls.at(-1)!.body).toEqual({ reaction_type: { emoji_type: "DONE" } });
+    await adapter.port.react!("oc_group", "om_1", null);
+    expect(h.calls.at(-1)!.url.pathname).toEndWith("/om_1/reactions/r2");
+    await adapter.port.react!("oc_group", "om_2", null);
+    expect(h.calls.filter((c) => c.method === "DELETE" && c.url.pathname.includes("/om_2/")).map((c) => c.url.pathname.split("/").at(-1))).toEqual(["mine"]);
+    await expect(adapter.port.react!("oc_group", "om_1", "🦄")).rejects.toThrow(/no reaction/);
+  });
+});
+
+describe("native tools", () => {
+  function toolCtx(over: { chatId?: string; type?: string; instanceId?: string; turn?: Record<string, string> } = {}) {
+    return {
+      caller: { id: "ou_ann", name: "Ann", isOwner: false, capabilities: ["chat", "mod"] },
+      chat: { scopeKey: `inst1:chat:${over.chatId ?? "oc_group"}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? "oc_group", title: "Lab" },
+      isOwnerDm: false,
+      ...(over.turn ? { turn: over.turn } : {}),
+      signal: new AbortController().signal,
+      storage: {} as any,
+      http: {} as any,
+    } as any;
+  }
+
+  function tools(answers: Record<string, Answer> = {}) {
+    const { h, adapter } = setup({}, answers);
+    const byName = new Map((adapter.tools ?? []).map((t) => [t.name, t]));
+    const run = (name: string, args: unknown, c = toolCtx()) => {
+      const tool = byName.get(name)!;
+      return tool.execute(tool.schema.parse(args) as never, c);
+    };
+    return { h, byName, run };
+  }
+
+  test("the instance declares exactly the tools listed in plugin.json and definePlugin", async () => {
+    const manifest = await Bun.file(new URL("../plugins/channel-feishu/plugin.json", import.meta.url)).json();
+    const plugin = (await import("../plugins/channel-feishu/src/index.ts")).default as any;
+    const { byName } = tools();
+    expect([...byName.keys()].sort()).toEqual(manifest.permissions.tools);
+    expect([...plugin.permissions.tools].sort()).toEqual(manifest.permissions.tools);
+    expect(byName.get("feishu_send_card")).toMatchObject({ anyOf: ["chat"], scopes: ["chat", "dm"] });
+    expect(byName.get("feishu_set_chat_info")).toMatchObject({ anyOf: ["mod"], scopes: ["chat"] });
+  });
+
+  test("feishu_send_card sends a header card with link buttons, in topics and DMs", async () => {
+    const { h, run } = tools();
+    const result = await run("feishu_send_card", { title: "Deploy", markdown: "**done**", template: "green", buttons: [{ text: "Open", url: "https://example.com" }] }, toolCtx({ turn: { threadId: "om_root" } }));
+    expect(result).toMatchObject({ ok: true });
+    const call = h.calls.find((c) => c.url.pathname.endsWith("/om_root/reply"))!;
+    expect(call.body).toMatchObject({ msg_type: "interactive", reply_in_thread: true });
+    const card = JSON.parse(call.body.content);
+    expect(card.header).toEqual({ title: { tag: "plain_text", content: "Deploy" }, template: "green" });
+    expect(card.body.elements[0]).toEqual({ tag: "markdown", content: "**done**" });
+    expect(card.body.elements[1].columns[0].elements[0].behaviors).toEqual([{ type: "open_url", default_url: "https://example.com" }]);
+    await run("feishu_send_card", { title: "Hi", markdown: "x" }, toolCtx({ chatId: "ou_ann", type: "dm" }));
+    expect(h.calls.at(-1)!.url.searchParams.get("receive_id_type")).toBe("open_id");
+    await expect(run("feishu_send_card", { title: "Hi", markdown: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+  });
+
+  test("feishu_set_chat_info updates the group's name and description", async () => {
+    const { h, run } = tools({ "PUT /open-apis/im/v1/chats/oc_bad": () => ({ code: 232011, msg: "no permission" }) });
+    expect(await run("feishu_set_chat_info", { name: "Lab 2", description: "" })).toEqual({ ok: true, name: "Lab 2", description: "" });
+    expect(h.calls.at(-1)).toMatchObject({ method: "PUT", body: { name: "Lab 2", description: "" } });
+    expect(h.calls.at(-1)!.url.pathname).toBe("/open-apis/im/v1/chats/oc_group");
+    await expect(run("feishu_set_chat_info", {})).rejects.toThrow(/至少/);
+    await expect(run("feishu_set_chat_info", { name: "x" }, toolCtx({ chatId: "oc_bad" }))).rejects.toThrow(/飞书拒绝了修改群信息/);
+  });
+});

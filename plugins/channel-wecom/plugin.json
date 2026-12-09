@@ -2,19 +2,21 @@
   "schemaVersion": 2,
   "id": "channel-wecom",
   "kind": "plugin",
-  "version": "1.0.0",
-  "minCoreVersion": "0.4.0",
+  "version": "2.0.0",
+  "minCoreVersion": "0.5.0",
   "risk": "elevated",
   "category": "channel",
   "name": "WeCom (企业微信)",
-  "description": "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST.",
+  "description": "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
   "author": "DejavuMoe",
   "entry": "src/index.ts",
   "permissions": {
     "channel": [
       "wecom"
     ],
-    "tools": [],
+    "tools": [
+      "wecom_send_card"
+    ],
     "storage": [
       "plugin"
     ],

@@ -56,9 +56,17 @@ export interface MessageItem {
   type?: number;
   text_item?: { text?: string };
   image_item?: { media?: CdnMedia; aeskey?: string; url?: string; mid_size?: number; hd_size?: number };
-  voice_item?: { media?: CdnMedia; text?: string };
-  file_item?: { media?: CdnMedia; file_name?: string };
-  video_item?: { media?: CdnMedia };
+  voice_item?: { media?: CdnMedia; text?: string; encode_type?: number; playtime?: number };
+  file_item?: { media?: CdnMedia; file_name?: string; len?: string };
+  video_item?: { media?: CdnMedia; video_size?: number; play_length?: number };
+}
+
+/** `getuploadurl` media types. */
+export const UPLOAD_MEDIA_TYPE = { image: 1, video: 2, file: 3, voice: 4 } as const;
+
+export interface UploadUrlResponse {
+  upload_param?: string;
+  thumb_upload_param?: string;
 }
 
 export interface WeixinMessage {

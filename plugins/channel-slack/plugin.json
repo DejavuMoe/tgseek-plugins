@@ -2,19 +2,21 @@
   "schemaVersion": 2,
   "id": "channel-slack",
   "kind": "plugin",
-  "version": "1.0.0",
-  "minCoreVersion": "0.4.0",
+  "version": "2.0.0",
+  "minCoreVersion": "0.5.0",
   "risk": "elevated",
   "category": "channel",
   "name": "Slack",
-  "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification and moderation.",
+  "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   "author": "DejavuMoe",
   "entry": "src/index.ts",
   "permissions": {
     "channel": [
       "slack"
     ],
-    "tools": [],
+    "tools": [
+      "slack_set_channel_info"
+    ],
     "storage": [
       "plugin"
     ],

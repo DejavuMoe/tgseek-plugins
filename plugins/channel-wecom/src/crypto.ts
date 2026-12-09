@@ -100,7 +100,7 @@ export function decryptWeComMedia(data: Uint8Array, aeskeyBase64: string): Uint8
 
 export const XML_FIELDS = [
   "Encrypt", "ToUserName", "FromUserName", "CreateTime", "MsgType", "Content", "MsgId", "PicUrl", "MediaId",
-  "AgentID", "Event", "EventKey", "Recognition",
+  "AgentID", "Event", "EventKey", "Recognition", "Format", "ThumbMediaId",
 ] as const;
 export type WeComXmlField = (typeof XML_FIELDS)[number];
 export type WeComXml = Partial<Record<WeComXmlField, string>>;

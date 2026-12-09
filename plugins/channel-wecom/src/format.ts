@@ -16,6 +16,8 @@ export const MAX_STREAM_BYTES = 20_000;
 /** `markdown.content` / `text.content` of a self-built app message: at most 2048 bytes. */
 export const MAX_APP_BYTES = 2000;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Cap of one inbound file download (voice, video, file). */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 const encoder = new TextEncoder();
 

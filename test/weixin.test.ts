@@ -4,6 +4,8 @@ import {
   createWeixinInstance,
   decryptAes128Ecb,
   encryptAes128Ecb,
+  itemTypeOf,
+  MAX_FILE_BYTES,
   parseAesKey,
   randomUin,
   splitText,
@@ -328,5 +330,149 @@ describe("messages", () => {
     expect(err).toBeInstanceOf(Error);
     expect(String(err)).not.toContain(TOKEN);
     void adapter;
+  });
+});
+
+describe("media", () => {
+  const KEY_HEX = "00112233445566778899aabbccddeeff";
+  const VOICE = new Uint8Array([2, 0x23, 0x21, 0x53, 0x49, 0x4c, 0x4b]);
+  const FILE = new TextEncoder().encode("%PDF-1.7 hello");
+  const VIDEO = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
+
+  test("itemTypeOf: images and videos natively, the rest as files", () => {
+    expect(itemTypeOf({ kind: "photo", filename: "a.jpg", mime: "image/jpeg" })).toBe("image");
+    expect(itemTypeOf({ kind: "sticker", filename: "s.webp" })).toBe("image");
+    expect(itemTypeOf({ kind: "animation", filename: "a.gif", mime: "image/gif" })).toBe("image");
+    expect(itemTypeOf({ kind: "animation", filename: "a.mp4", mime: "video/mp4" })).toBe("video");
+    expect(itemTypeOf({ kind: "video", filename: "v.mp4" })).toBe("video");
+    expect(itemTypeOf({ kind: "voice", filename: "v.ogg", mime: "audio/ogg" })).toBe("file");
+    expect(itemTypeOf({ kind: "document", filename: "r.pdf", mime: "application/pdf" })).toBe("file");
+    expect(itemTypeOf({ kind: "photo", filename: "x.svg", mime: "image/svg+xml" })).toBe("file");
+  });
+
+  test("inbound voice notes, files and videos become lazy, decrypted attachments", async () => {
+    const aes = Buffer.from(KEY_HEX).toString("base64");
+    const blobs: Record<string, Uint8Array> = { voice: VOICE, file: FILE, video: VIDEO };
+    let delivered = false;
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {
+      async getupdates(call) {
+        if (!delivered) {
+          delivered = true;
+          return {
+            ret: 0,
+            get_updates_buf: "c1",
+            msgs: [
+              { message_id: 2001, from_user_id: USER, message_type: 1, context_token: "ctx", item_list: [{ type: 3, voice_item: { media: { encrypt_query_param: "voice", aes_key: aes }, playtime: 2400 } }] },
+              { message_id: 2002, from_user_id: USER, message_type: 1, context_token: "ctx", item_list: [{ type: 4, file_item: { media: { encrypt_query_param: "file", aes_key: aes }, file_name: "报告.pdf", len: String(FILE.byteLength) } }] },
+              { message_id: 2003, from_user_id: USER, message_type: 1, context_token: "ctx", item_list: [{ type: 1, text_item: { text: "看这个" } }, { type: 5, video_item: { media: { encrypt_query_param: "video", aes_key: aes }, play_length: 3000 } }] },
+              { message_id: 2004, from_user_id: USER, message_type: 1, context_token: "ctx", item_list: [{ type: 4, file_item: { media: { encrypt_query_param: "file", aes_key: aes }, file_name: "big.bin", len: String(MAX_FILE_BYTES + 1) } }] },
+            ],
+          };
+        }
+        await Bun.sleep(10);
+        return { ret: 0, msgs: [], get_updates_buf: call.body.get_updates_buf };
+      },
+      cdn: (call) => new Response(encryptAes128Ecb(blobs[call.url.searchParams.get("encrypted_query_param")!]!, KEY_HEX) as BlobPart),
+    }, { wx: TOKEN });
+    const events: any[] = [];
+    await adapter.start(async (e) => void events.push(e));
+    await until(() => events.length >= 4);
+
+    const [voice, file, video, big] = events.map((e) => e.message);
+    expect(voice).toMatchObject({ text: "[语音]", kind: "media" });
+    expect(voice.attachments[0]).toMatchObject({ kind: "voice", mime: "audio/silk", durationSec: 2 });
+    expect(file).toMatchObject({ text: "[文件 报告.pdf]", kind: "media" });
+    expect(file.attachments[0]).toMatchObject({ kind: "document", filename: "报告.pdf", size: FILE.byteLength });
+    expect(video).toMatchObject({ text: "看这个", kind: "text" });
+    expect(video.attachments[0]).toMatchObject({ kind: "video", mime: "video/mp4", durationSec: 3 });
+    expect(h.callsTo("/download")).toHaveLength(0); // lazy
+
+    expect([...(await voice.attachments[0].load())]).toEqual([...VOICE]);
+    expect(new TextDecoder().decode(await file.attachments[0].load())).toBe("%PDF-1.7 hello");
+    expect([...(await video.attachments[0].load())]).toEqual([...VIDEO]);
+    expect(h.callsTo("/download").map((c) => c.url.host)).toEqual([CDN, CDN, CDN]);
+    await expect(big.attachments[0].load()).rejects.toThrow("larger than");
+    expect(h.callsTo("/download")).toHaveLength(3);
+  });
+
+  function mediaSetup(answers: Record<string, Answer> = {}) {
+    const sent: RecordedCall[] = [];
+    const s = setup({ tokenSecret: "wx" }, {
+      getuploadurl: () => ({ ret: 0, upload_param: "up=1&a" }),
+      cdn: () => new Response("", { status: 200, headers: { "x-encrypted-param": "down=1&b" } }),
+      sendmessage: (call) => (sent.push(call), { ret: 0 }),
+      ...answers,
+    }, { wx: TOKEN });
+    s.h.storage.set(`context:${USER}`, "ctx-M");
+    return { ...s, sent };
+  }
+
+  test("sendMedia: getuploadurl, encrypted CDN upload, image item, caption as text", async () => {
+    const { h, adapter, sent } = mediaSetup();
+    const bytes = new Uint8Array(100).fill(7);
+    const id = await adapter.port.sendMedia!(USER, { kind: "photo", bytes, filename: "chart.png", mime: "image/png", caption: "本周图表" });
+
+    const req = h.callsTo("/getuploadurl")[0]!;
+    expectIlinkHeaders(req);
+    const cipherSize = 112; // 100 bytes + PKCS#7 padding to a 16-byte boundary
+    expect(req.body).toMatchObject({
+      media_type: 1,
+      to_user_id: USER,
+      rawsize: 100,
+      rawfilemd5: new Bun.CryptoHasher("md5").update(bytes).digest("hex"),
+      filesize: cipherSize,
+      no_need_thumb: true,
+    });
+    expect(req.body.aeskey).toMatch(/^[0-9a-f]{32}$/);
+    expect(req.body.filekey).toMatch(/^[0-9a-f]{32}$/);
+
+    const upload = h.callsTo("/upload")[0]!;
+    expect(upload.method).toBe("POST");
+    expect(upload.url.host).toBe(CDN);
+    expect(upload.url.searchParams.get("encrypted_query_param")).toBe("up=1&a");
+    expect(upload.url.searchParams.get("filekey")).toBe(req.body.filekey);
+    expect(upload.headers.get("content-type")).toBe("application/octet-stream");
+    expect(upload.headers.get("authorization")).toBeNull();
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.body.msg).toMatchObject({ to_user_id: USER, client_id: id, context_token: "ctx-M" });
+    expect(sent[0]!.body.msg.item_list).toEqual([{
+      type: 2,
+      image_item: { media: { encrypt_query_param: "down=1&b", aes_key: Buffer.from(req.body.aeskey).toString("base64"), encrypt_type: 1 }, mid_size: cipherSize },
+    }]);
+    // The key the CDN item advertises decrypts what a client downloads.
+    const roundTrip = decryptAes128Ecb(encryptAes128Ecb(bytes, req.body.aeskey), sent[0]!.body.msg.item_list[0].image_item.media.aes_key);
+    expect([...roundTrip]).toEqual([...bytes]);
+    expect(sent[1]!.body.msg.item_list).toEqual([{ type: 1, text_item: { text: "本周图表" } }]);
+  });
+
+  test("sendMedia: documents and voice go out as file items, videos as video items", async () => {
+    const { h, adapter, sent } = mediaSetup();
+    await adapter.port.sendMedia!(USER, { kind: "document", bytes: FILE, filename: "报告.pdf", mime: "application/pdf" });
+    await adapter.port.sendMedia!(USER, { kind: "voice", bytes: VOICE, filename: "note.ogg", mime: "audio/ogg" });
+    await adapter.port.sendMedia!(USER, { kind: "video", bytes: VIDEO, filename: "clip.mp4", mime: "video/mp4" });
+
+    expect(h.callsTo("/getuploadurl").map((c) => c.body.media_type)).toEqual([3, 3, 2]);
+    expect(sent.map((c) => c.body.msg.item_list[0].type)).toEqual([4, 4, 5]);
+    expect(sent[0]!.body.msg.item_list[0].file_item).toMatchObject({ file_name: "报告.pdf", len: String(FILE.byteLength) });
+    expect(sent[1]!.body.msg.item_list[0].file_item).toMatchObject({ file_name: "note.ogg", len: String(VOICE.byteLength) });
+    expect(sent[2]!.body.msg.item_list[0].video_item).toMatchObject({ video_size: 16 });
+  });
+
+  test("sendMedia fails clearly without a context_token, an upload URL or a download parameter", async () => {
+    const photo = { kind: "photo" as const, bytes: new Uint8Array([1, 2, 3]), filename: "a.png", mime: "image/png" };
+    const { adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
+    await expect(adapter.port.sendMedia!("stranger@im.wechat", photo)).rejects.toThrow("context_token");
+
+    const noUrl = mediaSetup({ getuploadurl: () => ({ ret: 0 }) });
+    await expect(noUrl.adapter.port.sendMedia!(USER, photo)).rejects.toThrow("upload URL");
+    expect(noUrl.sent).toHaveLength(0);
+
+    const noParam = mediaSetup({ cdn: () => new Response("") });
+    await expect(noParam.adapter.port.sendMedia!(USER, photo)).rejects.toThrow("download parameter");
+    expect(noParam.sent).toHaveLength(0);
+
+    const failing = mediaSetup({ cdn: () => new Response("no", { status: 500 }) });
+    await expect(failing.adapter.port.sendMedia!(USER, photo)).rejects.toThrow("HTTP 500");
   });
 });

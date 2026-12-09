@@ -33,7 +33,9 @@ const ENTRY_RULES: Record<string, (entry: string) => boolean> = {
 const ALLOWED_IMPORTS = new Set(["@tgseek/sdk", "cordis", "zod", "assert", "async_hooks", "buffer", "crypto", "events", "path", "querystring", "stream", "string_decoder", "timers", "url", "util", "zlib"]);
 const RISK_ORDER = ["safe", "standard", "elevated"];
 /** Plugins that need a newer core than the 0.4.0 baseline. */
-const MIN_CORE: Record<string, string> = { "channel-telegram": "0.5.0" };
+const MIN_CORE: Record<string, string> = Object.fromEntries(
+  ["channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"]),
+);
 
 function minimumRisk(p: PluginManifestV2["permissions"]): string {
   if (p.secrets.length || p.channel.length) return "elevated";

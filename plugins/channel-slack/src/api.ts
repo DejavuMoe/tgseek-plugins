@@ -79,6 +79,11 @@ export interface SlackFile {
   size?: number;
   url_private_download?: string;
   url_private?: string;
+  /** `slack_audio` / `slack_video` for clips recorded in Slack. */
+  subtype?: string;
+  duration_ms?: number;
+  /** Message shares of an uploaded file: channel id → posts. */
+  shares?: { public?: Record<string, Array<{ ts: string }>>; private?: Record<string, Array<{ ts: string }>> };
 }
 
 export interface SlackMessageEvent {

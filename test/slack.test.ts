@@ -22,7 +22,7 @@ function setup(config: Partial<SlackConfig> = {}, answers: Record<string, Answer
     platform: "slack",
     secrets: { bot: "xoxb-bot", app: "xapp-app", sign: SIGNING },
     route(call) {
-      expect(call.url.host).toBe("slack.com");
+      expect(call.url.host).toMatch(/(?:^|\.)slack\.com$/);
       const method = call.url.pathname.replace("/api/", "");
       const answer = answers[method];
       if (answer) return answer(call.body, call);
@@ -205,5 +205,111 @@ describe("moderation", () => {
     expect(h.callsTo("conversations.kick")[0]!.body).toEqual({ channel: "C1", user: "U1" });
     await mod.pin("C1", "9.2");
     expect(h.callsTo("pins.add")[0]!.body).toEqual({ channel: "C1", timestamp: "9.2" });
+  });
+});
+
+describe("SDK v2.1: files, uploads, reactions", () => {
+  test("inbound non-image files become authenticated lazy InboundAttachments", async () => {
+    const { h, adapter } = setup({ mode: "events", signingSecret: "sign" }, {
+      "/files-pri/T1-F2/clip.m4a": (_body, call) => {
+        expect(call.headers.get("authorization")).toBe("Bearer xoxb-bot");
+        return new Response(new Uint8Array([9]), { headers: { "content-type": "audio/mp4" } });
+      },
+      "/files-pri/T1-F3/r.pdf": () => new Response("<html>sign in</html>", { headers: { "content-type": "text/html" } }),
+    });
+    await adapter.start(async (e) => void h.events.push(e));
+    await adapter.handleWebhook!(await signed(JSON.stringify(messageEvent({
+      channel: "C1", user: "U1", ts: "1700000002.000100", text: "", subtype: "file_share",
+      files: [
+        { id: "F1", name: "a.png", mimetype: "image/png", url_private_download: "https://files.slack.com/a.png" },
+        { id: "F2", name: "clip.m4a", mimetype: "audio/mp4", subtype: "slack_audio", duration_ms: 4200, size: 1, url_private_download: "https://files.slack.com/files-pri/T1-F2/clip.m4a" },
+        { id: "F3", name: "r.pdf", mimetype: "application/pdf", size: 10, url_private_download: "https://files.slack.com/files-pri/T1-F3/r.pdf" },
+        { id: "F4", name: "huge.zip", mimetype: "application/zip", size: 21 * 1024 * 1024, url_private_download: "https://files.slack.com/files-pri/T1-F4/huge.zip" },
+      ],
+    }, "Ev20"))));
+    const event = await until(() => h.events[0]);
+    const { images, attachments } = event.message;
+    expect(images).toHaveLength(1);
+    expect(attachments.map((a: any) => [a.kind, a.filename, a.durationSec])).toEqual([["voice", "clip.m4a", 4], ["document", "r.pdf", undefined], ["document", "huge.zip", undefined]]);
+    expect(await attachments[0].load()).toEqual(new Uint8Array([9]));
+    await expect(attachments[1].load()).rejects.toThrow(/files:read/);
+    await expect(attachments[2].load()).rejects.toThrow(/larger than/);
+    await adapter.stop();
+  });
+
+  test("sendMedia uses Files v2 and returns the share's ts", async () => {
+    const { h, adapter } = setup({}, {
+      "files.getUploadURLExternal": () => ({ ok: true, upload_url: "https://files.slack.com/upload/v1/abc", file_id: "F9" }),
+      "/upload/v1/abc": () => new Response("OK"),
+      "files.completeUploadExternal": () => ({ ok: true, files: [{ id: "F9" }] }),
+      "files.info": () => ({ ok: true, file: { id: "F9", shares: { public: { C1: [{ ts: "1700000003.000200" }] } } } }),
+    });
+    const id = await adapter.port.sendMedia!("C1", { kind: "photo", bytes: new Uint8Array([1, 2]), filename: "a.png", caption: "look" }, { threadId: "1699.1" });
+    expect(id).toBe("1700000003.000200");
+    expect(h.callsTo("files.getUploadURLExternal")[0]!.body).toEqual({ filename: "a.png", length: "2", alt_txt: "look" });
+    expect(h.callsTo("upload/v1/abc")[0]!.method).toBe("POST");
+    const complete = h.callsTo("files.completeUploadExternal")[0]!.body;
+    expect(JSON.parse(complete.files)).toEqual([{ id: "F9", title: "a.png" }]);
+    expect(complete).toMatchObject({ channel_id: "C1", initial_comment: "look", thread_ts: "1699.1" });
+    // Without a share yet, the file id identifies the upload.
+    const { adapter: other } = setup({}, {
+      "files.getUploadURLExternal": () => ({ ok: true, upload_url: "https://files.slack.com/upload/v1/abc", file_id: "F10" }),
+      "/upload/v1/abc": () => new Response("OK"),
+      "files.info": () => ({ ok: true, file: { id: "F10" } }),
+    });
+    expect(await other.port.sendMedia!("U1", { kind: "voice", bytes: new Uint8Array([1]), filename: "v.ogg" })).toBe("F10");
+  });
+
+  test("react maps emoji to names, replaces and removes the bot's reaction", async () => {
+    const { h, adapter } = setup({ mode: "events", signingSecret: "sign" }, {
+      "reactions.get": () => ({ ok: true, message: { reactions: [{ name: "eyes", users: ["U1", "UBOT"] }, { name: "fire", users: ["U1"] }] } }),
+      "reactions.add": (body) => (body.name === "tada" ? { ok: false, error: "already_reacted" } : { ok: true }),
+    });
+    await adapter.start(() => undefined);
+    await adapter.port.react!("C1", "1.1", "👍");
+    await adapter.port.react!("C1", "1.1", ":rocket:");
+    await adapter.port.react!("C1", "1.1", null);
+    const calls = () => h.calls.filter((c) => c.url.pathname.includes("/reactions.")).map((c) => `${c.url.pathname.replace("/api/", "")} ${c.body.name ?? ""}`.trim());
+    expect(calls()).toEqual(["reactions.add +1", "reactions.remove +1", "reactions.add rocket", "reactions.remove rocket"]);
+    await adapter.port.react!("C1", "1.2", "🎉");
+    await adapter.port.react!("C1", "1.3", null);
+    expect(calls().slice(-3)).toEqual(["reactions.add tada", "reactions.get", "reactions.remove eyes"]);
+    await expect(adapter.port.react!("C1", "1.1", "🦄")).rejects.toThrow(/reaction name/);
+    await adapter.stop();
+  });
+});
+
+describe("native tools", () => {
+  function toolCtx(over: { chatId?: string; type?: string; instanceId?: string } = {}) {
+    return {
+      caller: { id: "U1", name: "Ann", isOwner: false, capabilities: ["chat", "mod"] },
+      chat: { scopeKey: `inst1:chat:${over.chatId ?? "C1"}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? "C1", title: "#general" },
+      isOwnerDm: false,
+      signal: new AbortController().signal,
+      storage: {} as any,
+      http: {} as any,
+    } as any;
+  }
+
+  test("the instance declares exactly the tools listed in plugin.json and definePlugin", async () => {
+    const manifest = await Bun.file(new URL("../plugins/channel-slack/plugin.json", import.meta.url)).json();
+    const plugin = (await import("../plugins/channel-slack/src/index.ts")).default as any;
+    const { adapter } = setup();
+    expect((adapter.tools ?? []).map((t) => t.name).sort()).toEqual(manifest.permissions.tools);
+    expect([...plugin.permissions.tools].sort()).toEqual(manifest.permissions.tools);
+    expect(adapter.tools![0]).toMatchObject({ name: "slack_set_channel_info", anyOf: ["mod"], scopes: ["chat"] });
+  });
+
+  test("slack_set_channel_info sets topic and purpose of the current channel", async () => {
+    const { h, adapter } = setup({}, { "conversations.setPurpose": (body) => (body.channel === "C2" ? { ok: false, error: "not_in_channel" } : { ok: true }) });
+    const tool = adapter.tools![0]!;
+    const run = (args: unknown, c = toolCtx()) => tool.execute(tool.schema.parse(args) as never, c);
+    expect(await run({ topic: "Release day", purpose: "Ship it" })).toEqual({ ok: true, topic: "Release day", purpose: "Ship it" });
+    expect(h.callsTo("conversations.setTopic")[0]!.body).toEqual({ channel: "C1", topic: "Release day" });
+    expect(h.callsTo("conversations.setPurpose")[0]!.body).toEqual({ channel: "C1", purpose: "Ship it" });
+    await expect(run({})).rejects.toThrow(/至少/);
+    await expect(run({ topic: "x" }, toolCtx({ chatId: "U1", type: "dm" }))).rejects.toThrow(/频道/);
+    await expect(run({ purpose: "x" }, toolCtx({ chatId: "C2" }))).rejects.toThrow(/not_in_channel/);
+    await expect(run({ topic: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
   });
 });

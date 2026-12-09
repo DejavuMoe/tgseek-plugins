@@ -2,7 +2,8 @@
  * Discord channel for tgseek: Gateway WebSocket (heartbeat, resume, intents)
  * plus an optional Interactions endpoint verified with Ed25519; streaming by
  * throttled edits, button components, join verification, moderation,
- * image attachments, threads and forum posts.
+ * inbound files, media uploads, reactions, native polls, threads and forum
+ * posts, and Discord-native tools (threads, roles, embeds).
  *
  * One instance is one bot application. Its token is a vault secret released
  * to `channel:<instanceId>`; the instance settings only name it.
@@ -18,18 +19,30 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type InboundAttachment,
   type InboundImage,
+  type OutboundMedia,
   type OutboundMessage,
   type OutboundOptions,
+  type OutboundPoll,
 } from "@tgseek/sdk";
 import { DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
 import { DiscordGateway } from "./gateway.ts";
 import { displayName, normalizeInteraction, normalizeMessage, type DiscordNormalizeContext } from "./normalize.ts";
 import { CHANNEL, DiscordApiError, DiscordRest, INTENT, PERM, type DAttachment, type DChannel, type DGuild, type DInteraction, type DMember, type DMessage, type DRole, type DUser } from "./rest.ts";
+import { createDiscordTools, DISCORD_TOOL_NAMES } from "./tools.ts";
+
+export { DISCORD_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "discord";
 export const MAX_MESSAGE = 2000;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+/** Cap of one inbound file download (voice, document, sticker). */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** Discord polls: at most 10 answers of 55 characters, open 1–768 hours. */
+const POLL_MAX_ANSWERS = 10;
+const POLL_MAX_ANSWER_CHARS = 55;
+const POLL_MAX_HOURS = 768;
 const DRAFT_INTERVAL_MS = 1000;
 const MAX_TIMEOUT_MS = 28 * 86_400_000 - 60_000;
 const MAX_CUSTOM_ID = 100;
@@ -37,6 +50,15 @@ const MAX_CUSTOM_ID = 100;
 const SUPPRESS_EMBEDS = 1 << 2;
 const SUPPRESS_NOTIFICATIONS = 1 << 12;
 const EPHEMERAL = 1 << 6;
+const IS_VOICE_MESSAGE = 1 << 13;
+/** A flat waveform (Discord requires one for voice messages; tgseek does not analyse the audio). */
+const VOICE_WAVEFORM = btoa(String.fromCharCode(...new Uint8Array(64).fill(32)));
+
+/** A unicode emoji, `<:name:id>` / `<a:name:id>` or `name:id` → the path segment of the reactions API. */
+export function reactionPath(emoji: string): string {
+  const custom = /^<a?:([A-Za-z0-9_~-]{1,32}):(\d{15,22})>$/.exec(emoji) ?? /^([A-Za-z0-9_~-]{1,32}):(\d{15,22})$/.exec(emoji);
+  return encodeURIComponent(custom ? `${custom[1]}:${custom[2]}` : emoji);
+}
 
 const snowflake = z.string().regex(/^\d{15,22}$/, "a Discord id");
 
@@ -186,12 +208,25 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     };
   }
 
+  function fileLoader(url: string, meta: Omit<InboundAttachment, "load">): InboundAttachment {
+    return {
+      ...meta,
+      async load(signal) {
+        if (meta.size !== undefined && meta.size > MAX_FILE_BYTES) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        const res = await ctx.http.fetch(url, { signal });
+        if (!res.ok) throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
+        return readCapped(res, MAX_FILE_BYTES);
+      },
+    };
+  }
+
   const normalizeCtx = (): DiscordNormalizeContext => ({
     instanceId: ctx.instanceId,
     selfId: me?.id,
     channel: (id) => channels.get(id),
     guildName: (id) => guilds.get(id)?.name,
     image: imageLoader,
+    file: fileLoader,
     resolveData: (data) => (data.startsWith("x:") ? aliases.get(data) : undefined),
   });
 
@@ -357,6 +392,21 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     return sent.id;
   }
 
+  /** Posts one multipart message with a single file (`files[0]`). */
+  async function postFile(channelId: string, payload: Record<string, unknown>, file: { name: string; bytes: Uint8Array; mime?: string }): Promise<string> {
+    const form = new FormData();
+    form.set("payload_json", JSON.stringify(payload));
+    form.set("files[0]", new Blob([file.bytes as BlobPart], file.mime ? { type: file.mime } : {}), file.name);
+    const sent = await rest.request<DMessage>("POST", `/channels/${channelId}/messages`, { form });
+    messageChannel.set(sent.id, channelId);
+    return sent.id;
+  }
+
+  const replyRef = (opts: OutboundOptions) => (opts.replyTo ? { message_reference: { message_id: opts.replyTo, fail_if_not_exists: false } } : {});
+
+  /** The reaction the bot last set on a message (Discord keeps one per emoji; tgseek keeps one per message). */
+  const reactions = new TtlMap<string, string>(7 * 86_400_000, 20_000);
+
   const port: ChannelMessagePort = {
     get identity() {
       return me
@@ -416,6 +466,91 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
       const sent = await rest.request<DMessage>("POST", `/channels/${channelId}/messages`, { form });
       messageChannel.set(sent.id, channelId);
       return sent.id;
+    },
+
+    /**
+     * Uploads one media message. Discord shows every upload as an attachment;
+     * an Ogg/Opus `voice` without a caption goes out as a native voice message
+     * (falling back to a plain file when Discord refuses it).
+     */
+    async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
+      const channelId = await targetChannel(chatId, opts.threadId);
+      const rows = components(opts.buttons);
+      const base = {
+        allowed_mentions: { parse: [] },
+        flags: opts.silent ? SUPPRESS_NOTIFICATIONS : 0,
+        ...replyRef(opts),
+        ...(rows?.length ? { components: rows } : {}),
+      };
+      const file = { name: media.filename, bytes: media.bytes, ...(media.mime ? { mime: media.mime } : {}) };
+      const ogg = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:ogg|opus)$/i.test(media.filename);
+      if (media.kind === "voice" && ogg && !media.caption) {
+        try {
+          return await postFile(channelId, {
+            ...base,
+            flags: base.flags | IS_VOICE_MESSAGE,
+            attachments: [{ id: 0, filename: media.filename, duration_secs: media.durationSec ?? 1, waveform: VOICE_WAVEFORM }],
+          }, file);
+        } catch (err) {
+          if (!(err instanceof DiscordApiError) || err.status !== 400) throw err;
+          ctx.log.debug("discord voice message refused, sending as file", { err: errorMessage(err) });
+        }
+      }
+      return postFile(channelId, {
+        ...base,
+        ...(media.caption ? { content: media.caption.slice(0, MAX_MESSAGE) } : {}),
+        attachments: [{ id: 0, filename: media.filename }],
+      }, file);
+    },
+
+    async react(chatId: string, messageId: string, emoji: string | null): Promise<void> {
+      const channelId = messageChannel.get(messageId) ?? (await targetChannel(chatId));
+      const base = `/channels/${channelId}/messages/${messageId}/reactions`;
+      const previous = reactions.get(messageId);
+      const value = emoji?.trim() || null;
+      if (value && previous === value) return;
+      // Discord stacks reactions; tgseek's model is one bot reaction per message.
+      const stale = previous ? [previous]
+        : value ? []
+          : ((await rest.get<DMessage & { reactions?: Array<{ me?: boolean; emoji: { id: string | null; name: string | null } }> }>(`/channels/${channelId}/messages/${messageId}`)).reactions ?? [])
+            .filter((r) => r.me).map((r) => (r.emoji.id ? `${r.emoji.name ?? "_"}:${r.emoji.id}` : r.emoji.name ?? "")).filter(Boolean);
+      for (const old of stale) await rest.delete(`${base}/${reactionPath(old)}/@me`).catch((err) => ctx.log.debug("discord reaction removal failed", { err: errorMessage(err) }));
+      if (value) {
+        await rest.put(`${base}/${reactionPath(value)}/@me`);
+        reactions.set(messageId, value);
+      } else {
+        reactions.delete(messageId);
+      }
+    },
+
+    /** Posts a native Discord poll (no quiz mode, no anonymous polls: Discord always shows voters). */
+    async sendPoll(chatId: string, poll: OutboundPoll, opts: OutboundOptions = {}): Promise<string> {
+      if (poll.type === "quiz") throw new Error("Discord polls have no quiz mode");
+      if (poll.isAnonymous === true) throw new Error("Discord polls are never anonymous: voters are visible to everyone");
+      const question = poll.question.trim().slice(0, 300);
+      const answers = poll.options.map((option) => option.trim()).filter(Boolean);
+      if (!question) throw new Error("a poll needs a question");
+      if (answers.length < 1 || answers.length > POLL_MAX_ANSWERS) throw new Error(`a Discord poll has 1–${POLL_MAX_ANSWERS} answers`);
+      if (answers.some((a) => a.length > POLL_MAX_ANSWER_CHARS)) throw new Error(`Discord poll answers have at most ${POLL_MAX_ANSWER_CHARS} characters`);
+      const hours = poll.openPeriodSec ? Math.min(Math.max(Math.ceil(poll.openPeriodSec / 3600), 1), POLL_MAX_HOURS) : 24;
+      const channelId = await targetChannel(chatId, opts.threadId);
+      return postMessage(channelId, {
+        poll: {
+          question: { text: question },
+          answers: answers.map((text) => ({ poll_media: { text } })),
+          duration: hours,
+          allow_multiselect: poll.allowsMultipleAnswers ?? false,
+          layout_type: 1,
+        },
+        allowed_mentions: { parse: [] },
+        ...(opts.silent ? { flags: SUPPRESS_NOTIFICATIONS } : {}),
+        ...replyRef(opts),
+      });
+    },
+
+    async stopPoll(chatId: string, messageId: string): Promise<void> {
+      const channelId = messageChannel.get(messageId) ?? (await targetChannel(chatId));
+      await rest.post(`/channels/${channelId}/polls/${messageId}/expire`);
     },
 
     async sendTyping(chatId, threadId) {
@@ -545,9 +680,19 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     ...(deps.connect ? { connect: deps.connect } : {}),
   });
 
+  const tools = createDiscordTools({
+    instanceId: ctx.instanceId,
+    rest,
+    resolveChannel,
+    guildOf,
+    targetChannel,
+    remember: (messageId, channelId) => messageChannel.set(messageId, channelId),
+  });
+
   const adapter: ChannelAdapter = {
     port,
     modPort,
+    tools,
     interactionPort: {
       async answerAction(actionId, textValue) {
         const interaction = interactions.get(actionId);
@@ -639,7 +784,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
 export const discordDriver = defineChannelDriver<DiscordConfig>({
   platform: PLATFORM,
   name: "Discord",
-  description: "Discord bot: Gateway WebSocket and Interactions endpoint, streaming edits, buttons, join verification, moderation and threads.",
+  description: "Discord bot: Gateway WebSocket and Interactions endpoint, streaming edits, buttons, join verification, moderation, media, reactions, polls, threads and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: DiscordConfig,
   createInstance: (ctx) => createDiscordInstance(ctx),
@@ -648,8 +793,8 @@ export const discordDriver = defineChannelDriver<DiscordConfig>({
 export default definePlugin({
   id: "channel-discord",
   name: "Discord",
-  description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -657,6 +802,7 @@ export default definePlugin({
     network: ["discord.com", "*.discord.gg", "gateway.discord.gg", "cdn.discordapp.com", "media.discordapp.net"],
     secrets: ["discord_bot_token"],
     storage: [],
+    tools: [...DISCORD_TOOL_NAMES],
   },
   setup(api) {
     api.channel(discordDriver);

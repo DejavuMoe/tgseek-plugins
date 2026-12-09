@@ -384,3 +384,167 @@ describe("segments", () => {
     expect(many.data).toHaveLength(9);
   });
 });
+
+describe("SDK v2.1: files, media, reactions", () => {
+  test("voice, video and file segments become lazy InboundAttachments", async () => {
+    const { h, adapter } = setup({ segmentDelayMs: 0 }, (action, params) => {
+      if (action === "get_file" && params.file_id === "rec-1") return { base64: btoa("amr!") };
+      if (action === "get_file") return {};
+      if (action === "get_group_file_url") return { url: "https://grpfile.qq.com/f/abc" };
+      return null;
+    });
+    await adapter.start(async (e) => void h.events.push(e));
+    const impl = reverse(adapter, (action, params) => {
+      if (action === "get_file" && params.file_id === "rec-1") return { base64: btoa("amr!") };
+      if (action === "get_file") return {};
+      if (action === "get_group_file_url") return { url: "https://grpfile.qq.com/f/abc" };
+      return null;
+    })!;
+    await until(() => impl.actions().includes("get_group_list"));
+    impl.event(groupMessage(42, [{ type: "record", data: { file: "rec-1", file_size: "4" } }], 30));
+    impl.event(groupMessage(42, [{ type: "video", data: { file: "v.mp4", url: "https://multimedia.nt.qq.com/v.mp4" } }], 31));
+    impl.event(groupMessage(42, [{ type: "file", data: { file: "r.pdf", name: "r.pdf", file_id: "/abc", busid: "102", file_size: "10" } }], 32));
+    await until(() => h.events.length === 3);
+    const byId = (id: string) => h.events.find((e) => e.message.messageId === id).message;
+    const voice = byId("30");
+    expect(voice).toMatchObject({ text: "[语音]", kind: "media" });
+    expect(voice.attachments[0]).toMatchObject({ kind: "voice", size: 4, mime: "audio/amr" });
+    expect(new TextDecoder().decode(await voice.attachments[0].load())).toBe("amr!");
+
+    const video = byId("31").attachments[0];
+    expect(video).toMatchObject({ kind: "video" });
+    expect((await video.load()).byteLength).toBeGreaterThan(0);
+    expect(h.calls.at(-1)!.url.href).toBe("https://multimedia.nt.qq.com/v.mp4");
+
+    const file = byId("32").attachments[0];
+    expect(file).toMatchObject({ kind: "document", filename: "r.pdf", size: 10 });
+    await file.load();
+    expect(impl.sent.find((r) => r.action === "get_group_file_url").params).toEqual({ group_id: GROUP, file_id: "/abc", busid: 102 });
+    expect(h.calls.at(-1)!.url.href).toBe("https://grpfile.qq.com/f/abc");
+  });
+
+  test("sendMedia: image with caption, record alone plus caption, file upload", async () => {
+    const { adapter } = setup({ segmentDelayMs: 0 });
+    await adapter.start(() => undefined);
+    const impl = reverse(adapter)!;
+    await until(() => impl.actions().includes("get_group_list"));
+    await adapter.port.sendMedia!(String(GROUP), { kind: "photo", bytes: new Uint8Array([1, 2]), filename: "a.png", caption: "看" }, { replyTo: "8" });
+    const photo = impl.sent.filter((r) => r.action === "send_group_msg")[0].params.message;
+    expect(photo).toEqual([{ type: "reply", data: { id: "8" } }, { type: "image", data: { file: "base64://AQI=" } }, { type: "text", data: { text: "\n看" } }]);
+
+    const voiceId = await adapter.port.sendMedia!(String(GROUP), { kind: "voice", bytes: new Uint8Array([3]), filename: "v.amr", caption: "语音说明" });
+    const [voice, caption] = impl.sent.filter((r) => r.action === "send_group_msg").slice(1).map((r) => r.params.message);
+    expect(voice).toEqual([{ type: "record", data: { file: "base64://Aw==" } }]);
+    expect(caption).toEqual([{ type: "reply", data: { id: voiceId } }, { type: "text", data: { text: "语音说明" } }]);
+
+    await adapter.port.sendMedia!("42", { kind: "video", bytes: new Uint8Array([4]), filename: "c.mp4" });
+    expect(impl.sent.filter((r) => r.action === "send_private_msg").at(-1).params.message).toEqual([{ type: "video", data: { file: "base64://BA==" } }]);
+
+    await adapter.port.sendMedia!(String(GROUP), { kind: "document", bytes: new Uint8Array([5]), filename: "r.pdf" });
+    expect(impl.sent.find((r) => r.action === "upload_group_file").params).toEqual({ group_id: GROUP, file: "base64://BQ==", name: "r.pdf" });
+  });
+
+  test("react uses set_msg_emoji_like with code points or face ids", async () => {
+    let unsupported = false;
+    const respond: Responder = (action) => {
+      if (action === "set_msg_emoji_like" && unsupported) throw new Error("unsupported");
+      return null;
+    };
+    const { adapter } = setup({ segmentDelayMs: 0 }, respond);
+    await adapter.start(() => undefined);
+    const impl = reverse(adapter, respond)!;
+    await until(() => impl.actions().includes("get_group_list"));
+    await adapter.port.react!(String(GROUP), "77", "👍");
+    await adapter.port.react!(String(GROUP), "77", "76");
+    await adapter.port.react!(String(GROUP), "77", null);
+    expect(impl.sent.filter((r) => r.action === "set_msg_emoji_like").map((r) => r.params)).toEqual([
+      { message_id: 77, emoji_id: "128077", set: true },
+      { message_id: 77, emoji_id: "128077", set: false },
+      { message_id: 77, emoji_id: "76", set: true },
+      { message_id: 77, emoji_id: "76", set: false },
+    ]);
+    await expect(adapter.port.react!(String(GROUP), "77", "👍👍")).rejects.toThrow(/one emoji/);
+    unsupported = true;
+    await expect(adapter.port.react!(String(GROUP), "78", "❤️")).rejects.toThrow();
+  });
+});
+
+describe("native tools", () => {
+  function toolCtx(over: { chatId?: string; type?: string; instanceId?: string; turn?: Record<string, string> } = {}) {
+    return {
+      caller: { id: "42", name: "Ann", isOwner: false, capabilities: ["chat", "mod"] },
+      chat: { scopeKey: `inst1:chat:${over.chatId ?? GROUP}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? String(GROUP), title: "Lab" },
+      isOwnerDm: false,
+      ...(over.turn ? { turn: over.turn } : {}),
+      signal: new AbortController().signal,
+      storage: {} as any,
+      http: {} as any,
+    } as any;
+  }
+
+  async function tools(respond: Responder = defaults) {
+    const { h, adapter } = setup({ segmentDelayMs: 0 }, respond);
+    await adapter.start(() => undefined);
+    const impl = reverse(adapter, respond)!;
+    await until(() => impl.actions().includes("get_group_list"));
+    const byName = new Map((adapter.tools ?? []).map((t) => [t.name, t]));
+    const run = (name: string, args: unknown, c = toolCtx()) => {
+      const tool = byName.get(name)!;
+      return tool.execute(tool.schema.parse(args) as never, c);
+    };
+    return { h, impl, byName, run };
+  }
+
+  test("the instance declares exactly the tools listed in plugin.json and definePlugin", async () => {
+    const manifest = await Bun.file(new URL("../plugins/channel-onebot/plugin.json", import.meta.url)).json();
+    const plugin = (await import("../plugins/channel-onebot/src/index.ts")).default as any;
+    const { byName } = await tools();
+    expect([...byName.keys()].sort()).toEqual(manifest.permissions.tools);
+    expect([...plugin.permissions.tools].sort()).toEqual(manifest.permissions.tools);
+    expect(byName.get("onebot_set_essence")).toMatchObject({ anyOf: ["mod"], scopes: ["chat"] });
+    expect(byName.get("onebot_set_group_card")).toMatchObject({ anyOf: ["mod"], scopes: ["chat"] });
+    expect(byName.get("onebot_send_poke")).toMatchObject({ anyOf: ["chat"], scopes: ["chat", "dm"] });
+  });
+
+  test("onebot_set_essence sets and removes essence messages of the current group only", async () => {
+    const { impl, run } = await tools((action, params) => {
+      if (action === "get_msg" && params.message_id === 99) return { message_type: "group", group_id: 30003 };
+      if (action === "get_msg") return { message_type: "group", group_id: GROUP };
+      return null;
+    });
+    expect(await run("onebot_set_essence", { action: "set" }, toolCtx({ turn: { replyToMessageId: "55" } }))).toEqual({ ok: true, action: "set", messageId: "55" });
+    expect(impl.sent.find((r) => r.action === "set_essence_msg").params).toEqual({ message_id: 55 });
+    await run("onebot_set_essence", { action: "delete", message_id: 56 });
+    expect(impl.sent.find((r) => r.action === "delete_essence_msg").params).toEqual({ message_id: 56 });
+    await expect(run("onebot_set_essence", { action: "set", message_id: 99 })).rejects.toThrow(/当前群/);
+    await expect(run("onebot_set_essence", { action: "set" })).rejects.toThrow(/message_id/);
+    await expect(run("onebot_set_essence", { action: "set", message_id: 1 }, toolCtx({ chatId: "42", type: "dm" }))).rejects.toThrow(/群里/);
+    await expect(run("onebot_set_essence", { action: "set", message_id: 1 }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+  });
+
+  test("onebot_set_group_card sets a member card or the group name", async () => {
+    const { impl, run } = await tools();
+    expect(await run("onebot_set_group_card", { target: "card", value: "Ann (QA)" }, toolCtx({ turn: { replyToUserId: "42" } }))).toMatchObject({ ok: true, userId: "42" });
+    expect(impl.sent.find((r) => r.action === "set_group_card").params).toEqual({ group_id: GROUP, user_id: 42, card: "Ann (QA)" });
+    await run("onebot_set_group_card", { target: "group_name", value: "Lab 2" });
+    expect(impl.sent.find((r) => r.action === "set_group_name").params).toEqual({ group_id: GROUP, group_name: "Lab 2" });
+    await expect(run("onebot_set_group_card", { target: "card", value: "x" })).rejects.toThrow(/user_id/);
+    await expect(run("onebot_set_group_card", { target: "group_name", value: "" })).rejects.toThrow(/不能为空/);
+  });
+
+  test("onebot_send_poke pokes in groups and the private chat partner, falling back to send_poke", async () => {
+    const { impl, run } = await tools((action) => {
+      if (action === "friend_poke") throw new Error("unknown action");
+      return null;
+    });
+    await run("onebot_send_poke", { user_id: "123456" });
+    expect(impl.sent.find((r) => r.action === "group_poke").params).toEqual({ group_id: GROUP, user_id: 123456 });
+    await run("onebot_send_poke", {}, toolCtx({ chatId: "42424", type: "dm" }));
+    expect(impl.sent.filter((r) => r.action.endsWith("poke")).slice(1).map((r) => [r.action, r.params])).toEqual([
+      ["friend_poke", { user_id: 42424 }],
+      ["send_poke", { user_id: 42424 }],
+    ]);
+    await expect(run("onebot_send_poke", { user_id: "99999" }, toolCtx({ chatId: "42424", type: "dm" }))).rejects.toThrow(/当前聊天对象/);
+    await expect(run("onebot_send_poke", {})).rejects.toThrow(/user_id/);
+  });
+});

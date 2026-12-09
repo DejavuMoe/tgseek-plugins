@@ -3,7 +3,8 @@
  * (endpoint bootstrap + protobuf frames) or the Events webhook (Verification
  * Token, Encrypt Key decryption, `X-Lark-Signature`); CardKit streaming cards
  * with an edit fallback, card buttons, join verification, group moderation,
- * images and topic/thread isolation.
+ * inbound images and files, media uploads, reactions, topic/thread isolation
+ * and Feishu-native tools (interactive cards, group info).
  *
  * Feishu has no per-member mute for bots. Honest fallback: a muted member's
  * messages are recalled (when the bot is a group admin) and not passed to
@@ -19,8 +20,11 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type InboundAttachment,
+  type InboundAttachmentKind,
   type InboundImage,
   type InboundMessage,
+  type OutboundMedia,
   type OutboundMessage,
   type OutboundOptions,
 } from "@tgseek/sdk";
@@ -33,10 +37,17 @@ import {
   type FeishuCardAction, type FeishuEventEnvelope, type FeishuMembersEvent, type FeishuMention, type FeishuReceiveEvent,
 } from "./api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf, type Frame } from "./frame.ts";
+import { createFeishuTools, FEISHU_TOOL_NAMES } from "./tools.ts";
+
+export { FEISHU_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "feishu";
 export const MAX_MESSAGE = 6000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** Cap of one inbound file download (Feishu allows uploads up to 30 MB; tgseek reads at most 20 MiB). */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** Feishu refuses file uploads over 30 MB. */
+const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
 const DRAFT_INTERVAL_MS = 300;
 const EDIT_DRAFT_INTERVAL_MS = 1000;
 const ANSWER_WAIT_MS = 2500;
@@ -93,8 +104,16 @@ export function buildCard(markdown: string, buttons?: ButtonRows, streaming = fa
   };
 }
 
-/** Text of a received message: mentions resolved, rich posts flattened; image keys collected. */
-export function parseContent(type: string, content: string, mentions: FeishuMention[] = []): { text: string; imageKeys: string[]; files: string[] } {
+/** A downloadable file of a received message (`/messages/{id}/resources/{key}?type=file`). */
+export interface FeishuFile {
+  key: string;
+  kind: InboundAttachmentKind;
+  filename?: string;
+  durationSec?: number;
+}
+
+/** Text of a received message: mentions resolved, rich posts flattened; image and file keys collected. */
+export function parseContent(type: string, content: string, mentions: FeishuMention[] = []): { text: string; imageKeys: string[]; files: FeishuFile[] } {
   let data: Record<string, unknown> = {};
   try { data = JSON.parse(content) as Record<string, unknown>; } catch { /* keep empty */ }
   const withMentions = (value: string) => mentions.reduce((acc, m) => acc.split(m.key).join(`@${m.name}`), value);
@@ -121,9 +140,9 @@ export function parseContent(type: string, content: string, mentions: FeishuMent
     case "image":
       return { text: "[图片]", imageKeys: typeof data.image_key === "string" ? [data.image_key] : [], files: [] };
     case "file":
-      return { text: `[文件 ${String(data.file_name ?? "")}]`.replace(" ]", "]"), imageKeys: [], files: [String(data.file_name ?? "file")] };
-    case "audio": return { text: "[语音]", imageKeys: [], files: [] };
-    case "media": return { text: "[视频]", imageKeys: [], files: [] };
+      return { text: `[文件 ${String(data.file_name ?? "")}]`.replace(" ]", "]"), imageKeys: [], files: fileOf(data, "document") };
+    case "audio": return { text: "[语音]", imageKeys: [], files: fileOf(data, "voice") };
+    case "media": return { text: "[视频]", imageKeys: [], files: fileOf(data, "video") };
     case "sticker": return { text: "[表情]", imageKeys: [], files: [] };
     case "interactive": return { text: "[卡片]", imageKeys: [], files: [] };
     case "share_chat": return { text: "[群名片]", imageKeys: [], files: [] };
@@ -131,6 +150,44 @@ export function parseContent(type: string, content: string, mentions: FeishuMent
     case "location": return { text: "[位置]", imageKeys: [], files: [] };
     default: return { text: `[${type}]`, imageKeys: [], files: [] };
   }
+}
+
+function fileOf(data: Record<string, unknown>, kind: InboundAttachmentKind): FeishuFile[] {
+  if (typeof data.file_key !== "string" || !data.file_key) return [];
+  const duration = typeof data.duration === "number" && data.duration > 0 ? Math.round(data.duration / 1000) : undefined;
+  return [{
+    key: data.file_key,
+    kind,
+    ...(typeof data.file_name === "string" && data.file_name ? { filename: data.file_name } : {}),
+    ...(duration !== undefined ? { durationSec: duration } : {}),
+  }];
+}
+
+/** Unicode emoji → Feishu `emoji_type`; an `emoji_type` name itself passes through. */
+export const FEISHU_EMOJI: Record<string, string> = {
+  "👍": "THUMBSUP", "👎": "ThumbsDown", "❤️": "HEART", "❤": "HEART", "🔥": "Fire", "👏": "APPLAUSE", "😂": "LAUGH", "🤣": "LOL",
+  "😄": "SMILE", "😊": "BLUSH", "🎉": "PARTY", "👌": "OK", "🙏": "THANKS", "💪": "MUSCLE", "✅": "DONE", "✔️": "CheckMark",
+  "❌": "CrossMark", "🤔": "THINKING", "😭": "SOB", "😢": "CRY", "😮": "WOW", "😱": "TERROR", "💯": "Hundred", "🌹": "ROSE",
+  "🍺": "BEER", "🎂": "CAKE", "🎁": "GIFT", "💔": "HEARTBROKEN", "💩": "POOP", "👋": "WAVE", "🤝": "SHAKE", "😡": "ANGRY",
+  "😘": "KISS", "😉": "WINK", "☕": "Coffee", "🏆": "Trophy", "💣": "BOMB", "🎵": "Music", "👀": "GLANCE", "🫡": "SALUTE",
+  "➕": "JIAYI", "😅": "SWEAT", "🙌": "PRAISE", "🤗": "HUG", "😴": "SLEEP", "🤮": "PUKE", "💀": "SKULL", "😎": "SMUG",
+};
+
+export function feishuEmojiType(emoji: string): string {
+  const mapped = FEISHU_EMOJI[emoji] ?? FEISHU_EMOJI[emoji.replace(/\uFE0F/g, "")];
+  if (mapped) return mapped;
+  if (/^[A-Za-z][A-Za-z0-9_]{1,63}$/.test(emoji)) return emoji;
+  throw new Error(`Feishu has no reaction for ${emoji}; use one of ${Object.keys(FEISHU_EMOJI).slice(0, 12).join(" ")} or a Feishu emoji_type such as THUMBSUP`);
+}
+
+/** Upload `file_type` of a document by its extension. */
+function fileType(filename: string): string {
+  const ext = /\.([A-Za-z0-9]+)$/.exec(filename)?.[1]?.toLowerCase() ?? "";
+  if (ext === "pdf") return "pdf";
+  if (ext === "doc" || ext === "docx") return "doc";
+  if (ext === "xls" || ext === "xlsx" || ext === "csv") return "xls";
+  if (ext === "ppt" || ext === "pptx") return "ppt";
+  return "stream";
 }
 
 export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, deps: { connect?: (url: string) => WebSocket } = {}): ChannelAdapter {
@@ -184,6 +241,20 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     }
   }
 
+  function resourceFile(messageId: string, file: FeishuFile): InboundAttachment {
+    return {
+      kind: file.kind,
+      ...(file.filename ? { filename: file.filename } : {}),
+      ...(file.kind === "voice" ? { mime: "audio/opus" } : file.kind === "video" ? { mime: "video/mp4" } : {}),
+      ...(file.durationSec !== undefined ? { durationSec: file.durationSec } : {}),
+      async load(signal) {
+        const res = await api.raw("GET", `/open-apis/im/v1/messages/${messageId}/resources/${file.key}`, { query: { type: "file" }, signal });
+        if (!res.ok) throw new Error(`Feishu file download failed (HTTP ${res.status})`);
+        return readCapped(res, MAX_FILE_BYTES);
+      },
+    };
+  }
+
   function resourceImage(messageId: string, key: string): InboundImage {
     return {
       mime: "image/png",
@@ -227,9 +298,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       ...(msg.parent_id ? { replyTo: { messageId: msg.parent_id } } : {}),
       mentionsSelf: Boolean(me && msg.mentions?.some((m) => m.id.open_id === me!.openId)),
       ...(parsed.imageKeys.length ? { images: parsed.imageKeys.map((key) => resourceImage(msg.message_id, key)) } : {}),
-      ...(parsed.imageKeys.length || parsed.files.length
-        ? { attachments: [...parsed.imageKeys.map(() => ({ kind: "photo" })), ...parsed.files.map((name) => ({ kind: "document", name }))] }
-        : {}),
+      ...(parsed.files.length ? { attachments: parsed.files.map((file) => resourceFile(msg.message_id, file)) } : {}),
       timestampMs: Number(msg.create_time) || Date.now(),
       raw: event,
     };
@@ -405,6 +474,8 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   }
 
   const draftKey = (chatId: string, threadId?: string) => `${chatId}\u0000${threadId ?? ""}`;
+  /** The reaction the bot last set on a message (tgseek keeps one bot reaction per message). */
+  const reactions = new TtlMap<string, { reactionId: string; type: string }>(7 * 86_400_000, 20_000);
 
   async function removeMember(chatId: string, userId: string): Promise<void> {
     await api.request("DELETE", `/open-apis/im/v1/chats/${chatId}/members`, { query: { member_id_type: "open_id" }, body: { id_list: [userId] } });
@@ -479,6 +550,71 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       const id = await deliver(chatId, msgType, content, opts);
       if (caption) await deliver(chatId, "text", { text: caption }, { ...(opts.threadId ? { threadId: opts.threadId } : {}), replyTo: id }).catch(() => undefined);
       return id;
+    },
+
+    /**
+     * Uploads one media message: images through `/im/v1/images` (`image`),
+     * Opus voice/audio as `audio`, MP4 video as `media` and everything else as
+     * `file` through `/im/v1/files`. The caption follows as a reply.
+     */
+    async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
+      if (media.bytes.byteLength > MAX_UPLOAD_BYTES) throw new Error(`Feishu uploads are limited to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`);
+      const imageLike = media.kind === "photo" || media.kind === "sticker" || media.kind === "animation";
+      const isImage = imageLike && (media.mime ? media.mime.startsWith("image/") : /\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?)$/i.test(media.filename));
+      const opus = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:opus|ogg)$/i.test(media.filename);
+      const mp4 = /^video\/mp4/.test(media.mime ?? "") || /\.mp4$/i.test(media.filename);
+      const blob = () => new Blob([media.bytes as BlobPart], media.mime ? { type: media.mime } : {});
+      const uploadFile = async (type: string, withDuration: boolean): Promise<string> => {
+        const form = new FormData();
+        form.set("file_type", type);
+        form.set("file_name", media.filename);
+        if (withDuration && media.durationSec) form.set("duration", String(Math.round(media.durationSec * 1000)));
+        form.set("file", blob(), media.filename);
+        return (await api.request<{ file_key: string }>("POST", "/open-apis/im/v1/files", { form })).file_key;
+      };
+      let id: string;
+      if (isImage && media.bytes.byteLength <= MAX_IMAGE_BYTES) {
+        const form = new FormData();
+        form.set("image_type", "message");
+        form.set("image", blob(), media.filename);
+        const data = await api.request<{ image_key: string }>("POST", "/open-apis/im/v1/images", { form });
+        id = await deliver(chatId, "image", { image_key: data.image_key }, opts);
+      } else if ((media.kind === "voice" || media.kind === "audio") && opus) {
+        id = await deliver(chatId, "audio", { file_key: await uploadFile("opus", true) }, opts);
+      } else if ((media.kind === "video" || media.kind === "animation") && mp4) {
+        id = await deliver(chatId, "media", { file_key: await uploadFile("mp4", true) }, opts);
+      } else {
+        id = await deliver(chatId, "file", { file_key: await uploadFile(fileType(media.filename), false) }, opts);
+      }
+      if (media.caption) {
+        await deliver(chatId, "text", { text: media.caption }, { ...(opts.threadId ? { threadId: opts.threadId } : {}), replyTo: id })
+          .catch((err) => ctx.log.debug("feishu caption failed", { err: errorMessage(err) }));
+      }
+      return id;
+    },
+
+    async react(_chatId: string, messageId: string, emoji: string | null): Promise<void> {
+      const value = emoji?.trim() || null;
+      const type = value ? feishuEmojiType(value) : null;
+      const previous = reactions.get(messageId);
+      if (type && previous?.type === type) return;
+      const stale: string[] = previous ? [previous.reactionId] : [];
+      if (!previous && !type) {
+        // Unknown previous reaction: remove every reaction this app left on the message.
+        const data = await api.request<{ items?: Array<{ reaction_id: string; operator?: { operator_id?: string; operator_type?: string } }> }>(
+          "GET", `/open-apis/im/v1/messages/${messageId}/reactions`, { query: { page_size: "50" } });
+        for (const item of data.items ?? []) if (item.operator?.operator_type === "app" && item.operator.operator_id === config.appId) stale.push(item.reaction_id);
+      }
+      for (const reactionId of stale) {
+        await api.request("DELETE", `/open-apis/im/v1/messages/${messageId}/reactions/${reactionId}`)
+          .catch((err) => ctx.log.debug("feishu reaction removal failed", { err: errorMessage(err) }));
+      }
+      if (type) {
+        const data = await api.request<{ reaction_id: string }>("POST", `/open-apis/im/v1/messages/${messageId}/reactions`, { body: { reaction_type: { emoji_type: type } } });
+        reactions.set(messageId, { reactionId: data.reaction_id, type });
+      } else {
+        reactions.delete(messageId);
+      }
     },
 
     directory: {
@@ -728,6 +864,16 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   const adapter: ChannelAdapter = {
     port,
     modPort,
+    tools: createFeishuTools({
+      instanceId: ctx.instanceId,
+      api,
+      deliver: async (chatId, msgType, content, opts) => {
+        const id = await deliver(chatId, msgType, content, opts);
+        if (msgType === "interactive") sent.set(id, { kind: "card" });
+        return id;
+      },
+      forgetChat: (chatId) => chats.delete(chatId),
+    }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         answers.get(actionId)?.(textValue);
@@ -817,7 +963,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 export const feishuDriver = defineChannelDriver<FeishuConfig>({
   platform: PLATFORM,
   name: "Feishu / Lark",
-  description: "Feishu or Lark bot: long connection or Events webhook, CardKit streaming, card buttons, join verification, moderation and topics.",
+  description: "Feishu or Lark bot: long connection or Events webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions, topics and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: FeishuConfig,
   createInstance: (ctx) => createFeishuInstance(ctx),
@@ -826,8 +972,8 @@ export const feishuDriver = defineChannelDriver<FeishuConfig>({
 export default definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
-  description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -835,6 +981,7 @@ export default definePlugin({
     network: ["open.feishu.cn", "open.larksuite.com", "*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"],
     secrets: ["feishu_app_secret", "feishu_verification_token", "feishu_encrypt_key"],
     storage: ["plugin"],
+    tools: [...FEISHU_TOOL_NAMES],
   },
   setup(api) {
     api.channel(feishuDriver);
