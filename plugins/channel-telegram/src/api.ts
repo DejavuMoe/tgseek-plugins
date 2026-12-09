@@ -31,6 +31,11 @@ export class TelegramApiError extends Error {
   get isThreadNotFound(): boolean {
     return this.code === 400 && /message thread not found|TOPIC_(?:CLOSED|DELETED|ID_INVALID)/i.test(this.description);
   }
+
+  /** The user pressed the stop button of a streamed draft (Bot API 10.3). */
+  get isGenerationStopped(): boolean {
+    return this.code === 400 && /generation[ _]stopped|stopped_message_generation|DRAFT_STOPPED/i.test(this.description);
+  }
 }
 
 interface ApiEnvelope<T> {
@@ -170,13 +175,13 @@ export interface TgMessage {
   entities?: TgEntity[];
   caption_entities?: TgEntity[];
   photo?: TgPhotoSize[];
-  sticker?: { file_id: string; emoji?: string; is_animated?: boolean; is_video?: boolean; file_size?: number };
+  sticker?: { file_id: string; emoji?: string; is_animated?: boolean; is_video?: boolean; file_size?: number; set_name?: string };
   document?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
-  video?: { file_id: string; mime_type?: string; file_size?: number };
-  animation?: { file_id: string; file_size?: number };
-  audio?: { file_id: string; title?: string; mime_type?: string; file_size?: number };
-  voice?: { file_id: string; mime_type?: string; file_size?: number };
-  video_note?: { file_id: string; file_size?: number };
+  video?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number; duration?: number; width?: number; height?: number };
+  animation?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number; duration?: number; width?: number; height?: number };
+  audio?: { file_id: string; title?: string; performer?: string; file_name?: string; mime_type?: string; file_size?: number; duration?: number };
+  voice?: { file_id: string; mime_type?: string; file_size?: number; duration?: number };
+  video_note?: { file_id: string; file_size?: number; duration?: number; length?: number };
   location?: unknown;
   venue?: unknown;
   contact?: unknown;
@@ -215,6 +220,31 @@ export interface TgChatJoinRequest {
   date: number;
 }
 
+/** A user pressed the stop button of a streamed draft (`can_stop`, Bot API 10.3). */
+export interface TgMessageGenerationStopped {
+  chat: TgChat;
+  message_thread_id?: number;
+  draft_id: number;
+}
+
+export interface TgChatInviteLink {
+  invite_link: string;
+  name?: string;
+  creator?: TgUser;
+  creates_join_request?: boolean;
+  is_primary?: boolean;
+  is_revoked?: boolean;
+  expire_date?: number;
+  member_limit?: number;
+}
+
+export interface TgForumTopic {
+  message_thread_id: number;
+  name: string;
+  icon_color: number;
+  icon_custom_emoji_id?: string;
+}
+
 export interface TgUpdate {
   update_id: number;
   message?: TgMessage;
@@ -225,6 +255,7 @@ export interface TgUpdate {
   chat_member?: TgChatMemberUpdated;
   my_chat_member?: TgChatMemberUpdated;
   chat_join_request?: TgChatJoinRequest;
+  stopped_message_generation?: TgMessageGenerationStopped;
 }
 
 export type TgChatPermissions = Record<string, boolean>;
@@ -238,5 +269,22 @@ export const PERMISSION_KEYS = [
 
 export const UPDATE_TYPES = [
   "message", "edited_message", "channel_post", "edited_channel_post",
-  "callback_query", "chat_member", "my_chat_member", "chat_join_request",
+  "callback_query", "chat_member", "my_chat_member", "chat_join_request", "stopped_message_generation",
 ] as const;
+
+/** Upload method and form field of each outbound media kind. */
+export const MEDIA_METHODS = {
+  photo: { method: "sendPhoto", field: "photo" },
+  voice: { method: "sendVoice", field: "voice" },
+  audio: { method: "sendAudio", field: "audio" },
+  video: { method: "sendVideo", field: "video" },
+  animation: { method: "sendAnimation", field: "animation" },
+  document: { method: "sendDocument", field: "document" },
+  sticker: { method: "sendSticker", field: "sticker" },
+} as const;
+
+/** Dice emoji `sendDice` accepts. */
+export const DICE_EMOJI = ["🎲", "🎯", "🏀", "⚽", "🎳", "🎰"] as const;
+
+/** Topic icon colours `createForumTopic` accepts. */
+export const TOPIC_ICON_COLORS = [0x6fb9f0, 0xffd67e, 0xcb86db, 0x8eee98, 0xff93b2, 0xfb6f5f] as const;

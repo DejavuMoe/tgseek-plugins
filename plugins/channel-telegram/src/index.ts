@@ -1,6 +1,7 @@
 /**
  * Telegram channel for tgseek: long polling or webhook, streaming drafts,
- * inline keyboards, join verification, moderation, images and forum topics.
+ * inline keyboards, join verification, moderation, rich media, reactions,
+ * polls, inbound files, forum topics and Telegram-native tools.
  *
  * One instance is one bot account. Its token is a vault secret released to
  * `channel:<instanceId>`; the instance settings only name it.
@@ -18,12 +19,16 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type InboundAttachment,
   type InboundImage,
+  type OutboundMedia,
   type OutboundMessage,
   type OutboundOptions,
+  type OutboundPoll,
 } from "@tgseek/sdk";
 import { backoffMs, errorMessage, hmacHex, Inbound, readCapped, safeEqual, sleep, text, TtlMap } from "../../../lib/common.ts";
 import {
+  MEDIA_METHODS,
   PERMISSION_KEYS,
   TelegramApi,
   TelegramApiError,
@@ -36,13 +41,20 @@ import {
   type TgUser,
   type TgUserProfilePhotos,
 } from "./api.ts";
-import { chatTitle, chatTypeOf, normalizeUpdate, userName, type NormalizeContext } from "./normalize.ts";
+import { chatTitle, chatTypeOf, normalizeUpdate, userName, type AttachmentMeta, type NormalizeContext } from "./normalize.ts";
+import { createTelegramTools, TELEGRAM_TOOL_NAMES } from "./tools.ts";
+
+export { TELEGRAM_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "telegram";
 /** Telegram's limit is 4096 UTF-16 units of text after entity parsing. */
 export const MAX_MESSAGE = 4096;
 const MAX_CALLBACK_BYTES = 64;
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** `getFile` serves files up to 20 MB; inbound images and attachments are read into memory up to this cap. */
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+/** `sendPhoto` uploads at most 10 MB; larger images go out as documents. */
+const MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_CAPTION = 1024;
 const DRAFT_INTERVAL_MS = 250;
 /** Avatars above this size fall back to a smaller variant. */
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -55,6 +67,9 @@ export const TelegramConfig = z.object({
   webhookSecret: z.string().min(1).max(64).optional()
     .describe("Vault secret for X-Telegram-Bot-Api-Secret-Token; derived from the bot token when empty"),
   streaming: z.boolean().default(true).describe("Stream replies with sendMessageDraft where Telegram allows it"),
+  draftStopButton: z.boolean().default(false)
+    .describe("Show a stop button under streamed drafts (can_stop); a press stops further previews, the final reply is still sent"),
+  draftKeepOnStop: z.boolean().default(true).describe("Keep the partial draft visible for a moment after the stop button is pressed (keep_on_stop)"),
   dropPendingUpdates: z.boolean().default(false),
   pollTimeoutSec: z.number().int().min(1).max(50).default(30),
 });
@@ -124,6 +139,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
   const seenUpdates = new TtlMap<number, true>(10 * 60_000, 10_000);
   const draftUnsupported = new Set<string>();
+  /** Drafts whose stop button the user pressed (`chatId:draftId`): no further previews. */
+  const stoppedDrafts = new TtlMap<string, true>(10 * 60_000, 2_000);
   const lastDraftAt = new Map<string, number>();
   let draftsDisabled = !config.streaming;
   let me: TgUser | undefined;
@@ -137,21 +154,26 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     instanceId: ctx.instanceId,
     me: { id: me?.id ?? Number(botIdFromToken ?? 0), ...(me?.username ? { username: me.username } : {}) },
     image: (fileId, mime, size) => imageLoader(fileId, mime, size),
+    file: (fileId, meta) => attachmentLoader(fileId, meta),
     resolveData: (data) => (data.startsWith("x:") ? aliases.get(data) : undefined),
   });
 
+  /** Downloads a file into memory through `getFile` (never to disk), capped at 20 MiB. */
+  async function loadFile(fileId: string, size: number | undefined, signal?: AbortSignal): Promise<Uint8Array> {
+    if (size !== undefined && size > MAX_DOWNLOAD_BYTES) throw new Error("Telegram bots can only download files up to 20 MB");
+    const file = await api.call<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, { signal });
+    if (!file.file_path) throw new Error("Telegram did not return a file path (file larger than 20 MB?)");
+    const res = await api.download(file.file_path, signal);
+    if (!res.ok) throw new Error(`Telegram file download failed (HTTP ${res.status})`);
+    return readCapped(res, MAX_DOWNLOAD_BYTES);
+  }
+
   function imageLoader(fileId: string, mime: string, size?: number): InboundImage {
-    return {
-      mime,
-      ...(size ? { size } : {}),
-      async load(signal) {
-        const file = await api.call<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, { signal });
-        if (!file.file_path) throw new Error("Telegram did not return a file path (file larger than 20 MB?)");
-        const res = await api.download(file.file_path, signal);
-        if (!res.ok) throw new Error(`Telegram file download failed (HTTP ${res.status})`);
-        return readCapped(res, MAX_IMAGE_BYTES);
-      },
-    };
+    return { mime, ...(size ? { size } : {}), load: (signal) => loadFile(fileId, size, signal) };
+  }
+
+  function attachmentLoader(fileId: string, meta: AttachmentMeta): InboundAttachment {
+    return { ...meta, load: (signal) => loadFile(fileId, meta.size, signal) };
   }
 
   /** callback_data is limited to 64 bytes; longer data travels as a short alias. */
@@ -173,6 +195,51 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
 
   const parseMode = (message: OutboundMessage) => (message.format === "html" ? { parse_mode: "HTML" } : {});
 
+  /** Thread, reply, silence and buttons of an outbound message, as Bot API parameters. */
+  function deliveryParams(opts: OutboundOptions): Record<string, unknown> {
+    return {
+      ...(opts.threadId ? { message_thread_id: tgNumber(opts.threadId, "thread id") } : {}),
+      ...(opts.replyTo ? { reply_parameters: { message_id: tgNumber(opts.replyTo, "message id"), allow_sending_without_reply: true } } : {}),
+      ...(opts.silent ? { disable_notification: true } : {}),
+      ...(opts.buttons?.length ? { reply_markup: keyboard(opts.buttons) } : {}),
+    };
+  }
+
+  /** Sends into a topic, retrying in the main conversation when the topic is gone. */
+  async function sendInThread<T>(method: string, build: (withThread: boolean) => Record<string, unknown> | FormData, hasThread: boolean): Promise<T> {
+    try {
+      return await api.call<T>(method, build(true));
+    } catch (err) {
+      if (hasThread && err instanceof TelegramApiError && err.isThreadNotFound) return api.call<T>(method, build(false));
+      throw err;
+    }
+  }
+
+  /** One multipart upload of `media` as `kind`. */
+  function mediaForm(chatId: string, media: OutboundMedia, kind: OutboundMedia["kind"], opts: OutboundOptions, withThread: boolean): FormData {
+    const { field } = MEDIA_METHODS[kind];
+    const form = new FormData();
+    form.set("chat_id", String(tgChatId(chatId)));
+    form.set(field, new Blob([media.bytes as BlobPart], media.mime ? { type: media.mime } : {}), media.filename || field);
+    // Captions are plain text; escaped so the HTML parse mode shows them verbatim. Stickers have none.
+    const caption = kind === "sticker" ? "" : (media.caption ?? "").slice(0, MAX_CAPTION);
+    if (caption) {
+      form.set("caption", escapeHtml(caption));
+      form.set("parse_mode", "HTML");
+    }
+    if (media.durationSec !== undefined && (kind === "voice" || kind === "audio" || kind === "video" || kind === "animation")) {
+      form.set("duration", String(Math.max(0, Math.round(media.durationSec))));
+    }
+    if (kind === "video" || kind === "animation") {
+      if (media.width) form.set("width", String(Math.round(media.width)));
+      if (media.height) form.set("height", String(Math.round(media.height)));
+    }
+    for (const [key, value] of Object.entries(deliveryParams(withThread ? opts : { ...opts, threadId: undefined }))) {
+      form.set(key, typeof value === "string" ? value : JSON.stringify(value));
+    }
+    return form;
+  }
+
   /** Rethrows a markup rejection as `ChannelFormatError` so the core retries as plain text. */
   function rethrow(err: unknown, message: OutboundMessage): never {
     if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain") throw new ChannelFormatError(err.description);
@@ -182,6 +249,14 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   async function handleUpdate(update: TgUpdate): Promise<void> {
     if (seenUpdates.has(update.update_id)) return;
     seenUpdates.set(update.update_id, true);
+    const stopped = update.stopped_message_generation;
+    if (stopped) {
+      if (stopped.chat && typeof stopped.draft_id === "number") {
+        stoppedDrafts.set(`${stopped.chat.id}:${stopped.draft_id}`, true);
+        ctx.log.debug("telegram draft stopped by the user", { chatId: String(stopped.chat.id), draftId: stopped.draft_id });
+      }
+      return;
+    }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
       await api.call("answerCallbackQuery", { callback_query_id: update.callback_query.id }).catch(() => undefined);
@@ -287,10 +362,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         text: message.text,
         ...parseMode(message),
         link_preview_options: { is_disabled: true },
-        ...(opts.threadId ? { message_thread_id: tgNumber(opts.threadId, "thread id") } : {}),
-        ...(opts.replyTo ? { reply_parameters: { message_id: tgNumber(opts.replyTo, "message id"), allow_sending_without_reply: true } } : {}),
-        ...(opts.silent ? { disable_notification: true } : {}),
-        ...(opts.buttons?.length ? { reply_markup: keyboard(opts.buttons) } : {}),
+        ...deliveryParams(opts),
       };
       try {
         const sent = await api.call<TgMessage>("sendMessage", params);
@@ -354,6 +426,63 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         }
       }
       return String((await api.call<TgMessage>("sendDocument", build("document"))).message_id);
+    },
+
+    /**
+     * Uploads one media message (multipart). A photo over 10 MB, or media
+     * Telegram refuses as its native type (bad dimensions, wrong codec), goes
+     * out as a document instead.
+     */
+    async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
+      let kind: OutboundMedia["kind"] = MEDIA_METHODS[media.kind] ? media.kind : "document";
+      if (kind === "photo" && media.bytes.byteLength > MAX_PHOTO_UPLOAD_BYTES) kind = "document";
+      const upload = (as: OutboundMedia["kind"]) =>
+        sendInThread<TgMessage>(MEDIA_METHODS[as].method, (withThread) => mediaForm(chatId, media, as, opts, withThread), Boolean(opts.threadId));
+      try {
+        return String((await upload(kind)).message_id);
+      } catch (err) {
+        if (kind === "document" || !(err instanceof TelegramApiError) || err.code !== 400) throw err;
+        ctx.log.debug(`telegram ${MEDIA_METHODS[kind].method} failed, sending as document`, { err: errorMessage(err) });
+        return String((await upload("document")).message_id);
+      }
+    },
+
+    async react(chatId: string, messageId: string, emoji: string | null): Promise<void> {
+      const value = emoji?.trim();
+      await api.call("setMessageReaction", {
+        chat_id: tgChatId(chatId),
+        message_id: tgNumber(messageId, "message id"),
+        reaction: value ? [{ type: "emoji", emoji: value }] : [],
+      });
+    },
+
+    async sendPoll(chatId: string, poll: OutboundPoll, opts: OutboundOptions = {}): Promise<string> {
+      const question = poll.question.trim().slice(0, 300);
+      const options = poll.options.map((option) => option.trim().slice(0, 100)).filter(Boolean);
+      if (!question) throw new Error("a poll needs a question");
+      if (options.length < 1 || options.length > 12) throw new Error("a Telegram poll has 1–12 options");
+      const quiz = poll.type === "quiz";
+      if (quiz && (poll.correctOptionIndex === undefined || poll.correctOptionIndex < 0 || poll.correctOptionIndex >= options.length)) {
+        throw new Error("a quiz needs a correct option within its options");
+      }
+      const sent = await sendInThread<TgMessage>("sendPoll", (withThread) => ({
+        chat_id: tgChatId(chatId),
+        question,
+        options: options.map((option) => ({ text: option })),
+        ...(poll.isAnonymous !== undefined ? { is_anonymous: poll.isAnonymous } : {}),
+        ...(poll.allowsMultipleAnswers !== undefined ? { allows_multiple_answers: poll.allowsMultipleAnswers } : {}),
+        type: quiz ? "quiz" : "regular",
+        // Bot API 9.6 replaced `correct_option_id` with the `correct_option_ids` list.
+        ...(quiz ? { correct_option_ids: [poll.correctOptionIndex] } : {}),
+        ...(quiz && poll.explanation ? { explanation: poll.explanation.slice(0, 200) } : {}),
+        ...(poll.openPeriodSec ? { open_period: Math.min(Math.max(Math.round(poll.openPeriodSec), 5), 2_628_000) } : {}),
+        ...deliveryParams(withThread ? opts : { ...opts, threadId: undefined }),
+      }), Boolean(opts.threadId));
+      return String(sent.message_id);
+    },
+
+    async stopPoll(chatId: string, messageId: string): Promise<void> {
+      await api.call("stopPoll", { chat_id: tgChatId(chatId), message_id: tgNumber(messageId, "message id") });
     },
 
     async sendTyping(chatId, threadId) {
@@ -449,6 +578,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   const adapter: ChannelAdapter = {
     port,
     modPort,
+    tools: createTelegramTools(api, ctx.instanceId),
     interactionPort: {
       async answerAction(actionId, textValue, alert) {
         await api.call("answerCallbackQuery", {
@@ -468,6 +598,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
           if (draftsDisabled || draftUnsupported.has(chatId) || !/^\d+$/.test(chatId)) return false;
           const key = `${chatId}:${draftId}`;
+          // The user pressed stop: further previews are dropped, the final reply still arrives.
+          if (stoppedDrafts.has(key)) return true;
           const last = lastDraftAt.get(key) ?? 0;
           if (Date.now() - last < DRAFT_INTERVAL_MS) return true;
           lastDraftAt.set(key, Date.now());
@@ -476,13 +608,19 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
             await api.call("sendMessageDraft", {
               chat_id: Number(chatId),
               draft_id: draftId,
-              text: message.text || "…",
-              ...parseMode(message),
+              // Bot API 10.0: an empty text shows Telegram's "Thinking…" placeholder.
+              text: message.text ?? "",
+              ...(message.text ? parseMode(message) : {}),
               ...(opts.threadId ? { message_thread_id: Number(opts.threadId) } : {}),
+              ...(config.draftStopButton ? { can_stop: true, ...(config.draftKeepOnStop ? { keep_on_stop: true } : {}) } : {}),
             }, { signal: opts.signal, maxRetryAfterSec: 0 });
             return true;
           } catch (err) {
             if (opts.signal?.aborted) throw err;
+            if (err instanceof TelegramApiError && err.isGenerationStopped) {
+              stoppedDrafts.set(key, true);
+              return true;
+            }
             if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain") throw new ChannelFormatError(err.description);
             if (err instanceof TelegramApiError && err.code === 404) draftsDisabled = true;
             else if (err instanceof TelegramApiError && err.code === 400) draftUnsupported.add(chatId);
@@ -529,6 +667,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
       loop = undefined;
       inbound.detach();
       aliases.clear();
+      stoppedDrafts.clear();
     },
 
     async handleWebhook(req) {
@@ -552,6 +691,12 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   return adapter;
 }
 
+const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>]/g, (c) => HTML_ESCAPES[c]!);
+}
+
 export function memberOf(member: TgChatMember): ChannelMember {
   const status: ChannelMember["status"] =
     member.status === "creator" ? "owner"
@@ -572,7 +717,8 @@ export function memberOf(member: TgChatMember): ChannelMember {
 export const telegramDriver = defineChannelDriver<TelegramConfig>({
   platform: PLATFORM,
   name: "Telegram",
-  description: "Telegram Bot API: long polling or webhook, streaming drafts, inline buttons, join verification, moderation and forum topics.",
+  description:
+    "Telegram Bot API: long polling or webhook, streaming drafts, inline buttons, join verification, moderation, rich media, reactions, polls, forum topics and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: TelegramConfig,
   createInstance: (ctx) => createTelegramInstance(ctx),
@@ -581,8 +727,8 @@ export const telegramDriver = defineChannelDriver<TelegramConfig>({
 export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
-  description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
-  version: "1.2.0",
+  description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -590,6 +736,7 @@ export default definePlugin({
     network: ["api.telegram.org"],
     secrets: ["telegram_bot_token", "telegram_webhook_secret"],
     storage: ["plugin"],
+    tools: [...TELEGRAM_TOOL_NAMES],
   },
   setup(api) {
     api.channel(telegramDriver);

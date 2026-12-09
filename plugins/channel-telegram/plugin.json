@@ -2,19 +2,30 @@
   "schemaVersion": 2,
   "id": "channel-telegram",
   "kind": "plugin",
-  "version": "1.2.0",
-  "minCoreVersion": "0.4.0",
+  "version": "2.0.0",
+  "minCoreVersion": "0.5.0",
   "risk": "elevated",
   "category": "channel",
   "name": "Telegram",
-  "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
+  "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   "author": "DejavuMoe",
   "entry": "src/index.ts",
   "permissions": {
     "channel": [
       "telegram"
     ],
-    "tools": [],
+    "tools": [
+      "tg_ban_sender_chat",
+      "tg_delete_messages",
+      "tg_manage_admin",
+      "tg_manage_invite_link",
+      "tg_manage_topic",
+      "tg_send_checklist",
+      "tg_send_dice",
+      "tg_send_location",
+      "tg_set_chat_info",
+      "tg_set_chat_permissions"
+    ],
     "storage": [
       "plugin"
     ],

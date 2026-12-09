@@ -148,18 +148,29 @@
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.2.0",
+      "version": "2.0.0",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.4.0",
+      "minCoreVersion": "0.5.0",
       "name": "Telegram",
-      "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
+      "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
       "author": "DejavuMoe",
       "permissions": {
         "channel": [
           "telegram"
         ],
-        "tools": [],
+        "tools": [
+          "tg_ban_sender_chat",
+          "tg_delete_messages",
+          "tg_manage_admin",
+          "tg_manage_invite_link",
+          "tg_manage_topic",
+          "tg_send_checklist",
+          "tg_send_dice",
+          "tg_send_location",
+          "tg_set_chat_info",
+          "tg_set_chat_permissions"
+        ],
         "storage": [
           "plugin"
         ],
@@ -173,9 +184,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "1074e4b039ae63ce6c7e7bfb8af26c121483b6dcbeb22fdd5e39efd9cad54cf1",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/6f6c5f3227b76a4149e0c2be39577990fb11b014849b03ffe2f80082e6172f98.mjs",
-      "bundleSha256": "6f6c5f3227b76a4149e0c2be39577990fb11b014849b03ffe2f80082e6172f98"
+      "sha256": "fdf617e28df1aa60c2f562c00ce26cfd19596e45b3824fc25e74e82e86a09fcd",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/d5f58460f6748942809b5087dd706e059eada1a8a6220cfa8aa9e744c3549669.mjs",
+      "bundleSha256": "d5f58460f6748942809b5087dd706e059eada1a8a6220cfa8aa9e744c3549669"
     },
     {
       "id": "channel-wecom",

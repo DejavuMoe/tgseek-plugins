@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { ChannelFormatError } from "./sdk-mock.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ChannelFormatError, PluginToolError } from "./sdk-mock.ts";
 import { harness, until, type Harness, type RecordedCall } from "./harness.ts";
-import { createTelegramInstance, pickAvatar, tgChatId, TelegramConfig, type TelegramDirectory, type TelegramModeration } from "../plugins/channel-telegram/src/index.ts";
+import plugin, {
+  createTelegramInstance,
+  escapeHtml,
+  pickAvatar,
+  TELEGRAM_TOOL_NAMES,
+  tgChatId,
+  TelegramConfig,
+  type TelegramDirectory,
+  type TelegramModeration,
+} from "../plugins/channel-telegram/src/index.ts";
 import { normalizeUpdate, type NormalizeContext } from "../plugins/channel-telegram/src/normalize.ts";
 
 const TOKEN = "123456:ABC-secret_token";
@@ -23,6 +35,9 @@ function setup(config: Partial<TelegramConfig> = {}, answers: Record<string, Ans
     secrets: { tg: TOKEN, hook: "my-webhook-secret" },
     route(call) {
       expect(call.url.host).toBe("api.telegram.org");
+      if (call.url.pathname.startsWith(`/file/bot${TOKEN}/`)) {
+        return answers.download ? answers.download(call.body, call) : new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+      }
       const method = call.url.pathname.split("/").pop()!;
       expect(call.url.pathname).toBe(`/bot${TOKEN}/${method}`);
       const answer = answers[method];
@@ -41,6 +56,7 @@ const ctx: NormalizeContext = {
   instanceId: "inst1",
   me: { id: ME.id, username: ME.username },
   image: (fileId, mime) => ({ mime, load: async () => new TextEncoder().encode(fileId) }),
+  file: (fileId, meta) => ({ ...meta, load: async () => new TextEncoder().encode(`file:${fileId}`) }),
   resolveData: (data) => (data === "x:1" ? "act:long-token" : undefined),
 };
 
@@ -367,5 +383,434 @@ describe("directory.getUserProfile", () => {
     expect(String(err)).not.toContain(TOKEN);
     expect(JSON.stringify(h.logs)).not.toContain(TOKEN);
     await expect(directory.getUserProfile("@ann")).rejects.toThrow("invalid Telegram user id");
+  });
+});
+
+// ---------------------------------------------------------------- v2.0: Bot API 9.3–10.5
+
+describe("inbound attachments", () => {
+  const base = { message_id: 30, date: 1, chat: { id: 5, type: "private", first_name: "Ann" }, from: { id: 5, is_bot: false, first_name: "Ann" } };
+
+  test("voice note: lazy attachment with duration, placeholder text, no image", async () => {
+    const [event] = normalizeUpdate({ update_id: 30, message: { ...base, voice: { file_id: "v1", mime_type: "audio/ogg", file_size: 4_000, duration: 7 } } } as any, ctx);
+    const m = (event as any).message;
+    expect(m.kind).toBe("media");
+    expect(m.text).toBe("[语音]");
+    expect(m.images).toBeUndefined();
+    expect(m.attachments).toHaveLength(1);
+    expect(m.attachments[0]).toMatchObject({ kind: "voice", mime: "audio/ogg", size: 4_000, durationSec: 7 });
+    expect(new TextDecoder().decode(await m.attachments[0].load())).toBe("file:v1");
+  });
+
+  test("documents (PDF, CSV, code) keep their file name; image documents stay images too", () => {
+    const pdf = (normalizeUpdate({ update_id: 31, message: { ...base, caption: "read this", document: { file_id: "d1", file_name: "spec.pdf", mime_type: "application/pdf", file_size: 9_000 } } } as any, ctx)[0] as any).message;
+    expect(pdf.kind).toBe("caption");
+    expect(pdf.attachments[0]).toMatchObject({ kind: "document", filename: "spec.pdf", mime: "application/pdf", size: 9_000 });
+    expect(pdf.images).toBeUndefined();
+    const csv = (normalizeUpdate({ update_id: 32, message: { ...base, document: { file_id: "d2", file_name: "data.csv", mime_type: "text/csv" } } } as any, ctx)[0] as any).message;
+    expect(csv.text).toBe("[文件 data.csv]");
+    expect(csv.attachments[0]).toMatchObject({ kind: "document", filename: "data.csv", mime: "text/csv" });
+    const png = (normalizeUpdate({ update_id: 33, message: { ...base, document: { file_id: "d3", file_name: "shot.png", mime_type: "image/png" } } } as any, ctx)[0] as any).message;
+    expect(png.images).toHaveLength(1);
+    expect(png.attachments[0]).toMatchObject({ kind: "document", mime: "image/png" });
+  });
+
+  test("stickers, audio, video, animation and video notes", () => {
+    const one = (extra: Record<string, unknown>) => (normalizeUpdate({ update_id: 34, message: { ...base, ...extra } } as any, ctx)[0] as any).message;
+    const sticker = one({ sticker: { file_id: "s1", emoji: "😀", file_size: 100 } });
+    expect(sticker.text).toBe("[贴纸 😀]");
+    expect(sticker.images).toHaveLength(1);
+    expect(sticker.attachments[0]).toMatchObject({ kind: "sticker", mime: "image/webp", size: 100 });
+    expect(one({ sticker: { file_id: "s2", is_animated: true } }).attachments[0]).toMatchObject({ kind: "sticker", mime: "application/x-tgsticker" });
+    expect(one({ sticker: { file_id: "s3", is_video: true } }).images).toBeUndefined();
+    expect(one({ audio: { file_id: "a1", title: "Song", file_name: "song.mp3", mime_type: "audio/mpeg", duration: 180 } }).attachments[0])
+      .toMatchObject({ kind: "audio", filename: "song.mp3", mime: "audio/mpeg", durationSec: 180 });
+    expect(one({ video: { file_id: "vid", mime_type: "video/mp4", duration: 12, width: 640, height: 480 } }).attachments[0])
+      .toMatchObject({ kind: "video", mime: "video/mp4", durationSec: 12 });
+    // An animation carries a document copy of itself: reported once.
+    const gif = one({ animation: { file_id: "g1", mime_type: "video/mp4" }, document: { file_id: "g1", mime_type: "video/mp4" } });
+    expect(gif.attachments).toHaveLength(1);
+    expect(gif.attachments[0].kind).toBe("animation");
+    expect(one({ video_note: { file_id: "n1", duration: 5 } }).attachments[0]).toMatchObject({ kind: "video", mime: "video/mp4", durationSec: 5 });
+    // Polls, dice and locations stay text-only.
+    expect(one({ poll: { question: "Lunch?" } }).attachments).toBeUndefined();
+  });
+
+  test("the replied-to message carries its attachments too", async () => {
+    const [event] = normalizeUpdate({
+      update_id: 35,
+      message: { ...base, text: "what does this say?", reply_to_message: { ...base, message_id: 29, voice: { file_id: "rv", duration: 3 } } },
+    } as any, ctx);
+    const m = (event as any).message;
+    expect(m.attachments).toBeUndefined();
+    expect(m.replyTo).toMatchObject({ messageId: "29", text: "[语音]" });
+    expect(m.replyTo.attachments[0]).toMatchObject({ kind: "voice", durationSec: 3 });
+    expect(new TextDecoder().decode(await m.replyTo.attachments[0].load())).toBe("file:rv");
+  });
+
+  test("the live loader downloads through getFile into memory and enforces 20 MiB", async () => {
+    const { h, adapter } = setup({ mode: "webhook", publicUrl: "https://bot.example.com", webhookSecret: "hook" }, {
+      getFile: (body) => ({ ok: true, result: { file_id: body.file_id, file_path: `documents/${body.file_id}.pdf` } }),
+      download: () => new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200 }),
+    });
+    await adapter.start(async (e) => void h.events.push(e));
+    const post = (update: unknown) => adapter.handleWebhook!(new Request("https://x", {
+      method: "POST", body: JSON.stringify(update), headers: { "x-telegram-bot-api-secret-token": "my-webhook-secret" },
+    }));
+    await post({ update_id: 50, message: { ...base, document: { file_id: "doc", file_name: "a.pdf", mime_type: "application/pdf", file_size: 4 } } });
+    await post({ update_id: 51, message: { ...base, message_id: 31, document: { file_id: "huge", file_name: "b.zip", file_size: 21 * 1024 * 1024 } } });
+    await until(() => h.events.length === 2);
+    expect(h.callsTo("/getFile")).toHaveLength(0); // lazy
+    const doc = h.events[0].message.attachments[0];
+    expect([...(await doc.load())]).toEqual([0x25, 0x50, 0x44, 0x46]);
+    expect(h.callsTo("/getFile")[0]!.body).toEqual({ file_id: "doc" });
+    expect(h.callsTo("/doc.pdf")).toHaveLength(1);
+    await expect(h.events[1].message.attachments[0].load()).rejects.toThrow("20 MB");
+    expect(h.callsTo("/getFile")).toHaveLength(1);
+    await adapter.stop();
+  });
+});
+
+describe("outbound media, reactions and polls", () => {
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+
+  test("sendMedia uploads a photo as multipart with an escaped HTML caption and delivery options", async () => {
+    const { h, adapter } = setup();
+    const id = await adapter.port.sendMedia!("-1001", { kind: "photo", bytes, filename: "chart.png", mime: "image/png", caption: "a < b & c" }, {
+      replyTo: "5", threadId: "9", silent: true, buttons: [[{ text: "OK", data: "ok" }]],
+    });
+    expect(id).toBe("101");
+    const call = h.callsTo("/sendPhoto")[0]!;
+    expect(call.raw).toBeInstanceOf(FormData);
+    expect(call.body).toMatchObject({ chat_id: "-1001", photo: "<file chart.png>", caption: "a &lt; b &amp; c", parse_mode: "HTML", message_thread_id: "9", disable_notification: "true" });
+    expect(JSON.parse(call.body.reply_parameters)).toEqual({ message_id: 5, allow_sending_without_reply: true });
+    expect(JSON.parse(call.body.reply_markup)).toEqual({ inline_keyboard: [[{ text: "OK", callback_data: "ok" }]] });
+    const file = (call.raw as FormData).get("photo") as File;
+    expect(file.type).toBe("image/png");
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([1, 2, 3, 4]);
+  });
+
+  test("each kind uses its own method; durations and sizes travel; stickers have no caption", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.sendMedia!("5", { kind: "voice", bytes, filename: "note.ogg", mime: "audio/ogg", durationSec: 6.6, caption: "hi" });
+    await adapter.port.sendMedia!("5", { kind: "audio", bytes, filename: "song.mp3", durationSec: 200 });
+    await adapter.port.sendMedia!("5", { kind: "video", bytes, filename: "clip.mp4", durationSec: 3, width: 640, height: 360 });
+    await adapter.port.sendMedia!("5", { kind: "animation", bytes, filename: "fun.gif", width: 100, height: 80 });
+    await adapter.port.sendMedia!("5", { kind: "document", bytes, filename: "notes.txt", caption: "notes" });
+    await adapter.port.sendMedia!("5", { kind: "sticker", bytes, filename: "s.webp", caption: "ignored" });
+    expect(h.calls.map((c) => c.url.pathname.split("/").pop())).toEqual(["sendVoice", "sendAudio", "sendVideo", "sendAnimation", "sendDocument", "sendSticker"]);
+    expect(h.callsTo("/sendVoice")[0]!.body).toMatchObject({ voice: "<file note.ogg>", duration: "7", caption: "hi" });
+    expect(h.callsTo("/sendAudio")[0]!.body).toMatchObject({ audio: "<file song.mp3>", duration: "200" });
+    expect(h.callsTo("/sendVideo")[0]!.body).toMatchObject({ video: "<file clip.mp4>", duration: "3", width: "640", height: "360" });
+    expect(h.callsTo("/sendAnimation")[0]!.body).toMatchObject({ animation: "<file fun.gif>", width: "100", height: "80" });
+    expect(h.callsTo("/sendDocument")[0]!.body).toMatchObject({ document: "<file notes.txt>", caption: "notes" });
+    expect(h.callsTo("/sendSticker")[0]!.body.caption).toBeUndefined();
+    expect(h.callsTo("/sendDocument")[0]!.body.width).toBeUndefined();
+  });
+
+  test("a photo over 10 MB goes out as a document; a refused native upload falls back to a document", async () => {
+    const { h, adapter } = setup({}, {
+      sendVideo: () => ({ ok: false, error_code: 400, description: "Bad Request: wrong file identifier/HTTP URL specified" }),
+    });
+    await adapter.port.sendMedia!("5", { kind: "photo", bytes: new Uint8Array(10 * 1024 * 1024 + 1), filename: "big.jpg" });
+    expect(h.callsTo("/sendPhoto")).toHaveLength(0);
+    expect(h.callsTo("/sendDocument")).toHaveLength(1);
+    expect(await adapter.port.sendMedia!("5", { kind: "video", bytes, filename: "odd.mkv" })).toBe("102");
+    expect(h.callsTo("/sendDocument")[1]!.body.document).toBe("<file odd.mkv>");
+  });
+
+  test("a gone topic retries in the main chat; other errors propagate without the token", async () => {
+    const { h, adapter } = setup({}, {
+      sendVoice: (body) => (body.message_thread_id ? { ok: false, error_code: 400, description: "Bad Request: message thread not found" } : { ok: true, result: { message_id: 7 } }),
+      sendSticker: () => ({ ok: false, error_code: 403, description: "Forbidden: bot was kicked" }),
+    });
+    expect(await adapter.port.sendMedia!("-100", { kind: "voice", bytes, filename: "v.ogg" }, { threadId: "4" })).toBe("7");
+    expect(h.callsTo("/sendVoice").map((c) => c.body.message_thread_id)).toEqual(["4", undefined]);
+    const err = await adapter.port.sendMedia!("-100", { kind: "sticker", bytes, filename: "s.webp" }).catch((e) => e as Error);
+    expect(String(err)).toContain("bot was kicked");
+    expect(String(err)).not.toContain(TOKEN);
+  });
+
+  test("react sets one emoji reaction and clears it with null or empty", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.react!("-100", "12", "👍");
+    await adapter.port.react!("-100", "12", null);
+    await adapter.port.react!("-100", "12", "  ");
+    const bodies = h.callsTo("/setMessageReaction").map((c) => c.body);
+    expect(bodies[0]).toEqual({ chat_id: -100, message_id: 12, reaction: [{ type: "emoji", emoji: "👍" }] });
+    expect(bodies[1]!.reaction).toEqual([]);
+    expect(bodies[2]!.reaction).toEqual([]);
+    await expect(adapter.port.react!("-100", "abc", "👍")).rejects.toThrow("invalid Telegram message id");
+  });
+
+  test("sendPoll: regular and quiz polls; stopPoll", async () => {
+    const { h, adapter } = setup();
+    const id = await adapter.port.sendPoll!("-100", {
+      question: "Lunch?", options: ["Noodles", "Rice"], isAnonymous: false, allowsMultipleAnswers: true, openPeriodSec: 600,
+    }, { threadId: "3", replyTo: "8", silent: true });
+    expect(id).toBe("101");
+    expect(h.callsTo("/sendPoll")[0]!.body).toEqual({
+      chat_id: -100, question: "Lunch?", options: [{ text: "Noodles" }, { text: "Rice" }], is_anonymous: false, allows_multiple_answers: true,
+      type: "regular", open_period: 600, message_thread_id: 3, reply_parameters: { message_id: 8, allow_sending_without_reply: true }, disable_notification: true,
+    });
+    await adapter.port.sendPoll!("-100", { question: "2+2?", options: ["3", "4"], type: "quiz", correctOptionIndex: 1, explanation: "basic maths" });
+    expect(h.callsTo("/sendPoll")[1]!.body).toMatchObject({ type: "quiz", correct_option_ids: [1], explanation: "basic maths" });
+    await expect(adapter.port.sendPoll!("-100", { question: "?", options: ["a", "b"], type: "quiz" })).rejects.toThrow("correct option");
+    await expect(adapter.port.sendPoll!("-100", { question: "?", options: Array.from({ length: 13 }, (_, i) => `o${i}`) })).rejects.toThrow("1–12");
+    await adapter.port.stopPoll!("-100", "101");
+    expect(h.callsTo("/stopPoll")[0]!.body).toEqual({ chat_id: -100, message_id: 101 });
+  });
+
+  test("captions are HTML-escaped", () => {
+    expect(escapeHtml("<b>&</b>")).toBe("&lt;b&gt;&amp;&lt;/b&gt;");
+  });
+});
+
+describe("streaming drafts (Bot API 10.x)", () => {
+  test("can_stop / keep_on_stop are sent when enabled; an empty text shows the placeholder", async () => {
+    const { h, adapter } = setup({ draftStopButton: true });
+    await adapter.streamPort!.sendDraft("5", 1, { text: "", format: "html" });
+    expect(h.callsTo("/sendMessageDraft")[0]!.body).toEqual({ chat_id: 5, draft_id: 1, text: "", can_stop: true, keep_on_stop: true });
+    const plain = setup();
+    await plain.adapter.streamPort!.sendDraft("5", 1, { text: "<b>a</b>", format: "html" });
+    expect(plain.h.callsTo("/sendMessageDraft")[0]!.body).toEqual({ chat_id: 5, draft_id: 1, text: "<b>a</b>", parse_mode: "HTML" });
+  });
+
+  test("a stopped_message_generation update ends that draft's previews without an event", async () => {
+    const { h, adapter } = setup({ mode: "webhook", publicUrl: "https://bot.example.com", webhookSecret: "hook", draftStopButton: true });
+    await adapter.start(async (e) => void h.events.push(e));
+    expect(await adapter.streamPort!.sendDraft("5", 7, { text: "partial", format: "plain" })).toBe(true);
+    const res = await adapter.handleWebhook!(new Request("https://x", {
+      method: "POST",
+      body: JSON.stringify({ update_id: 60, stopped_message_generation: { chat: { id: 5, type: "private" }, draft_id: 7 } }),
+      headers: { "x-telegram-bot-api-secret-token": "my-webhook-secret" },
+    }));
+    expect(res.status).toBe(200);
+    await until(() => h.logs.some((l) => l.msg === "telegram draft stopped by the user"));
+    await Bun.sleep(260);
+    expect(await adapter.streamPort!.sendDraft("5", 7, { text: "partial more", format: "plain" })).toBe(true);
+    expect(h.callsTo("/sendMessageDraft")).toHaveLength(1);
+    expect(h.events).toHaveLength(0);
+    // Other drafts in the same chat still stream.
+    expect(await adapter.streamPort!.sendDraft("5", 8, { text: "next", format: "plain" })).toBe(true);
+    expect(h.callsTo("/sendMessageDraft")).toHaveLength(2);
+    expect(h.callsTo("/setWebhook")[0]!.body.allowed_updates).toContain("stopped_message_generation");
+    await adapter.stop();
+  });
+
+  test("a 'generation stopped' refusal is not mistaken for missing draft support", async () => {
+    let stopped = true;
+    const { h, adapter } = setup({}, {
+      sendMessageDraft: () => (stopped ? { ok: false, error_code: 400, description: "Bad Request: MESSAGE_GENERATION_STOPPED" } : { ok: true, result: true }),
+    });
+    expect(await adapter.streamPort!.sendDraft("5", 1, { text: "a", format: "plain" })).toBe(true);
+    await Bun.sleep(260);
+    expect(await adapter.streamPort!.sendDraft("5", 1, { text: "ab", format: "plain" })).toBe(true);
+    expect(h.callsTo("/sendMessageDraft")).toHaveLength(1);
+    stopped = false;
+    expect(await adapter.streamPort!.sendDraft("5", 2, { text: "b", format: "plain" })).toBe(true);
+    expect(h.callsTo("/sendMessageDraft")).toHaveLength(2);
+  });
+});
+
+describe("channel tools", () => {
+  const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../plugins/channel-telegram/plugin.json"), "utf8"));
+
+  function toolCtx(over: { chatId?: string; type?: string; instanceId?: string; turn?: Record<string, string> } = {}) {
+    return {
+      caller: { id: "5", name: "Ann", isOwner: false, capabilities: ["chat", "mod"] },
+      chat: { scopeKey: `${over.instanceId ?? "inst1"}:chat:${over.chatId ?? "-100"}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? "-100", title: "G" },
+      isOwnerDm: false,
+      ...(over.turn ? { turn: over.turn } : {}),
+      signal: new AbortController().signal,
+      storage: {} as any,
+      http: {} as any,
+    } as any;
+  }
+
+  function tools(answers: Record<string, Answer> = {}) {
+    const { h, adapter } = setup({}, answers);
+    const byName = new Map((adapter.tools ?? []).map((t) => [t.name, t]));
+    const run = (name: string, args: unknown, c = toolCtx()) => {
+      const tool = byName.get(name)!;
+      return tool.execute(tool.schema.parse(args) as never, c);
+    };
+    return { h, byName, run };
+  }
+
+  test("the instance declares exactly the tools listed in plugin.json and definePlugin", () => {
+    const { byName } = tools();
+    expect([...byName.keys()].sort()).toEqual(manifest.permissions.tools);
+    expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
+    expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
+    expect((plugin as any).version).toBe(manifest.version);
+    expect(manifest.version).toBe("2.0.0");
+  });
+
+  test("the built bundle's instances declare the same tools", async () => {
+    const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
+    const item = index.items.find((i) => i.id === "channel-telegram")!;
+    expect(item.version).toBe("2.0.0");
+    expect(item.minCoreVersion).toBe("0.5.0");
+    const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
+    const drivers: any[] = [];
+    mod.default.setup({ channel: (d: unknown) => drivers.push(d) });
+    const h = harness(drivers[0].instanceConfigSchema.parse({ tokenSecret: "tg" }), { platform: "telegram", secrets: { tg: TOKEN } });
+    active.push(h as Harness<unknown>);
+    const adapter = drivers[0].createInstance(h.ctx);
+    expect(adapter.tools.map((t: { name: string }) => t.name).sort()).toEqual(manifest.permissions.tools);
+    expect(typeof adapter.port.sendMedia).toBe("function");
+    expect(typeof adapter.port.react).toBe("function");
+    expect(typeof adapter.port.sendPoll).toBe("function");
+    expect(typeof adapter.port.stopPoll).toBe("function");
+  });
+
+  test("RBAC: capabilities and scopes", () => {
+    const { byName } = tools();
+    const rbac = Object.fromEntries([...byName.values()].map((t) => [t.name, { anyOf: [...t.anyOf], scopes: [...(t.scopes ?? [])] }]));
+    expect(rbac).toEqual({
+      tg_send_location: { anyOf: ["chat"], scopes: ["chat", "dm"] },
+      tg_send_dice: { anyOf: ["chat"], scopes: ["chat", "dm"] },
+      tg_delete_messages: { anyOf: ["mod"], scopes: ["chat", "channel"] },
+      tg_ban_sender_chat: { anyOf: ["mod"], scopes: ["chat"] },
+      tg_set_chat_info: { anyOf: ["mod"], scopes: ["chat", "channel"] },
+      tg_set_chat_permissions: { anyOf: ["mod"], scopes: ["chat"] },
+      tg_manage_invite_link: { anyOf: ["mod"], scopes: ["chat", "channel"] },
+      tg_manage_admin: { anyOf: ["mod"], scopes: ["chat"] },
+      tg_manage_topic: { anyOf: ["mod"], scopes: ["chat"] },
+      tg_send_checklist: { anyOf: ["chat"], scopes: ["chat", "dm"] },
+    });
+  });
+
+  test("tg_send_location and tg_send_dice post into the current chat and topic", async () => {
+    const { h, run } = tools({ sendDice: () => ({ ok: true, result: { message_id: 9, dice: { emoji: "🎯", value: 6 } } }) });
+    expect(await run("tg_send_location", { latitude: 31.23, longitude: 121.47, live_period: 600 }, toolCtx({ turn: { threadId: "4" } })))
+      .toEqual({ ok: true, messageId: "101" });
+    expect(h.callsTo("/sendLocation")[0]!.body).toEqual({ chat_id: -100, latitude: 31.23, longitude: 121.47, live_period: 600, message_thread_id: 4 });
+    expect(await run("tg_send_dice", { emoji: "🎯" })).toEqual({ ok: true, messageId: "9", emoji: "🎯", value: 6 });
+    expect(h.callsTo("/sendDice")[0]!.body).toEqual({ chat_id: -100, emoji: "🎯" });
+    expect(() => run("tg_send_dice", { emoji: "🃏" })).toThrow();
+    expect(() => run("tg_send_location", { latitude: 91, longitude: 0 })).toThrow();
+  });
+
+  test("model-supplied chat ids are ignored: the trusted context decides the chat", async () => {
+    const { h, run } = tools();
+    await run("tg_send_dice", { chat_id: -999 }, toolCtx({ chatId: "-1002" }));
+    expect(h.callsTo("/sendDice")[0]!.body).toEqual({ chat_id: -1002 });
+    await expect(run("tg_send_dice", {}, toolCtx({ instanceId: "other" }))).rejects.toBeInstanceOf(PluginToolError);
+  });
+
+  test("tg_delete_messages batches, dedupes and validates ids", async () => {
+    const { h, run } = tools();
+    expect(await run("tg_delete_messages", { message_ids: ["12", 10, 12, "11"] })).toEqual({ ok: true, deleted: 3 });
+    expect(h.callsTo("/deleteMessages")[0]!.body).toEqual({ chat_id: -100, message_ids: [10, 11, 12] });
+    expect(() => run("tg_delete_messages", { message_ids: [] })).toThrow();
+    expect(() => run("tg_delete_messages", { message_ids: Array.from({ length: 101 }, (_, i) => i + 1) })).toThrow();
+    expect(() => run("tg_delete_messages", { message_ids: ["abc"] })).toThrow();
+  });
+
+  test("tg_ban_sender_chat bans and unbans channel identities, never the chat itself", async () => {
+    const { h, run } = tools();
+    expect(await run("tg_ban_sender_chat", { action: "ban", sender_chat_id: "-1009876" })).toEqual({ ok: true, action: "ban", senderChatId: "-1009876" });
+    await run("tg_ban_sender_chat", { action: "unban", sender_chat_id: -1009876 });
+    expect(h.callsTo("/banChatSenderChat")[0]!.body).toEqual({ chat_id: -100, sender_chat_id: -1009876 });
+    expect(h.callsTo("/unbanChatSenderChat")[0]!.body).toEqual({ chat_id: -100, sender_chat_id: -1009876 });
+    await expect(run("tg_ban_sender_chat", { action: "ban", sender_chat_id: "-100" })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_ban_sender_chat", { action: "ban", sender_chat_id: "42" })).rejects.toBeInstanceOf(PluginToolError);
+  });
+
+  test("tg_set_chat_info updates title, description and photo", async () => {
+    const { h, run } = tools();
+    expect(await run("tg_set_chat_info", { title: "New", description: "", delete_photo: true })).toEqual({ ok: true, changed: ["title", "description", "photo"] });
+    expect(h.callsTo("/setChatTitle")[0]!.body).toEqual({ chat_id: -100, title: "New" });
+    expect(h.callsTo("/setChatDescription")[0]!.body).toEqual({ chat_id: -100, description: "" });
+    expect(h.callsTo("/deleteChatPhoto")[0]!.body).toEqual({ chat_id: -100 });
+    await expect(run("tg_set_chat_info", {})).rejects.toBeInstanceOf(PluginToolError);
+    expect(() => run("tg_set_chat_info", { title: "x".repeat(129) })).toThrow();
+  });
+
+  test("tg_set_chat_permissions merges the given permissions into the current ones", async () => {
+    const { h, run } = tools({ getChat: () => ({ ok: true, result: { id: -100, type: "supergroup", permissions: { can_send_messages: true, can_send_polls: true, can_invite_users: false } } }) });
+    expect(await run("tg_set_chat_permissions", { can_send_polls: false, can_pin_messages: false, can_manage_topics: true }))
+      .toEqual({ ok: true, changed: { can_send_polls: false, can_pin_messages: false, can_manage_topics: true } });
+    expect(h.callsTo("/setChatPermissions")[0]!.body).toEqual({
+      chat_id: -100,
+      permissions: { can_send_messages: true, can_send_polls: false, can_invite_users: false, can_pin_messages: false, can_manage_topics: true },
+      use_independent_chat_permissions: true,
+    });
+    await expect(run("tg_set_chat_permissions", {})).rejects.toBeInstanceOf(PluginToolError);
+    // Unknown permission keys (e.g. admin rights) are stripped by the schema.
+    await expect(run("tg_set_chat_permissions", { can_change_info: true })).rejects.toBeInstanceOf(PluginToolError);
+  });
+
+  test("tg_manage_invite_link creates, revokes and exports links", async () => {
+    const { h, run } = tools({
+      createChatInviteLink: (body) => ({ ok: true, result: { invite_link: "https://t.me/+abc", expire_date: body.expire_date } }),
+      revokeChatInviteLink: (body) => ({ ok: true, result: { invite_link: body.invite_link, is_revoked: true } }),
+      exportChatInviteLink: () => ({ ok: true, result: "https://t.me/+primary" }),
+    });
+    const expire = Math.floor(Date.now() / 1000) + 3600;
+    expect(await run("tg_manage_invite_link", { action: "create", name: "spring", expire_date: expire, member_limit: 10 }))
+      .toEqual({ ok: true, action: "create", inviteLink: "https://t.me/+abc", expireDate: expire });
+    expect(h.callsTo("/createChatInviteLink")[0]!.body).toEqual({ chat_id: -100, name: "spring", expire_date: expire, member_limit: 10 });
+    expect(await run("tg_manage_invite_link", { action: "revoke", invite_link: "https://t.me/+abc" })).toMatchObject({ revoked: true });
+    expect(await run("tg_manage_invite_link", { action: "export" })).toEqual({ ok: true, action: "export", inviteLink: "https://t.me/+primary" });
+    await expect(run("tg_manage_invite_link", { action: "create", creates_join_request: true, member_limit: 5 })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_manage_invite_link", { action: "create", expire_date: 1_000 })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_manage_invite_link", { action: "revoke" })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_manage_invite_link", { action: "revoke", invite_link: "https://evil.example/+x" })).rejects.toBeInstanceOf(PluginToolError);
+  });
+
+  test("tg_manage_admin sets custom titles (defaulting to the replied-to user) and counts members", async () => {
+    const { h, run } = tools({ getChatMemberCount: () => ({ ok: true, result: 42 }) });
+    expect(await run("tg_manage_admin", { action: "get_member_count" })).toEqual({ ok: true, memberCount: 42 });
+    expect(await run("tg_manage_admin", { action: "set_title", custom_title: "Keeper" }, toolCtx({ turn: { replyToUserId: "77" } })))
+      .toEqual({ ok: true, action: "set_title", userId: "77", customTitle: "Keeper" });
+    expect(h.callsTo("/setChatAdministratorCustomTitle")[0]!.body).toEqual({ chat_id: -100, user_id: 77, custom_title: "Keeper" });
+    await run("tg_manage_admin", { action: "set_title", user_id: "78", custom_title: "" });
+    expect(h.callsTo("/setChatAdministratorCustomTitle")[1]!.body.user_id).toBe(78);
+    await expect(run("tg_manage_admin", { action: "set_title", custom_title: "x" })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_manage_admin", { action: "set_title", user_id: 5 })).rejects.toBeInstanceOf(PluginToolError);
+    expect(() => run("tg_manage_admin", { action: "set_title", user_id: 5, custom_title: "x".repeat(17) })).toThrow();
+  });
+
+  test("tg_manage_topic: create, edit, close, reopen and delete", async () => {
+    const { h, run } = tools({ createForumTopic: (body) => ({ ok: true, result: { message_thread_id: 55, name: body.name, icon_color: body.icon_color ?? 0x6fb9f0 } }) });
+    expect(await run("tg_manage_topic", { action: "create", name: "Releases", icon_color: 0xff93b2 })).toEqual({ ok: true, action: "create", topicId: "55", name: "Releases" });
+    expect(h.callsTo("/createForumTopic")[0]!.body).toEqual({ chat_id: -100, name: "Releases", icon_color: 0xff93b2 });
+    await run("tg_manage_topic", { action: "edit", topic_id: 55, name: "Changelog" });
+    expect(h.callsTo("/editForumTopic")[0]!.body).toEqual({ chat_id: -100, message_thread_id: 55, name: "Changelog" });
+    await run("tg_manage_topic", { action: "close" }, toolCtx({ turn: { threadId: "55" } }));
+    await run("tg_manage_topic", { action: "reopen", topic_id: "55" });
+    await run("tg_manage_topic", { action: "delete", topic_id: 55 });
+    for (const method of ["closeForumTopic", "reopenForumTopic", "deleteForumTopic"]) {
+      expect(h.callsTo(`/${method}`)[0]!.body).toEqual({ chat_id: -100, message_thread_id: 55 });
+    }
+    await expect(run("tg_manage_topic", { action: "create" })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_manage_topic", { action: "close" })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_manage_topic", { action: "edit", topic_id: 55 })).rejects.toBeInstanceOf(PluginToolError);
+    expect(() => run("tg_manage_topic", { action: "create", name: "x", icon_color: 123 })).toThrow();
+  });
+
+  test("tg_send_checklist needs a business connection and numbers the tasks", async () => {
+    const { h, run } = tools();
+    await expect(run("tg_send_checklist", { title: "Trip", tasks: ["Tickets"] }, toolCtx({ chatId: "5", type: "dm" }))).rejects.toBeInstanceOf(PluginToolError);
+    expect(h.callsTo("/sendChecklist")).toHaveLength(0);
+    expect(await run("tg_send_checklist", { business_connection_id: "bc1", title: "Trip", tasks: ["Tickets", "Hotel"], others_can_mark_tasks_as_done: true }, toolCtx({ chatId: "5", type: "dm" })))
+      .toEqual({ ok: true, messageId: "101", tasks: 2 });
+    expect(h.callsTo("/sendChecklist")[0]!.body).toEqual({
+      chat_id: 5, business_connection_id: "bc1",
+      checklist: { title: "Trip", tasks: [{ id: 1, text: "Tickets" }, { id: 2, text: "Hotel" }], others_can_mark_tasks_as_done: true },
+    });
+    expect(() => run("tg_send_checklist", { business_connection_id: "bc1", title: "T", tasks: Array.from({ length: 31 }, () => "t") })).toThrow();
+    expect(() => run("tg_send_checklist", { business_connection_id: "bc1", title: "T", tasks: ["x".repeat(101)] })).toThrow();
+  });
+
+  test("platform refusals become tool errors that never carry the token", async () => {
+    const { run } = tools({ deleteMessages: () => ({ ok: false, error_code: 400, description: `Bad Request: message can't be deleted https://api.telegram.org/bot${TOKEN}/x` }) });
+    const err = (await run("tg_delete_messages", { message_ids: [1] }).catch((e) => e)) as Error;
+    expect(err).toBeInstanceOf(PluginToolError);
+    expect(String(err.message)).toContain("deleteMessages");
+    expect(String(err.message)).not.toContain(TOKEN);
   });
 });

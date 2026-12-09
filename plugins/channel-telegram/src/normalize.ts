@@ -1,10 +1,12 @@
 /**
- * Telegram updates → tgseek inbound events. Pure functions: the image loader
- * is injected so tests can run without a network.
+ * Telegram updates → tgseek inbound events. Pure functions: the image and
+ * file loaders are injected so tests can run without a network.
  */
 import type {
   ChatType,
   InboundAction,
+  InboundAttachment,
+  InboundAttachmentKind,
   InboundEvent,
   InboundForward,
   InboundImage,
@@ -13,7 +15,6 @@ import type {
   InboundReplyTarget,
   InboundSender,
   MessageKind,
-  StoredAttachment,
 } from "@tgseek/sdk";
 import type { TgCallbackQuery, TgChat, TgChatMember, TgChatMemberUpdated, TgEntity, TgMessage, TgUpdate, TgUser } from "./api.ts";
 
@@ -23,8 +24,19 @@ export interface NormalizeContext {
   me: { id: number; username?: string };
   /** Builds a lazy image loader for a `file_id`. */
   image(fileId: string, mime: string, size?: number): InboundImage;
+  /** Builds a lazy, memory-only loader for a non-image file. */
+  file(fileId: string, meta: AttachmentMeta): InboundAttachment;
   /** Resolves a callback alias (`x:<n>`) back to the original button data. */
   resolveData?(data: string): string | undefined;
+}
+
+/** What a non-image file is, before its loader is attached. */
+export interface AttachmentMeta {
+  kind: InboundAttachmentKind;
+  mime?: string;
+  filename?: string;
+  size?: number;
+  durationSec?: number;
 }
 
 export function chatTypeOf(chat: TgChat): ChatType {
@@ -84,34 +96,61 @@ function forwardOf(msg: TgMessage): InboundForward | undefined {
   }
 }
 
-/** Text placeholder and attachment metadata of a non-text message. */
-function mediaOf(msg: TgMessage): { placeholder: string; attachments: StoredAttachment[] } | null {
-  if (msg.photo?.length) {
-    const largest = msg.photo[msg.photo.length - 1]!;
-    return { placeholder: "[图片]", attachments: [{ kind: "photo", mime: "image/jpeg", ...(largest.file_size ? { size: largest.file_size } : {}) }] };
-  }
-  if (msg.sticker) return { placeholder: `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`, attachments: [{ kind: "sticker" }] };
-  if (msg.animation) return { placeholder: "[动图]", attachments: [{ kind: "animation", ...(msg.animation.file_size ? { size: msg.animation.file_size } : {}) }] };
-  if (msg.video) return { placeholder: "[视频]", attachments: [{ kind: "video", ...(msg.video.mime_type ? { mime: msg.video.mime_type } : {}) }] };
-  if (msg.video_note) return { placeholder: "[视频消息]", attachments: [{ kind: "video_note" }] };
-  if (msg.voice) return { placeholder: "[语音]", attachments: [{ kind: "voice", ...(msg.voice.mime_type ? { mime: msg.voice.mime_type } : {}) }] };
-  if (msg.audio) return { placeholder: `[音频${msg.audio.title ? ` ${msg.audio.title}` : ""}]`, attachments: [{ kind: "audio" }] };
-  if (msg.document) {
-    return {
-      placeholder: `[文件${msg.document.file_name ? ` ${msg.document.file_name}` : ""}]`,
-      attachments: [{
-        kind: "document",
-        ...(msg.document.file_name ? { name: msg.document.file_name } : {}),
-        ...(msg.document.mime_type ? { mime: msg.document.mime_type } : {}),
-        ...(msg.document.file_size ? { size: msg.document.file_size } : {}),
-      }],
-    };
-  }
-  if (msg.poll) return { placeholder: `[投票 ${msg.poll.question}]`, attachments: [{ kind: "poll" }] };
-  if (msg.location || msg.venue) return { placeholder: "[位置]", attachments: [{ kind: "location" }] };
-  if (msg.contact) return { placeholder: "[联系人]", attachments: [{ kind: "contact" }] };
-  if (msg.dice) return { placeholder: `[骰子 ${msg.dice.emoji} ${msg.dice.value}]`, attachments: [{ kind: "dice" }] };
+/** Text placeholder of a non-text message (what history and digests show). */
+function placeholderOf(msg: TgMessage): string | null {
+  if (msg.photo?.length) return "[图片]";
+  if (msg.sticker) return `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`;
+  if (msg.animation) return "[动图]";
+  if (msg.video) return "[视频]";
+  if (msg.video_note) return "[视频消息]";
+  if (msg.voice) return "[语音]";
+  if (msg.audio) return `[音频${msg.audio.title ? ` ${msg.audio.title}` : ""}]`;
+  if (msg.document) return `[文件${msg.document.file_name ? ` ${msg.document.file_name}` : ""}]`;
+  if (msg.poll) return `[投票 ${msg.poll.question}]`;
+  if (msg.location || msg.venue) return "[位置]";
+  if (msg.contact) return "[联系人]";
+  if (msg.dice) return `[骰子 ${msg.dice.emoji} ${msg.dice.value}]`;
   return null;
+}
+
+function meta(kind: InboundAttachmentKind, fields: { mime?: string; filename?: string; size?: number; durationSec?: number }): AttachmentMeta {
+  return {
+    kind,
+    ...(fields.mime ? { mime: fields.mime } : {}),
+    ...(fields.filename ? { filename: fields.filename } : {}),
+    ...(fields.size ? { size: fields.size } : {}),
+    ...(fields.durationSec ? { durationSec: fields.durationSec } : {}),
+  };
+}
+
+/**
+ * Non-image files of a message (voice notes, audio, video, animations,
+ * documents, stickers) with lazy loaders. Photos travel as `images` only;
+ * an image document or a static sticker appears in both lists.
+ */
+export function attachmentsOf(msg: TgMessage, ctx: Pick<NormalizeContext, "file">): InboundAttachment[] {
+  const out: Array<[string, AttachmentMeta]> = [];
+  if (msg.voice) out.push([msg.voice.file_id, meta("voice", { mime: msg.voice.mime_type ?? "audio/ogg", size: msg.voice.file_size, durationSec: msg.voice.duration })]);
+  if (msg.audio) {
+    out.push([msg.audio.file_id, meta("audio", { mime: msg.audio.mime_type, filename: msg.audio.file_name, size: msg.audio.file_size, durationSec: msg.audio.duration })]);
+  }
+  if (msg.video) {
+    out.push([msg.video.file_id, meta("video", { mime: msg.video.mime_type ?? "video/mp4", filename: msg.video.file_name, size: msg.video.file_size, durationSec: msg.video.duration })]);
+  }
+  if (msg.video_note) out.push([msg.video_note.file_id, meta("video", { mime: "video/mp4", size: msg.video_note.file_size, durationSec: msg.video_note.duration })]);
+  if (msg.animation) {
+    out.push([msg.animation.file_id, meta("animation", {
+      mime: msg.animation.mime_type ?? "video/mp4", filename: msg.animation.file_name, size: msg.animation.file_size, durationSec: msg.animation.duration,
+    })]);
+  } else if (msg.document) {
+    // An animation also carries a `document` copy of itself; report it once.
+    out.push([msg.document.file_id, meta("document", { mime: msg.document.mime_type, filename: msg.document.file_name, size: msg.document.file_size })]);
+  }
+  if (msg.sticker) {
+    const mime = msg.sticker.is_animated ? "application/x-tgsticker" : msg.sticker.is_video ? "video/webm" : "image/webp";
+    out.push([msg.sticker.file_id, meta("sticker", { mime, size: msg.sticker.file_size })]);
+  }
+  return out.map(([fileId, m]) => ctx.file(fileId, m));
 }
 
 /** Images a model may look at: photos, image documents and static stickers. */
@@ -143,27 +182,29 @@ function replyTargetOf(msg: TgMessage, ctx: NormalizeContext): InboundReplyTarge
   const reply = msg.reply_to_message;
   // Inside a forum topic every message "replies" to the topic's creation service message.
   if (!reply || reply.forum_topic_created) return undefined;
-  const media = mediaOf(reply);
   const images = imagesOf(reply, ctx);
+  const attachments = attachmentsOf(reply, ctx);
   const forwardedFrom = forwardOf(reply);
   return {
     messageId: String(reply.message_id),
     sender: messageSender(reply),
-    text: reply.text ?? reply.caption ?? media?.placeholder ?? "",
+    text: reply.text ?? reply.caption ?? placeholderOf(reply) ?? "",
     fromSelf: reply.from?.id === ctx.me.id,
     ...(forwardedFrom ? { forwardedFrom } : {}),
     ...(images.length ? { images } : {}),
+    ...(attachments.length ? { attachments } : {}),
   };
 }
 
 /** A message, edit or channel post; null for service messages (joins, pins, topic changes). */
 export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { edit: boolean; channelPost: boolean }): InboundMessage | null {
-  const media = mediaOf(msg);
+  const placeholder = placeholderOf(msg);
   const body = msg.text ?? msg.caption;
-  if (body === undefined && !media) return null;
+  if (body === undefined && placeholder === null) return null;
   let kind: MessageKind = msg.text !== undefined ? "text" : msg.caption !== undefined ? "caption" : "media";
   if (opts.channelPost) kind = "channel_post";
   const images = imagesOf(msg, ctx);
+  const attachments = attachmentsOf(msg, ctx);
   const replyTo = replyTargetOf(msg, ctx);
   const forwardedFrom = forwardOf(msg);
   const threadId = msg.is_topic_message && msg.message_thread_id ? String(msg.message_thread_id) : undefined;
@@ -178,13 +219,13 @@ export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { 
     messageId: String(msg.message_id),
     sender: messageSender(msg),
     kind,
-    text: body ?? media?.placeholder ?? "",
+    text: body ?? placeholder ?? "",
     ...(replyTo ? { replyTo } : {}),
     ...(forwardedFrom ? { forwardedFrom } : {}),
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
     ...(opts.edit ? { isEdit: true } : {}),
     ...(images.length ? { images } : {}),
-    ...(media?.attachments.length ? { attachments: media.attachments } : {}),
+    ...(attachments.length ? { attachments } : {}),
     timestampMs: (opts.edit && msg.edit_date ? msg.edit_date : msg.date) * 1000,
     raw: msg,
   };
@@ -240,6 +281,8 @@ export function actionEvent(query: TgCallbackQuery, ctx: NormalizeContext): Inbo
 
 /** Every inbound event one update carries (usually one). */
 export function normalizeUpdate(update: TgUpdate, ctx: NormalizeContext): InboundEvent[] {
+  // `stopped_message_generation` is handled by the draft streamer; it carries no core event.
+  if (update.stopped_message_generation) return [];
   const msg = update.message ?? update.edited_message ?? update.channel_post ?? update.edited_channel_post;
   if (msg) {
     const message = normalizeMessage(msg, ctx, {
