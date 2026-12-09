@@ -448,6 +448,40 @@
       "bundleSha256": "a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074"
     },
     {
+      "id": "webhook-ingress",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "standard",
+      "category": "utility",
+      "minCoreVersion": "0.5.3",
+      "name": "Webhook Ingress",
+      "description": "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [
+          "webhook_create",
+          "webhook_delete",
+          "webhook_list",
+          "webhook_recent"
+        ],
+        "storage": [
+          "plugin"
+        ],
+        "network": [],
+        "secrets": [],
+        "automation": [
+          "notify",
+          "webhook"
+        ]
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/webhook-ingress/plugin.json",
+      "sha256": "6272124bc86f89d59cebd3af0b96206e3b0e1efbf9b1b20f31425e19e2b07c5a",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/8a0868e3f72eab6206ccfbb63ec143b881966e7d1303f2b53aaac9f15d3b861b.mjs",
+      "bundleSha256": "8a0868e3f72eab6206ccfbb63ec143b881966e7d1303f2b53aaac9f15d3b861b"
+    },
+    {
       "id": "code-review",
       "kind": "skill",
       "schemaVersion": 2,

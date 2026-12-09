@@ -1,0 +1,373 @@
+// @bun
+// plugins/webhook-ingress/src/index.ts
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { definePlugin, defineTool, PluginToolError, sha256Hex, z } from "@tgseek/sdk";
+
+// plugins/webhook-ingress/src/format.ts
+import { mdLink, mdText } from "@tgseek/sdk";
+function asString(v) {
+  if (typeof v === "string") {
+    const t = v.trim();
+    return t || undefined;
+  }
+  if (typeof v === "number" || typeof v === "boolean")
+    return String(v);
+  return;
+}
+function isRecord(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function pickString(obj, keys) {
+  for (const k of keys) {
+    const v = asString(obj[k]);
+    if (v)
+      return v;
+  }
+  return;
+}
+function formatJsonObject(obj, fallbackTitle) {
+  if (isRecord(obj.monitor) && isRecord(obj.heartbeat)) {
+    const name = asString(obj.monitor.name) ?? fallbackTitle;
+    const rawStatus = obj.heartbeat.status;
+    const status = rawStatus === 1 ? "UP" : rawStatus === 0 ? "DOWN" : asString(rawStatus);
+    const body = asString(obj.msg) ?? asString(obj.heartbeat.msg) ?? JSON.stringify(obj);
+    const url = asString(obj.monitor.url);
+    return { title: name, status, body, url };
+  }
+  if (Array.isArray(obj.alerts) && obj.alerts.length > 0) {
+    const first = isRecord(obj.alerts[0]) ? obj.alerts[0] : {};
+    const ann = isRecord(obj.commonAnnotations) ? obj.commonAnnotations : isRecord(first.annotations) ? first.annotations : {};
+    const labels = isRecord(obj.commonLabels) ? obj.commonLabels : isRecord(first.labels) ? first.labels : {};
+    const title = pickString(labels, ["alertname", "service", "instance"]) ?? fallbackTitle;
+    const status = pickString(obj, ["status", "state"]);
+    const body = pickString(ann, ["summary", "description", "message"]) ?? `${obj.alerts.length} alert(s)`;
+    const url = pickString(obj, ["externalURL", "ruleUrl"]);
+    return { title, status, body, url };
+  }
+  const title = pickString(obj, ["title", "watch_title", "subject", "event", "name"]) ?? fallbackTitle;
+  const status = pickString(obj, ["status", "state", "level", "severity"]);
+  const body = pickString(obj, ["message", "msg", "text", "body", "content", "description", "diff", "current_snapshot"]) ?? JSON.stringify(obj, null, 2);
+  const url = pickString(obj, ["url", "watch_url", "link", "href"]);
+  return { title, status, body, url };
+}
+function formatWebhookPayload(rawBody, contentType, endpointTitle) {
+  const trimmed = rawBody.trim();
+  let title = endpointTitle;
+  let status;
+  let body = trimmed || "(empty payload)";
+  let url;
+  const looksJson = contentType.toLowerCase().includes("json") || trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (looksJson && trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isRecord(parsed)) {
+        const extracted = formatJsonObject(parsed, endpointTitle);
+        title = extracted.title;
+        status = extracted.status;
+        body = extracted.body;
+        url = extracted.url;
+      } else {
+        body = JSON.stringify(parsed, null, 2);
+      }
+    } catch {}
+  } else if (contentType.toLowerCase().includes("application/x-www-form-urlencoded") && trimmed) {
+    const params = new URLSearchParams(trimmed);
+    const obj = {};
+    for (const [k, v] of params.entries())
+      obj[k] = v;
+    if (Object.keys(obj).length > 0) {
+      const extracted = formatJsonObject(obj, endpointTitle);
+      title = extracted.title;
+      status = extracted.status;
+      body = extracted.body;
+      url = extracted.url;
+    }
+  }
+  const clippedBody = body.length > 2500 ? `${body.slice(0, 2500)}\u2026` : body;
+  const header = status ? `**${mdText(title, 120)}** \`[${mdText(status, 40)}]\`` : `**${mdText(title, 120)}**`;
+  const lines = [header, "", clippedBody];
+  if (url && /^https?:\/\//i.test(url)) {
+    lines.push("", mdLink("\u67E5\u770B\u94FE\u63A5", url));
+  }
+  const markdown = lines.join(`
+`);
+  const ctxLines = [
+    `\u6807\u9898: ${title}`,
+    ...status ? [`\u72B6\u6001: ${status}`] : [],
+    ...url ? [`\u94FE\u63A5: ${url}`] : [],
+    `\u5185\u5BB9:
+${clippedBody}`
+  ];
+  const goalContext = ctxLines.join(`
+`).slice(0, 3800);
+  const preview = `${title}${status ? ` [${status}]` : ""}: ${clippedBody.replace(/\s+/g, " ").slice(0, 140)}`;
+  return { markdown, goalContext, preview };
+}
+
+// plugins/webhook-ingress/src/index.ts
+var ENDPOINT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
+var ENDPOINTS_KEY = "endpoints";
+var RECENT_KEY = "recent";
+var DEDUP_KEY = "dedup";
+var MAX_ENDPOINTS = 50;
+var configSchema = z.object({
+  publicBaseUrl: z.string().trim().optional(),
+  defaultDedupSec: z.number().int().min(0).max(86400).default(60),
+  maxRecentLogs: z.number().int().min(5).max(100).default(30)
+});
+function requireOwner(ctx) {
+  if (!ctx.caller.isOwner) {
+    throw new PluginToolError("\u53EA\u6709\u673A\u5668\u4EBA\u6240\u6709\u8005\u53EF\u4EE5\u7BA1\u7406\u5165\u7AD9 Webhook\u3002");
+  }
+}
+function safeEqualText(a, b) {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length)
+    return false;
+  return timingSafeEqual(bufA, bufB);
+}
+function verifyRequest(req, url, rawBody, endpoint) {
+  if (endpoint.authMode === "hmac-sha256") {
+    const sigHeader = req.headers.get("x-hub-signature-256") ?? req.headers.get("x-webhook-signature") ?? "";
+    const provided = sigHeader.trim().replace(/^sha256=/i, "").toLowerCase();
+    if (!provided || !/^[a-f0-9]{64}$/.test(provided))
+      return false;
+    const expected = createHmac("sha256", endpoint.secret).update(rawBody, "utf8").digest("hex");
+    return safeEqualText(provided, expected);
+  }
+  const auth = req.headers.get("authorization") ?? "";
+  const bearer = /^Bearer\s+(.+)$/i.exec(auth.trim())?.[1]?.trim();
+  const headerToken = req.headers.get("x-webhook-token")?.trim();
+  const queryToken = url.searchParams.get("token")?.trim();
+  const token = bearer || headerToken || queryToken || "";
+  if (!token)
+    return false;
+  return safeEqualText(token, endpoint.secret);
+}
+function maskSecret(secret) {
+  if (secret.length <= 8)
+    return "****";
+  return `${secret.slice(0, 4)}\u2026${secret.slice(-4)}`;
+}
+function endpointUrl(baseUrl, webhookPath, id) {
+  const path = `${webhookPath}/${id}`;
+  const cleanBase = baseUrl?.trim().replace(/\/+$/, "");
+  return cleanBase ? `${cleanBase}${path}` : path;
+}
+var src_default = definePlugin({
+  id: "webhook-ingress",
+  name: "Webhook Ingress",
+  description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
+  version: "1.0.0",
+  risk: "standard",
+  category: "utility",
+  permissions: {
+    tools: ["webhook_create", "webhook_delete", "webhook_list", "webhook_recent"],
+    storage: ["plugin"],
+    automation: ["notify", "webhook"]
+  },
+  configSchema,
+  setup(api) {
+    const loadEndpoints = () => api.storage.get(ENDPOINTS_KEY) ?? {};
+    const saveEndpoints = (map) => {
+      api.storage.set(ENDPOINTS_KEY, map);
+    };
+    const appendRecent = (record) => {
+      const list = api.storage.get(RECENT_KEY) ?? [];
+      list.unshift(record);
+      api.storage.set(RECENT_KEY, list.slice(0, api.config.maxRecentLogs));
+    };
+    const checkAndRecordDedup = (endpointId, bodyHash, windowSec) => {
+      if (windowSec <= 0)
+        return false;
+      const now = Date.now();
+      const map = api.storage.get(DEDUP_KEY) ?? {};
+      const prev = map[endpointId];
+      if (prev && prev.hash === bodyHash && now - prev.at < windowSec * 1000) {
+        return true;
+      }
+      map[endpointId] = { hash: bodyHash, at: now };
+      api.storage.set(DEDUP_KEY, map);
+      return false;
+    };
+    api.webhook(async (req) => {
+      const url = new URL(req.url);
+      const subPath = url.pathname.slice(api.webhookPath.length).replace(/^\/+/, "");
+      const endpointId = subPath.split("/")[0] ?? "";
+      if (!endpointId || !ENDPOINT_ID_RE.test(endpointId)) {
+        return Response.json({ error: "Unknown webhook endpoint" }, { status: 404 });
+      }
+      const endpoints = loadEndpoints();
+      const endpoint = endpoints[endpointId];
+      if (!endpoint) {
+        return Response.json({ error: "Unknown webhook endpoint" }, { status: 404 });
+      }
+      const rawBody = req.method === "GET" ? "" : await req.text();
+      if (!verifyRequest(req, url, rawBody, endpoint)) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      if (req.method === "GET") {
+        return Response.json({
+          ok: true,
+          id: endpoint.id,
+          mode: endpoint.mode,
+          webhookTag: endpoint.webhookTag ?? null
+        });
+      }
+      const bodyHash = sha256Hex(rawBody);
+      const deduplicated = checkAndRecordDedup(endpoint.id, bodyHash, endpoint.dedupWindowSec);
+      const formatted = formatWebhookPayload(rawBody, req.headers.get("content-type") ?? "", endpoint.title);
+      let goalsWoken = 0;
+      let notified = false;
+      if (!deduplicated) {
+        if ((endpoint.mode === "goal" || endpoint.mode === "both") && endpoint.webhookTag) {
+          goalsWoken = api.goals.emitWebhook(endpoint.webhookTag, formatted.goalContext);
+        }
+        if ((endpoint.mode === "notify" || endpoint.mode === "both") && endpoint.scopeKey) {
+          notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
+        }
+      }
+      appendRecent({
+        ts: Date.now(),
+        endpointId: endpoint.id,
+        mode: endpoint.mode,
+        goalsWoken,
+        notified,
+        deduplicated,
+        preview: formatted.preview
+      });
+      api.log.info("webhook processed", {
+        endpointId: endpoint.id,
+        mode: endpoint.mode,
+        goalsWoken,
+        notified,
+        deduplicated
+      });
+      return Response.json({
+        ok: true,
+        id: endpoint.id,
+        mode: endpoint.mode,
+        goalsWoken,
+        notified,
+        deduplicated
+      });
+    });
+    api.tool(defineTool({
+      name: "webhook_create",
+      description: "Create or update an inbound webhook endpoint (owner-only). Can push notifications directly to a chat, wake persistent goals matching webhookTag, or both.",
+      schema: z.object({
+        id: z.string().regex(ENDPOINT_ID_RE, "id must be 2-48 lowercase letters, digits, '-' or '_'"),
+        title: z.string().trim().min(1).max(100).optional(),
+        mode: z.enum(["notify", "goal", "both"]).default("both"),
+        webhookTag: z.string().trim().min(1).max(120).optional(),
+        scopeKey: z.string().trim().min(1).max(200).optional(),
+        authMode: z.enum(["bearer", "hmac-sha256"]).default("bearer"),
+        dedupWindowSec: z.number().int().min(0).max(86400).optional(),
+        rotateSecret: z.boolean().optional()
+      }),
+      anyOf: ["task", "system"],
+      async execute(args, ctx) {
+        requireOwner(ctx);
+        const endpoints = loadEndpoints();
+        const existing = endpoints[args.id];
+        if (!existing && Object.keys(endpoints).length >= MAX_ENDPOINTS) {
+          throw new PluginToolError(`\u6700\u591A\u53EA\u80FD\u521B\u5EFA ${MAX_ENDPOINTS} \u4E2A\u5165\u7AD9 Webhook \u7AEF\u70B9\u3002`);
+        }
+        const mode = args.mode;
+        const scopeKey = mode === "goal" ? undefined : args.scopeKey ?? existing?.scopeKey ?? ctx.chat.scopeKey;
+        const webhookTag = mode === "notify" ? undefined : args.webhookTag ?? existing?.webhookTag ?? args.id;
+        const secret = !existing || args.rotateSecret ? randomBytes(24).toString("hex") : existing.secret;
+        const next = {
+          id: args.id,
+          title: args.title ?? existing?.title ?? args.id,
+          secret,
+          authMode: args.authMode,
+          mode,
+          ...scopeKey ? { scopeKey } : {},
+          ...webhookTag ? { webhookTag } : {},
+          dedupWindowSec: args.dedupWindowSec ?? existing?.dedupWindowSec ?? api.config.defaultDedupSec,
+          createdAt: existing?.createdAt ?? Date.now()
+        };
+        endpoints[args.id] = next;
+        saveEndpoints(endpoints);
+        const url = endpointUrl(api.config.publicBaseUrl, api.webhookPath, next.id);
+        return {
+          created: !existing,
+          id: next.id,
+          title: next.title,
+          url,
+          mode: next.mode,
+          scopeKey: next.scopeKey ?? null,
+          webhookTag: next.webhookTag ?? null,
+          authMode: next.authMode,
+          dedupWindowSec: next.dedupWindowSec,
+          secret: !existing || args.rotateSecret ? secret : maskSecret(secret),
+          note: !existing || args.rotateSecret ? "\u8BF7\u59A5\u5584\u4FDD\u5B58\u8BE5\u5BC6\u94A5\uFF0C\u540E\u7EED webhook_list \u4EC5\u663E\u793A\u8131\u654F\u524D\u7F00\u3002" : "\u6CBF\u7528\u5DF2\u6709\u5BC6\u94A5\uFF08\u5982\u9700\u8F6E\u6362\u8BF7\u4F20 rotateSecret: true\uFF09\u3002"
+        };
+      }
+    }));
+    api.tool(defineTool({
+      name: "webhook_list",
+      description: "List all configured inbound webhook endpoints with masked secrets (owner-only).",
+      schema: z.object({}),
+      anyOf: ["task", "system"],
+      async execute(_args, ctx) {
+        requireOwner(ctx);
+        const endpoints = Object.values(loadEndpoints()).sort((a, b) => a.id.localeCompare(b.id));
+        return {
+          total: endpoints.length,
+          endpoints: endpoints.map((e) => ({
+            id: e.id,
+            title: e.title,
+            url: endpointUrl(api.config.publicBaseUrl, api.webhookPath, e.id),
+            mode: e.mode,
+            scopeKey: e.scopeKey ?? null,
+            webhookTag: e.webhookTag ?? null,
+            authMode: e.authMode,
+            dedupWindowSec: e.dedupWindowSec,
+            secretMasked: maskSecret(e.secret)
+          }))
+        };
+      }
+    }));
+    api.tool(defineTool({
+      name: "webhook_delete",
+      description: "Delete an inbound webhook endpoint by id (owner-only).",
+      schema: z.object({
+        id: z.string().regex(ENDPOINT_ID_RE)
+      }),
+      anyOf: ["task", "system"],
+      async execute({ id }, ctx) {
+        requireOwner(ctx);
+        const endpoints = loadEndpoints();
+        if (!endpoints[id])
+          return { deleted: false, id };
+        delete endpoints[id];
+        saveEndpoints(endpoints);
+        return { deleted: true, id };
+      }
+    }));
+    api.tool(defineTool({
+      name: "webhook_recent",
+      description: "Inspect recent inbound webhook deliveries (owner-only).",
+      schema: z.object({
+        endpointId: z.string().regex(ENDPOINT_ID_RE).optional(),
+        limit: z.number().int().min(1).max(50).default(10)
+      }),
+      anyOf: ["task", "system"],
+      async execute({ endpointId, limit }, ctx) {
+        requireOwner(ctx);
+        const all = api.storage.get(RECENT_KEY) ?? [];
+        const filtered = endpointId ? all.filter((r) => r.endpointId === endpointId) : all;
+        return {
+          total: filtered.length,
+          deliveries: filtered.slice(0, limit)
+        };
+      }
+    }));
+  }
+});
+export {
+  src_default as default
+};

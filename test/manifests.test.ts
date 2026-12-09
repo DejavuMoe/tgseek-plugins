@@ -28,18 +28,21 @@ const ENTRY_RULES: Record<string, (entry: string) => boolean> = {
   storage: (e) => e === "plugin" || e === "chat",
   network: (e) => e === "*" || (e.length <= 253 && HOST_RE.test(e)),
   secrets: (e) => e === "*" || SECRET_KIND_RE.test(e),
-  automation: (e) => e === "interval" || (e.startsWith("playbook:") && PLAYBOOK_ID_RE.test(e.slice(9))),
+  automation: (e) => e === "interval" || e === "webhook" || e === "notify" || (e.startsWith("playbook:") && PLAYBOOK_ID_RE.test(e.slice(9))),
 };
 const ALLOWED_IMPORTS = new Set(["@tgseek/sdk", "cordis", "zod", "assert", "async_hooks", "buffer", "crypto", "events", "path", "querystring", "stream", "string_decoder", "timers", "url", "util", "zlib"]);
 const RISK_ORDER = ["safe", "standard", "elevated"];
 /** Plugins that need a newer core than the 0.4.0 baseline. */
-const MIN_CORE: Record<string, string> = Object.fromEntries(
-  ["channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"]),
-);
+const MIN_CORE: Record<string, string> = {
+  ...Object.fromEntries(
+    ["channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"]),
+  ),
+  "webhook-ingress": "0.5.3",
+};
 
 function minimumRisk(p: PluginManifestV2["permissions"]): string {
   if (p.secrets.length || p.channel.length) return "elevated";
-  if (p.network.length) return "standard";
+  if (p.network.length || p.automation.includes("webhook") || p.automation.includes("notify")) return "standard";
   return "safe";
 }
 
@@ -55,6 +58,10 @@ function registrations(plugin: any) {
     id: plugin.id, config: {}, timeZone: "UTC", log,
     storage: { get() {}, set() {}, delete: () => false, keys: () => [] },
     http: {}, secrets: {},
+    webhookPath: `/webhooks/plugin/${plugin.id}`,
+    notify: { sendMarkdown: async () => true },
+    goals: { emitWebhook: () => 0 },
+    webhook: () => {},
     channel: (driver: unknown) => out.channels.push(driver),
     tool: (spec: unknown) => out.tools.push(spec),
     playbook: (def: unknown) => out.playbooks.push(def),
@@ -66,7 +73,7 @@ function registrations(plugin: any) {
 test("there are the official plugins", () => {
   expect(ids).toEqual([
     "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin",
-    "chat-notes", "github-watch", "http-json-watch", "release-watch", "rss-watch", "web-toolkit",
+    "chat-notes", "github-watch", "http-json-watch", "release-watch", "rss-watch", "web-toolkit", "webhook-ingress",
   ]);
 });
 
