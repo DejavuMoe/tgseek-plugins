@@ -5,7 +5,7 @@ export const githubWatchPlugin = definePlugin({
   id: "github-watch",
   name: githubSecurityWatch.title,
   description: githubSecurityWatch.description,
-  version: "2.0.0",
+  version: "2.1.0",
   risk: "elevated",
   category: "security",
   permissions: {

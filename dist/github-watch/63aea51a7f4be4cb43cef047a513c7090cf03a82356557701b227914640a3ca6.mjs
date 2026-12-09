@@ -164,9 +164,12 @@ async function collect(ctx, prev) {
   const gaps = [];
   const nowIso = new Date(now).toISOString();
   const covered = {};
+  const featureDisabled = {};
   const counted = (area) => {
     covered[area] = (covered[area] ?? 0) + 1;
   };
+  const FEATURE_DISABLED_RE = /dependabot alerts are disabled|code scanning is not enabled|no analysis found|secret scanning is disabled|advanced security must be enabled/i;
+  const isFeatureDisabled = (gap) => (gap.status === 403 || gap.status === 404) && FEATURE_DISABLED_RE.test(gap.reason);
   const { github, advisory } = ctx.githubReaders(params);
   const checks = params.checks ?? (github.authenticated ? CHECKS.filter((check) => check !== "notifications" || !github.fineGrainedPat) : ["issues-prs"]);
   const excluded = new Set(params.excludeRepos.map(lower));
@@ -247,14 +250,19 @@ async function collect(ctx, prev) {
     }
   };
   const alertArea = (repo, kind, res, toItem) => {
+    const area = kind.replace("_", "-");
     if (!res.ok) {
+      if (isFeatureDisabled(res.gap)) {
+        featureDisabled[area] = (featureDisabled[area] ?? 0) + 1;
+        return;
+      }
       gaps.push(res.gap);
       return;
     }
     if (res.truncated)
-      gaps.push({ area: kind.replace("_", "-"), repo, reason: "\u544A\u8B66\u6570\u91CF\u8D85\u8FC7\u5206\u9875\u4E0A\u9650\uFF0C\u90E8\u5206\u544A\u8B66\u672A\u68C0\u67E5" });
+      gaps.push({ area, repo, reason: "\u544A\u8B66\u6570\u91CF\u8D85\u8FC7\u5206\u9875\u4E0A\u9650\uFF0C\u90E8\u5206\u544A\u8B66\u672A\u68C0\u67E5" });
     else
-      counted(kind.replace("_", "-"));
+      counted(area);
     const ids = new Set;
     for (const a of res.items) {
       const item = toItem(a);
@@ -360,6 +368,7 @@ async function collect(ctx, prev) {
     inventory,
     checks,
     covered,
+    featureDisabled,
     prevTotal,
     currTotal,
     notifications,
@@ -646,20 +655,26 @@ function render(ctx, input) {
     lines.push("\u6240\u9009\u68C0\u67E5\u8303\u56F4\u5185\u6CA1\u6709\u65B0\u52A8\u6001\u3002");
   lines.push("");
   const totalDelta = c.prevTotal === null ? null : c.currTotal - c.prevTotal;
+  const ownerPrefix = `${c.owner.toLowerCase()}/`;
+  const shortRepo = (full) => full.toLowerCase().startsWith(ownerPrefix) ? full.slice(ownerPrefix.length) : full;
   lines.push(`## \u2B50 Star \u53D8\u5316\uFF08${c.repos.length} \u4E2A\u4ED3\u5E93\uFF09`);
-  lines.push("| \u4ED3\u5E93 | \u4E0A\u671F Star | \u672C\u671F Star | \u53D8\u5316 |");
+  lines.push("| \u4ED3\u5E93 | \u4E0A\u671F | \u672C\u671F | \u53D8\u5316 |");
   lines.push("| --- | ---: | ---: | ---: |");
   for (const r of c.starRows) {
-    const delta = r.prev === null ? c.firstRun ? "\u9996\u6B21\u8BB0\u5F55" : "\u65B0\u4ED3\u5E93" : fmtDelta(r.curr - r.prev);
-    lines.push(`| ${mdText(r.repo, 100)} | ${r.prev ?? "\u2014"} | ${r.curr} | ${delta} |`);
+    const delta = r.prev === null ? c.firstRun ? "\u9996\u6B21" : "\u65B0\u4ED3\u5E93" : fmtDelta(r.curr - r.prev);
+    lines.push(`| ${mdText(shortRepo(r.repo), 100)} | ${r.prev ?? "\u2014"} | ${r.curr} | ${delta} |`);
   }
-  lines.push(`| \u5408\u8BA1 | ${c.prevTotal ?? "\u2014"} | ${c.currTotal} | ${totalDelta === null ? "\u9996\u6B21\u8BB0\u5F55" : fmtDelta(totalDelta)} |`);
+  lines.push(`| \u5408\u8BA1 | ${c.prevTotal ?? "\u2014"} | ${c.currTotal} | ${totalDelta === null ? "\u9996\u6B21" : fmtDelta(totalDelta)} |`);
   lines.push("");
   lines.push(totalDelta === null ? `\u603B Star\uFF1A${c.currTotal}\uFF08\u65E0\u53EF\u6BD4\u57FA\u7EBF\uFF09` : `\u603B Star\uFF1A${c.prevTotal} \u2192 ${c.currTotal}\uFF08${fmtDelta(totalDelta)}\uFF09`);
   lines.push("");
   lines.push("## \uD83D\uDD0D \u68C0\u67E5\u8303\u56F4");
   lines.push(`- \u8D26\u53F7 \`${mdText(c.owner, 40)}\`\uFF1A\u6D3B\u8DC3\u4ED3\u5E93 ${c.repos.length} \u4E2A\uFF08\u4E0D\u542B\u5F52\u6863\u4E0E fork\uFF0C\u4ED3\u5E93\u5217\u8868\u5171 ${c.pages} \u9875\uFF09${c.excludedCount ? `\uFF0C\u53E6\u6309\u914D\u7F6E\u6C38\u4E45\u6392\u9664 ${c.excludedCount} \u4E2A\u4ED3\u5E93` : ""}`);
   lines.push(`- \u68C0\u67E5\u9879\uFF1A${["Star", ...c.checks.map((check) => AREA_LABELS[check] ?? check)].join("\u3001")}`);
+  const disabledNotes = Object.entries(c.featureDisabled ?? {}).filter(([, n]) => n > 0).map(([area, n]) => `${AREA_LABELS[area] ?? area} ${n} \u4E2A`);
+  if (disabledNotes.length) {
+    lines.push(`- \u4ED3\u5E93\u672A\u5F00\u542F\u529F\u80FD\uFF08\u5DF2\u81EA\u52A8\u8DF3\u8FC7\uFF0C\u975E\u6743\u9650\u9519\u8BEF\uFF09\uFF1A${disabledNotes.join("\u3001")}`);
+  }
   lines.push(`- \u589E\u91CF\u533A\u95F4\uFF1A${formatLocal(c.sinceMs, tz)} \u2192 ${formatLocal(now, tz)}`);
   lines.push("");
   lines.push("## \u26A0\uFE0F \u8986\u76D6\u7F3A\u53E3");
@@ -742,7 +757,7 @@ var githubWatchPlugin = definePlugin({
   id: "github-watch",
   name: githubSecurityWatch.title,
   description: githubSecurityWatch.description,
-  version: "2.0.0",
+  version: "2.1.0",
   risk: "elevated",
   category: "security",
   permissions: {

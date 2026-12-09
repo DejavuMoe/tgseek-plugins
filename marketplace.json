@@ -308,7 +308,7 @@
       "id": "github-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.1.0",
       "risk": "elevated",
       "category": "security",
       "minCoreVersion": "0.4.0",
@@ -330,9 +330,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/github-watch/plugin.json",
-      "sha256": "fa2c58991b0e80fa1a5ad16d64eef55aeb8ba5e5e0b37f5e7f4cc5a242fc3da3",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/github-watch/8fd1532b679c94258e1c83a7d28878a79daaff4828dbb81502f5423ec2915f35.mjs",
-      "bundleSha256": "8fd1532b679c94258e1c83a7d28878a79daaff4828dbb81502f5423ec2915f35"
+      "sha256": "eb9df46cc31b9311a3aa08b6f208d978463597624855979635b98b2e7f514084",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/github-watch/63aea51a7f4be4cb43cef047a513c7090cf03a82356557701b227914640a3ca6.mjs",
+      "bundleSha256": "63aea51a7f4be4cb43cef047a513c7090cf03a82356557701b227914640a3ca6"
     },
     {
       "id": "http-json-watch",

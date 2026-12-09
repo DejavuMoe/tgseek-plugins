@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "github-watch",
   "kind": "plugin",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "minCoreVersion": "0.4.0",
   "risk": "elevated",
   "category": "security",
