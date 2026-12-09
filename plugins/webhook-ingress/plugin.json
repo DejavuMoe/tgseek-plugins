@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 2,
+  "id": "webhook-ingress",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.5.3",
+  "risk": "standard",
+  "category": "utility",
+  "name": "Webhook Ingress",
+  "description": "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [
+      "webhook_create",
+      "webhook_delete",
+      "webhook_list",
+      "webhook_recent"
+    ],
+    "storage": [
+      "plugin"
+    ],
+    "network": [],
+    "secrets": [],
+    "automation": [
+      "notify",
+      "webhook"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "publicBaseUrl": {
+        "type": "string",
+        "description": "Optional public base URL of your tgseek reverse proxy (e.g. https://bot.example.com) used to display full webhook URLs."
+      },
+      "defaultDedupSec": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 86400,
+        "default": 60,
+        "description": "Default deduplication window in seconds for identical payloads on the same endpoint (0 disables dedup)."
+      },
+      "maxRecentLogs": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 100,
+        "default": 30,
+        "description": "Number of recent webhook deliveries kept in plugin storage."
+      }
+    },
+    "additionalProperties": false
+  }
+}
