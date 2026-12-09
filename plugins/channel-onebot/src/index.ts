@@ -12,6 +12,8 @@
  * - A muted QQ member cannot answer anything, so new members under join
  *   verification are muted "softly" by default: their other messages are
  *   recalled until they answer; `verifyMuteMode: hard` uses `set_group_ban`.
+ * - Reactions use `set_msg_emoji_like` (NapCat, LLOneBot, Lagrange); other
+ *   implementations refuse them with a clear error.
  */
 import {
   defineChannelDriver,
@@ -26,19 +28,26 @@ import {
   type ChannelSocket,
   type ChannelSocketHandlers,
   type ChatType,
+  type InboundAttachment,
   type InboundImage,
   type InboundReplyTarget,
+  type OutboundMedia,
   type OutboundMessage,
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, errorMessage, hmacHex, Inbound, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
+  backoffMs, errorMessage, fromBase64, hmacHex, Inbound, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
-import { describe, numericChoice, segmentsOf, type Segment } from "./segments.ts";
+import { describe, numericChoice, segmentsOf, type MediaRef, type Segment } from "./segments.ts";
+import { createOneBotTools, ONEBOT_TOOL_NAMES } from "./tools.ts";
+
+export { ONEBOT_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "onebot";
 export const MAX_MESSAGE = 3000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Cap of one inbound file download (voice, video, file). */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const CALL_TIMEOUT_MS = 30_000;
 const MAX_BAN_SEC = 30 * 86_400 - 60;
 const SOFT_MUTE_WINDOW_MS = 120_000;
@@ -72,6 +81,15 @@ export const CAPABILITIES = {
 export interface OneBotModeration extends ChannelModeration {
   pin(chatId: string, messageId: string): Promise<void>;
   unpin(chatId: string, messageId: string): Promise<void>;
+}
+
+/** A reaction as QQ's `emoji_id`: a face id (digits) passes through, a unicode emoji becomes its code point. */
+export function qqEmojiId(emoji: string): string {
+  const value = emoji.trim();
+  if (/^\d{1,6}$/.test(value)) return value;
+  const chars = [...value.replace(/\uFE0F/g, "")];
+  if (chars.length !== 1) throw new Error(`QQ reactions take one emoji or a face id, not ${value}`);
+  return String(chars[0]!.codePointAt(0));
 }
 
 export class OneBotError extends Error {
@@ -267,6 +285,42 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     };
   }
 
+  /**
+   * A voice, video or file of a message: downloaded from its URL, or through
+   * the implementation (`get_file` base64/URL, then `get_group_file_url`).
+   */
+  function attachment(ref: MediaRef, groupId: string | undefined): InboundAttachment {
+    const fetchUrl = async (url: string, signal?: AbortSignal) => {
+      const res = await ctx.http.fetch(url, { signal });
+      if (!res.ok) throw new Error(`QQ file download failed (HTTP ${res.status})`);
+      return readCapped(res, MAX_FILE_BYTES);
+    };
+    return {
+      kind: ref.kind,
+      ...(ref.filename ? { filename: ref.filename } : {}),
+      ...(ref.size !== undefined ? { size: ref.size } : {}),
+      ...(ref.kind === "voice" ? { mime: "audio/amr" } : ref.kind === "video" ? { mime: "video/mp4" } : {}),
+      async load(signal) {
+        if (ref.size !== undefined && ref.size > MAX_FILE_BYTES) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        if (ref.url) return fetchUrl(ref.url, signal);
+        const id = ref.fileId ?? ref.file;
+        if (id) {
+          const data = await call<{ base64?: string; url?: string; file_size?: number | string } | null>("get_file", { file_id: id, file: id }).catch(() => null);
+          if (data?.base64) {
+            if (data.base64.length > (MAX_FILE_BYTES * 4) / 3 + 4) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+            return fromBase64(data.base64);
+          }
+          if (data?.url && /^https?:\/\//.test(data.url)) return fetchUrl(data.url, signal);
+        }
+        if (groupId && ref.fileId) {
+          const data = await call<{ url?: string }>("get_group_file_url", { group_id: Number(groupId), file_id: ref.fileId, ...(ref.busid ? { busid: Number(ref.busid) } : {}) });
+          if (data?.url && /^https?:\/\//.test(data.url)) return fetchUrl(data.url, signal);
+        }
+        throw new Error("the OneBot implementation offers no download for this file");
+      },
+    };
+  }
+
   function senderName(ev: OneBotEvent): string {
     const name = ev.sender?.card || ev.sender?.nickname || String(ev.user_id);
     names.set(String(ev.user_id), name);
@@ -353,11 +407,12 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
             text: body.text,
             ...(author ? { sender: { id: author, name: original.sender?.card || original.sender?.nickname || author, isBot: author === selfId }, fromSelf: author === selfId } : {}),
             ...(body.images.length ? { images: body.images.map((i) => image(i.url)) } : {}),
+            ...(body.attachments.length ? { attachments: body.attachments.map((a) => attachment(a, isGroup ? chatId : undefined)) } : {}),
           };
         }
       } catch { /* reply context is best effort */ }
     }
-    if (!parsed.text && !parsed.images.length) return;
+    if (!parsed.text && !parsed.images.length && !parsed.attachments.length) return;
     await inbound.emit({ type: "message", message: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
@@ -367,12 +422,12 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       chatUsername: null,
       messageId: String(ev.message_id),
       sender: { id: userId, name, isBot: false, kind: ev.sub_type === "anonymous" ? "anonymous_admin" : "user" },
-      kind: parsed.images.length && !segments.some((s) => s.type === "text" && s.data.text?.trim()) ? "media" : "text",
+      kind: (parsed.images.length || parsed.attachments.length) && !segments.some((s) => s.type === "text" && s.data.text?.trim()) ? "media" : "text",
       text: parsed.text || "[图片]",
       ...(replyTo ? { replyTo } : {}),
       mentionsSelf: parsed.mentionsSelf,
       ...(parsed.images.length ? { images: parsed.images.map((i) => image(i.url)) } : {}),
-      ...(parsed.attachments.length ? { attachments: parsed.attachments } : {}),
+      ...(parsed.attachments.length ? { attachments: parsed.attachments.map((a) => attachment(a, isGroup ? chatId : undefined)) } : {}),
       timestampMs: (ev.time ?? Date.now() / 1000) * 1000,
       raw: ev,
     } });
@@ -486,6 +541,20 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     return String(result.message_id);
   }
 
+  const replySegment = (opts: OutboundOptions): Segment[] => (opts.replyTo ? [{ type: "reply", data: { id: opts.replyTo } }] : []);
+
+  /** `upload_*_file` with base64:// is supported by NapCat, Lagrange.OneBot and LLOneBot (not by go-cqhttp). */
+  async function uploadFile(chatId: string, file: { name: string; bytes: Uint8Array }, caption: string | undefined): Promise<string> {
+    const base64 = `base64://${toBase64(file.bytes)}`;
+    if (isGroupChat(chatId)) await call("upload_group_file", { group_id: Number(chatId), file: base64, name: file.name });
+    else await call("upload_private_file", { user_id: Number(chatId), file: base64, name: file.name });
+    const notice = caption ? `${caption}\n[文件 ${file.name}]` : `[文件 ${file.name}]`;
+    return sendSegments(chatId, [{ type: "text", data: { text: notice } }]);
+  }
+
+  /** The face the bot last set on a message (tgseek keeps one bot reaction per message). */
+  const reactions = new TtlMap<string, string>(7 * 86_400_000, 20_000);
+
   function isBanned(groupId: string, userId: string): boolean {
     const until = ctx.storage.get<number>(`ban:${groupId}:${userId}`);
     if (until === undefined) return false;
@@ -526,19 +595,70 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     },
 
     async sendDocument(chatId, file, caption, opts = {}) {
-      const base64 = `base64://${toBase64(file.bytes)}`;
       if (/\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file.name)) {
         return sendSegments(chatId, [
-          ...(opts.replyTo ? [{ type: "reply", data: { id: opts.replyTo } }] : []),
-          { type: "image", data: { file: base64 } },
+          ...replySegment(opts),
+          { type: "image", data: { file: `base64://${toBase64(file.bytes)}` } },
           ...(caption ? [{ type: "text", data: { text: `\n${caption}` } }] : []),
         ]);
       }
-      // `upload_*_file` with base64:// is supported by NapCat, Lagrange.OneBot and LLOneBot (not by go-cqhttp).
-      if (isGroupChat(chatId)) await call("upload_group_file", { group_id: Number(chatId), file: base64, name: file.name });
-      else await call("upload_private_file", { user_id: Number(chatId), file: base64, name: file.name });
-      const notice = caption ? `${caption}\n[文件 ${file.name}]` : `[文件 ${file.name}]`;
-      return sendSegments(chatId, [{ type: "text", data: { text: notice } }]);
+      return uploadFile(chatId, file, caption);
+    },
+
+    /**
+     * Sends one media message as a base64 segment: `image` (photo, sticker,
+     * animation), `record` (voice, audio), `video`; documents are uploaded as
+     * group/private files. QQ sends voice and video alone, so their caption
+     * follows as a separate message.
+     */
+    async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
+      const file = `base64://${toBase64(media.bytes)}`;
+      switch (media.kind) {
+        case "photo":
+        case "sticker":
+        case "animation":
+          return sendSegments(chatId, [
+            ...replySegment(opts),
+            { type: "image", data: { file, ...(media.kind === "sticker" ? { sub_type: "1" } : {}) } },
+            ...(media.caption ? [{ type: "text", data: { text: `\n${media.caption}` } }] : []),
+          ]);
+        case "voice":
+        case "audio":
+        case "video": {
+          const id = await sendSegments(chatId, [{ type: media.kind === "video" ? "video" : "record", data: { file } }]);
+          if (media.caption) {
+            await sendSegments(chatId, [...replySegment({ replyTo: id }), { type: "text", data: { text: media.caption } }])
+              .catch((err) => ctx.log.debug("onebot caption failed", { err: errorMessage(err) }));
+          }
+          return id;
+        }
+        default:
+          return uploadFile(chatId, { name: media.filename, bytes: media.bytes }, media.caption);
+      }
+    },
+
+    async react(_chatId: string, messageId: string, emoji: string | null): Promise<void> {
+      const previous = reactions.get(messageId);
+      const id = emoji?.trim() ? qqEmojiId(emoji) : null;
+      if (id && previous === id) return;
+      const like = async (emojiId: string, set: boolean) => {
+        try {
+          await call("set_msg_emoji_like", { message_id: Number(messageId), emoji_id: emojiId, set });
+        } catch (err) {
+          if (err instanceof OneBotError && (err.retcode === 404 || err.retcode === 1404)) {
+            throw new Error("this OneBot implementation does not support message reactions (set_msg_emoji_like)");
+          }
+          throw err;
+        }
+      };
+      if (previous) await like(previous, false).catch((err) => ctx.log.debug("onebot reaction removal failed", { err: errorMessage(err) }));
+      if (id) {
+        await like(id, true);
+        reactions.set(messageId, id);
+      } else {
+        // QQ offers no list of the bot's own reactions: only one tgseek set can be removed.
+        reactions.delete(messageId);
+      }
     },
 
     directory: {
@@ -674,6 +794,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   const adapter: ChannelAdapter = {
     port,
     modPort,
+    tools: createOneBotTools({ instanceId: ctx.instanceId, call, selfId: () => selfId, rememberGroup: (id, name) => groups.set(id, name) }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const target = actionTargets.get(actionId);
@@ -772,7 +893,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
 export const oneBotDriver = defineChannelDriver<OneBotConfig>({
   platform: PLATFORM,
   name: "OneBot v11 (QQ)",
-  description: "OneBot v11: forward or reverse WebSocket or HTTP POST, numbered replies for buttons, join verification and group moderation.",
+  description: "OneBot v11: forward or reverse WebSocket or HTTP POST, numbered replies for buttons, join verification, group moderation, media, reactions and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: OneBotConfig,
   createInstance: (ctx) => createOneBotInstance(ctx),
@@ -781,8 +902,8 @@ export const oneBotDriver = defineChannelDriver<OneBotConfig>({
 export default definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
-  description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -791,6 +912,7 @@ export default definePlugin({
     network: ["*"],
     secrets: ["onebot_access_token", "onebot_secret"],
     storage: ["plugin"],
+    tools: [...ONEBOT_TOOL_NAMES],
   },
   setup(api) {
     api.channel(oneBotDriver);

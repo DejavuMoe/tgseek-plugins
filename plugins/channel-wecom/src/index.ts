@@ -4,9 +4,13 @@
  * - `aibot` (default): an AI Bot (智能机器人) on the long connection
  *   `wss://openws.work.weixin.qq.com` — no public URL, no IP allow-list;
  *   streamed replies (`aibot_respond_msg` stream frames), template card
- *   buttons, proactive pushes (`aibot_send_msg`) and encrypted image download.
+ *   buttons, proactive pushes (`aibot_send_msg`) and encrypted image/file
+ *   download.
  * - `app`: a self-built app (自建应用) — the encrypted XML callback URL for
- *   inbound messages and the REST API (`qyapi.weixin.qq.com`) for replies.
+ *   inbound messages (text, image, voice, video) and the REST API
+ *   (`qyapi.weixin.qq.com`) for replies and media uploads.
+ *
+ * Both modes offer `wecom_send_card` (template card / textcard).
  *
  * WeCom bots have no group moderation APIs, so the driver offers none.
  */
@@ -14,10 +18,12 @@ import { defineChannelDriver, definePlugin, z, type ChannelAdapter, type Channel
 import { createAiBotInstance, type AiBotDeps } from "./aibot.ts";
 import { createAppInstance } from "./app.ts";
 import { MAX_MESSAGE, PLATFORM } from "./format.ts";
+import { WECOM_TOOL_NAMES } from "./tools.ts";
 
 export { PLATFORM, MAX_MESSAGE, splitBytes, toWeComMarkdown } from "./format.ts";
 export { decryptWeComCallback, decryptWeComMedia, encryptWeComCallback, parseWeComXml, verifyWeComSignature, weComSignature } from "./crypto.ts";
-export { WeComAppApi } from "./app.ts";
+export { appMediaType, clipBytes, WeComAppApi } from "./app.ts";
+export { WECOM_TOOL_NAMES } from "./tools.ts";
 export { stripMention } from "./aibot.ts";
 
 export const WeComConfig = z.object({
@@ -41,7 +47,8 @@ export const CAPABILITIES = {
   supportsThreads: false,
   supportsEdit: false,
   supportsDelete: false,
-  supportsFiles: false,
+  // Media uploads in app mode; the AI Bot long connection offers no `sendMedia`.
+  supportsFiles: true,
   supportsTyping: false,
   // Template card buttons in aibot mode; app mode omits `interactionPort`, so the host reports no buttons there.
   supportsButtons: true,
@@ -63,7 +70,7 @@ export function createWeComInstance(ctx: ChannelInstanceContext<WeComConfig>, de
 export const wecomDriver = defineChannelDriver<WeComConfig>({
   platform: PLATFORM,
   name: "WeCom (企业微信)",
-  description: "WeCom AI Bot long connection (streaming, template card buttons, no public URL) or a self-built app callback URL with the REST API.",
+  description: "WeCom AI Bot long connection (streaming, template card buttons, no public URL) or a self-built app callback URL with the REST API and media uploads.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: WeComConfig,
   createInstance: (ctx) => createWeComInstance(ctx),
@@ -72,8 +79,8 @@ export const wecomDriver = defineChannelDriver<WeComConfig>({
 export default definePlugin({
   id: "channel-wecom",
   name: "WeCom (企业微信)",
-  description: "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST.",
-  version: "1.0.0",
+  description: "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -81,6 +88,7 @@ export default definePlugin({
     network: ["*.weixin.qq.com", "*.work.weixin.qq.com", "openws.work.weixin.qq.com", "qyapi.weixin.qq.com"],
     secrets: ["wecom_bot_secret", "wecom_callback_token", "wecom_corp_secret", "wecom_encoding_aes_key"],
     storage: ["plugin"],
+    tools: [...WECOM_TOOL_NAMES],
   },
   setup(api) {
     api.channel(wecomDriver);

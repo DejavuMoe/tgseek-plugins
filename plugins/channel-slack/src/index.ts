@@ -2,7 +2,8 @@
  * Slack channel for tgseek: Socket Mode (app-level token) or the Events API
  * and Interactivity endpoints (HMAC-SHA256 `X-Slack-Signature`), streaming by
  * throttled `chat.update`, Block Kit buttons, join verification, moderation,
- * private file download and thread isolation (`thread_ts`).
+ * private file download, Files v2 uploads, reactions, thread isolation
+ * (`thread_ts`) and Slack-native tools (channel topic / purpose).
  *
  * Slack has no mute or ban for bots. Honest fallbacks: a muted member's
  * messages are not passed to tgseek until they are unmuted, and a banned
@@ -20,8 +21,11 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type InboundAttachment,
+  type InboundAttachmentKind,
   type InboundImage,
   type InboundMessage,
+  type OutboundMedia,
   type OutboundMessage,
   type OutboundOptions,
 } from "@tgseek/sdk";
@@ -34,11 +38,16 @@ import {
   SlackApi, SlackApiError, userDisplayName,
   type SlackBlockActions, type SlackConversation, type SlackEventCallback, type SlackFile, type SlackMemberEvent, type SlackMessageEvent, type SlackUser,
 } from "./api.ts";
+import { createSlackTools, SLACK_TOOL_NAMES } from "./tools.ts";
+
+export { SLACK_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "slack";
 /** Section block text is limited to 3000 characters. */
 export const MAX_MESSAGE = 3000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Cap of one inbound file download. */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const DRAFT_INTERVAL_MS = 1200;
 const SIGNATURE_WINDOW_SEC = 300;
 
@@ -85,6 +94,33 @@ export function decodeSlackText(raw: string, userName: (id: string) => string | 
     .replace(/<((?:https?|mailto):[^|>]+)\|([^>]+)>/g, "$2 ($1)")
     .replace(/<((?:https?|mailto):[^>]+)>/g, "$1")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+/** Unicode emoji → Slack reaction name; `:name:` and bare names pass through. */
+export const SLACK_EMOJI: Record<string, string> = {
+  "👍": "+1", "👎": "-1", "❤️": "heart", "❤": "heart", "🔥": "fire", "👏": "clap", "😂": "joy", "🤣": "rolling_on_the_floor_laughing",
+  "😄": "smile", "😊": "blush", "🎉": "tada", "👌": "ok_hand", "🙏": "pray", "💪": "muscle", "✅": "white_check_mark", "❌": "x",
+  "🤔": "thinking_face", "😭": "sob", "😢": "cry", "😮": "open_mouth", "😱": "scream", "💯": "100", "👀": "eyes", "🚀": "rocket",
+  "😡": "rage", "😘": "kissing_heart", "😉": "wink", "☕": "coffee", "🏆": "trophy", "👋": "wave", "🤝": "handshake", "🙌": "raised_hands",
+  "😅": "sweat_smile", "💩": "hankey", "💔": "broken_heart", "🌹": "rose", "🍺": "beer", "🎂": "birthday", "🎁": "gift", "⭐": "star",
+  "✨": "sparkles", "😎": "sunglasses", "🤗": "hugging_face", "😴": "sleeping", "💀": "skull", "🫡": "saluting_face", "😐": "neutral_face",
+};
+
+export function slackReactionName(emoji: string): string {
+  const mapped = SLACK_EMOJI[emoji] ?? SLACK_EMOJI[emoji.replace(/\uFE0F/g, "")];
+  if (mapped) return mapped;
+  const name = /^:?([a-z0-9_+'-]{1,100}):?$/.exec(emoji)?.[1];
+  if (name) return name;
+  throw new Error(`Slack has no reaction name for ${emoji}; pass a Slack emoji name such as :thumbsup:`);
+}
+
+function fileKind(file: SlackFile): InboundAttachmentKind {
+  const type = file.mimetype ?? "";
+  if (file.subtype === "slack_audio") return "voice";
+  if (type === "image/gif") return "animation";
+  if (type.startsWith("audio/")) return "audio";
+  if (type.startsWith("video/")) return "video";
+  return "document";
 }
 
 const isUserId = (id: string) => /^[UW][A-Z0-9]{2,}$/.test(id);
@@ -149,19 +185,40 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     return res.channel.id;
   }
 
+  async function download(url: string, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
+    const res = await api.download(url, signal);
+    if (!res.ok) throw new Error(`Slack file download failed (HTTP ${res.status})`);
+    const type = res.headers.get("content-type") ?? "";
+    // Without the files:read scope Slack answers with its HTML sign-in page.
+    if (type.startsWith("text/html")) throw new Error("Slack returned a sign-in page: add the files:read scope to the app");
+    return readCapped(res, maxBytes);
+  }
+
+  const isImage = (file: SlackFile) => Boolean(file.mimetype?.startsWith("image/")) && file.mimetype !== "image/svg+xml" && file.mimetype !== "image/gif";
+
   function imageOf(file: SlackFile): InboundImage | null {
     const url = file.url_private_download ?? file.url_private;
-    if (!url || !file.mimetype?.startsWith("image/") || file.mimetype === "image/svg+xml") return null;
+    if (!url || !isImage(file)) return null;
     return {
-      mime: file.mimetype,
+      mime: file.mimetype!,
       ...(file.size ? { size: file.size } : {}),
+      load: (signal) => download(url, MAX_IMAGE_BYTES, signal),
+    };
+  }
+
+  /** A non-image file as a lazy, authenticated download (`url_private_download`). */
+  function attachmentOf(file: SlackFile): InboundAttachment | null {
+    const url = file.url_private_download ?? file.url_private;
+    if (!url || isImage(file)) return null;
+    return {
+      kind: fileKind(file),
+      ...(file.name ? { filename: file.name } : {}),
+      ...(file.mimetype ? { mime: file.mimetype } : {}),
+      ...(file.size ? { size: file.size } : {}),
+      ...(file.duration_ms ? { durationSec: Math.round(file.duration_ms / 1000) } : {}),
       async load(signal) {
-        const res = await api.download(url, signal);
-        if (!res.ok) throw new Error(`Slack file download failed (HTTP ${res.status})`);
-        const type = res.headers.get("content-type") ?? "";
-        // Without the files:read scope Slack answers with its HTML sign-in page.
-        if (type.startsWith("text/html")) throw new Error("Slack returned a sign-in page: add the files:read scope to the app");
-        return readCapped(res, MAX_IMAGE_BYTES);
+        if (file.size !== undefined && file.size > MAX_FILE_BYTES) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        return download(url, MAX_FILE_BYTES, signal);
       },
     };
   }
@@ -187,6 +244,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     const author = await user(event.user);
     const files = event.files ?? [];
     const images = files.map(imageOf).filter((i): i is InboundImage => i !== null);
+    const attachments = files.map(attachmentOf).filter((a): a is InboundAttachment => a !== null);
     // Resolve a few mentioned users so the model reads names instead of ids.
     const mentioned = [...new Set([...(event.text ?? "").matchAll(/<@([UW][A-Z0-9]+)>/g)].map((m) => m[1]!))].filter((id) => id !== me?.userId).slice(0, 5);
     await Promise.all(mentioned.map((id) => user(id)));
@@ -212,7 +270,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
       ...(edit ? { isEdit: true } : {}),
       ...(images.length ? { images } : {}),
-      ...(files.length ? { attachments: files.map((f) => ({ kind: f.mimetype?.startsWith("image/") ? "photo" : "document", ...(f.name ? { name: f.name } : {}), ...(f.mimetype ? { mime: f.mimetype } : {}), ...(f.size ? { size: f.size } : {}) })) } : {}),
+      ...(attachments.length ? { attachments } : {}),
       timestampMs: Math.round(Number((edit && event.edited?.ts) || event.ts) * 1000),
       raw,
     };
@@ -315,6 +373,33 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     return out;
   }
 
+  /** Files v2: reserve an upload URL, send the bytes, then share the file into the conversation. Returns the post's ts when Slack reports it, else the file id. */
+  async function uploadFile(chatId: string, file: { name: string; bytes: Uint8Array; title?: string; altText?: string }, caption: string | undefined, threadId: string | undefined): Promise<string> {
+    const channel = await channelFor(chatId);
+    const target = await api.call<{ upload_url: string; file_id: string }>("files.getUploadURLExternal", {
+      filename: file.name, length: file.bytes.byteLength, ...(file.altText ? { alt_txt: file.altText } : {}),
+    });
+    await api.upload(target.upload_url, file.bytes);
+    const done = await api.call<{ files?: SlackFile[] }>("files.completeUploadExternal", {
+      files: [{ id: target.file_id, title: file.title ?? file.name }],
+      channel_id: channel,
+      ...(caption ? { initial_comment: caption } : {}),
+      ...(threadId ? { thread_ts: threadId } : {}),
+    });
+    // Slack shares the file asynchronously; the post's ts is known only when the share already happened.
+    const shareTs = (f: SlackFile | undefined) => f?.shares?.public?.[channel]?.[0]?.ts ?? f?.shares?.private?.[channel]?.[0]?.ts;
+    let ts = shareTs(done.files?.[0]);
+    if (!ts) ts = shareTs((await api.call<{ file: SlackFile }>("files.info", { file: target.file_id }).catch(() => undefined))?.file);
+    if (ts) {
+      messageChannel.set(ts, channel);
+      return ts;
+    }
+    return target.file_id;
+  }
+
+  /** The reaction name the bot last set on a message (tgseek keeps one bot reaction per message). */
+  const reactions = new TtlMap<string, string>(7 * 86_400_000, 20_000);
+
   const render = (message: OutboundMessage) => (message.format === "markdown" ? toSlackMrkdwn(message.text) : slackPlain(message.text));
 
   function rethrow(err: unknown, message: OutboundMessage): never {
@@ -382,17 +467,39 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     },
 
     async sendDocument(chatId, file, caption, opts = {}) {
-      const channel = await channelFor(chatId);
-      const target = await api.call<{ upload_url: string; file_id: string }>("files.getUploadURLExternal", { filename: file.name, length: file.bytes.byteLength });
-      await api.upload(target.upload_url, file.bytes);
-      await api.call("files.completeUploadExternal", {
-        files: [{ id: target.file_id, title: file.name }],
-        channel_id: channel,
-        ...(caption ? { initial_comment: caption } : {}),
-        ...(opts.threadId ? { thread_ts: opts.threadId } : {}),
-      });
-      // Slack shares the file asynchronously and returns no message ts; the file id identifies the upload.
-      return target.file_id;
+      return uploadFile(chatId, file, caption, opts.threadId);
+    },
+
+    /** Slack shows every upload as a file (images, audio and video preview inline); the caption is the initial comment. */
+    async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
+      return uploadFile(chatId, {
+        name: media.filename,
+        bytes: media.bytes,
+        ...(media.kind === "photo" && media.caption ? { altText: media.caption.slice(0, 1000) } : {}),
+      }, media.caption, opts.threadId);
+    },
+
+    async react(chatId: string, messageId: string, emoji: string | null): Promise<void> {
+      const channel = messageChannel.get(messageId) ?? (await channelFor(chatId));
+      const name = emoji?.trim() ? slackReactionName(emoji.trim()) : null;
+      const previous = reactions.get(messageId);
+      if (name && previous === name) return;
+      let stale = previous ? [previous] : [];
+      if (!previous && !name && me) {
+        const res = await api.call<{ message?: { reactions?: Array<{ name: string; users?: string[] }> } }>("reactions.get", { channel, timestamp: messageId, full: true });
+        stale = (res.message?.reactions ?? []).filter((r) => r.users?.includes(me!.userId)).map((r) => r.name);
+      }
+      for (const old of stale) {
+        await api.call("reactions.remove", { channel, timestamp: messageId, name: old }).catch((err) => ctx.log.debug("slack reaction removal failed", { err: errorMessage(err) }));
+      }
+      if (name) {
+        await api.call("reactions.add", { channel, timestamp: messageId, name }).catch((err) => {
+          if (!(err instanceof SlackApiError && err.error === "already_reacted")) throw err;
+        });
+        reactions.set(messageId, name);
+      } else {
+        reactions.delete(messageId);
+      }
     },
 
     messageLink(chat: ChannelChatInfo, messageId: string) {
@@ -520,6 +627,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
   const adapter: ChannelAdapter = {
     port,
     modPort,
+    tools: createSlackTools({ instanceId: ctx.instanceId, api, forgetConversation: (id) => conversations.delete(id) }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const action = actions.get(actionId);
@@ -617,7 +725,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
 export const slackDriver = defineChannelDriver<SlackConfig>({
   platform: PLATFORM,
   name: "Slack",
-  description: "Slack app: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation and threads.",
+  description: "Slack app: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions, threads and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: SlackConfig,
   createInstance: (ctx) => createSlackInstance(ctx),
@@ -626,8 +734,8 @@ export const slackDriver = defineChannelDriver<SlackConfig>({
 export default definePlugin({
   id: "channel-slack",
   name: "Slack",
-  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -635,6 +743,7 @@ export default definePlugin({
     network: ["slack.com", "*.slack.com"],
     secrets: ["slack_bot_token", "slack_app_token", "slack_signing_secret"],
     storage: ["plugin"],
+    tools: [...SLACK_TOOL_NAMES],
   },
   setup(api) {
     api.channel(slackDriver);

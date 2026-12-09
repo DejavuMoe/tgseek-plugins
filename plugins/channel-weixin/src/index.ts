@@ -10,7 +10,11 @@
  * - inbound: `getupdates` HTTP long polling with a persisted cursor;
  * - outbound: `sendmessage`, echoing the latest `context_token` of the user;
  * - "typing…" through `getconfig` + `sendtyping`;
- * - images from the CDN, AES-128-ECB encrypted, decrypted in memory.
+ * - images, voice notes, files and videos from the CDN, AES-128-ECB
+ *   encrypted, decrypted in memory;
+ * - media uploads (`getuploadurl` → encrypted CDN upload → `sendmessage`) as
+ *   image, video or file items (iLink sends no voice notes: audio goes out as
+ *   a file).
  *
  * ClawBot conversations are one-to-one, so every chat is private.
  */
@@ -21,13 +25,19 @@ import {
   type ChannelAdapter,
   type ChannelInstanceContext,
   type ChannelMessagePort,
+  type InboundAttachment,
   type InboundImage,
   type InboundMessage,
+  type OutboundMedia,
   type OutboundMessage,
 } from "@tgseek/sdk";
-import { backoffMs, errorMessage, Inbound, isRawId, readCapped, sleep, TtlMap } from "../../../lib/common.ts";
-import { decryptAes128Ecb } from "./crypto.ts";
-import { IlinkClient, IlinkError, type GetUpdatesResponse, type MessageItem, type QrCode, type QrStatus, type WeixinMessage } from "./ilink.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { backoffMs, errorMessage, Inbound, isRawId, readCapped, sleep, toHex, TtlMap } from "../../../lib/common.ts";
+import { decryptAes128Ecb, encryptAes128Ecb } from "./crypto.ts";
+import {
+  IlinkClient, IlinkError, UPLOAD_MEDIA_TYPE,
+  type CdnMedia, type GetUpdatesResponse, type MessageItem, type QrCode, type QrStatus, type UploadUrlResponse, type WeixinMessage,
+} from "./ilink.ts";
 
 export { decryptAes128Ecb, encryptAes128Ecb, parseAesKey, randomUin } from "./crypto.ts";
 export { IlinkClient, IlinkError } from "./ilink.ts";
@@ -36,6 +46,10 @@ export const PLATFORM = "weixin";
 export const MAX_MESSAGE = 4000;
 const CONTEXT_TTL_MS = 24 * 3_600_000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Cap of one inbound file download (voice, file, video). */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** iLink refuses uploads above this size. */
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_QR_REFRESHES = 5;
 
 export const WeixinConfig = z.object({
@@ -55,7 +69,7 @@ export const CAPABILITIES = {
   supportsThreads: false,
   supportsEdit: false,
   supportsDelete: false,
-  supportsFiles: false,
+  supportsFiles: true,
   supportsTyping: true,
   supportsButtons: false,
   supportsModeration: false,
@@ -94,6 +108,16 @@ export function splitText(text: string, max = MAX_MESSAGE): string[] {
   return out;
 }
 
+/** The iLink item an outbound media kind becomes: images and videos natively, everything else as a file. */
+export function itemTypeOf(media: Pick<OutboundMedia, "kind" | "mime" | "filename">): "image" | "video" | "file" {
+  const mime = media.mime ?? "";
+  const name = media.filename.toLowerCase();
+  const image = mime ? /^image\/(?:jpeg|png|gif|webp|bmp)$/.test(mime) : /\.(?:jpe?g|png|gif|webp|bmp)$/.test(name);
+  if ((media.kind === "photo" || media.kind === "sticker" || media.kind === "animation") && image) return "image";
+  if ((media.kind === "video" || media.kind === "animation") && (mime ? mime.startsWith("video/") : /\.(?:mp4|mov)$/.test(name))) return "video";
+  return "file";
+}
+
 /** The text of a message: text items, voice transcriptions or the legacy `text` field. */
 export function textOf(msg: WeixinMessage): string {
   const parts: string[] = [];
@@ -127,10 +151,29 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
     return contexts.get(chatId) ?? ctx.storage.get<string>(contextKey(chatId));
   }
 
+  const cdn = () => config.cdnBase.replace(/\/+$/, "");
+
+  /** Downloads one CDN object and decrypts it (AES-128-ECB) when it has a key. */
+  async function download(url: string, key: string | undefined, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array> {
+    let res: Response;
+    try {
+      res = await ctx.http.fetch(url, signal ? { signal } : {});
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      throw new Error(`WeChat media download failed: ${errorMessage(err).slice(0, 200)}`);
+    }
+    if (!res.ok) throw new Error(`WeChat media download failed (HTTP ${res.status})`);
+    // PKCS#7 adds at most one block to the plaintext.
+    const bytes = await readCapped(res, maxBytes + 16);
+    const plain = key ? decryptAes128Ecb(bytes, key) : bytes;
+    if (plain.byteLength > maxBytes) throw new Error(`file is larger than ${maxBytes} bytes`);
+    return plain;
+  }
+
   function imageOf(item: NonNullable<MessageItem["image_item"]>): InboundImage | undefined {
     const param = item.media?.encrypt_query_param;
     const url = param
-      ? `${config.cdnBase.replace(/\/+$/, "")}/download?encrypted_query_param=${encodeURIComponent(param)}`
+      ? `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}`
       : item.url && /^https:\/\//.test(item.url) ? item.url : undefined;
     if (!url) return undefined;
     const key = item.aeskey || item.media?.aes_key;
@@ -138,19 +181,87 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
     return {
       mime: "image/jpeg",
       ...(size ? { size } : {}),
+      load: (signal) => download(url, key, MAX_IMAGE_BYTES, signal),
+    };
+  }
+
+  /** A voice note, file or video on the CDN as a lazy, decrypting loader. */
+  function attachmentOf(kind: InboundAttachment["kind"], media: CdnMedia | undefined, meta: Omit<InboundAttachment, "kind" | "load">): InboundAttachment | undefined {
+    const param = media?.encrypt_query_param;
+    if (!param) return undefined;
+    const url = `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}`;
+    return {
+      kind,
+      ...meta,
       async load(signal) {
-        let res: Response;
-        try {
-          res = await ctx.http.fetch(url, signal ? { signal } : {});
-        } catch (err) {
-          if (signal?.aborted) throw err;
-          throw new Error(`WeChat media download failed: ${errorMessage(err).slice(0, 200)}`);
-        }
-        if (!res.ok) throw new Error(`WeChat media download failed (HTTP ${res.status})`);
-        const bytes = await readCapped(res, MAX_IMAGE_BYTES);
-        return key ? decryptAes128Ecb(bytes, key) : bytes;
+        if (meta.size !== undefined && meta.size > MAX_FILE_BYTES) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        return download(url, media.aes_key, MAX_FILE_BYTES, signal);
       },
     };
+  }
+
+  function attachmentsOf(msg: WeixinMessage): InboundAttachment[] {
+    const out: InboundAttachment[] = [];
+    for (const item of msg.item_list ?? []) {
+      let attachment: InboundAttachment | undefined;
+      if (item.voice_item) {
+        const ms = item.voice_item.playtime;
+        attachment = attachmentOf("voice", item.voice_item.media, { mime: "audio/silk", ...(ms ? { durationSec: Math.max(1, Math.round(ms / 1000)) } : {}) });
+      } else if (item.file_item) {
+        const size = Number(item.file_item.len ?? "");
+        attachment = attachmentOf("document", item.file_item.media, {
+          ...(item.file_item.file_name ? { filename: item.file_item.file_name } : {}),
+          ...(Number.isFinite(size) && size > 0 ? { size } : {}),
+        });
+      } else if (item.video_item) {
+        const ms = item.video_item.play_length;
+        attachment = attachmentOf("video", item.video_item.media, { mime: "video/mp4", ...(ms ? { durationSec: Math.max(1, Math.round(ms / 1000)) } : {}) });
+      }
+      if (attachment) out.push(attachment);
+    }
+    return out;
+  }
+
+  /**
+   * Uploads bytes to the CDN for `toUser`: a random AES-128 key and file key,
+   * `getuploadurl`, then the encrypted bytes; returns the item's `media`.
+   */
+  async function upload(toUser: string, type: keyof typeof UPLOAD_MEDIA_TYPE, bytes: Uint8Array): Promise<{ media: CdnMedia; cipherSize: number }> {
+    const key = new Uint8Array(randomBytes(16));
+    const keyHex = toHex(key);
+    const cipher = encryptAes128Ecb(bytes, key);
+    const filekey = toHex(new Uint8Array(randomBytes(16)));
+    const target = await client.post<UploadUrlResponse>("/ilink/bot/getuploadurl", {
+      filekey,
+      media_type: UPLOAD_MEDIA_TYPE[type],
+      to_user_id: toUser,
+      rawsize: bytes.byteLength,
+      rawfilemd5: createHash("md5").update(bytes).digest("hex"),
+      filesize: cipher.byteLength,
+      no_need_thumb: true,
+      aeskey: keyHex,
+    });
+    if (!target.upload_param) throw new Error("WeChat did not return an upload URL");
+    const res = await ctx.http.fetch(`${cdn()}/upload?encrypted_query_param=${encodeURIComponent(target.upload_param)}&filekey=${encodeURIComponent(filekey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: cipher as BodyInit,
+    });
+    if (!res.ok) throw new Error(`WeChat media upload failed (HTTP ${res.status})`);
+    const downloadParam = res.headers.get("x-encrypted-param");
+    if (!downloadParam) throw new Error("WeChat media upload returned no download parameter");
+    return {
+      media: { encrypt_query_param: downloadParam, aes_key: Buffer.from(keyHex).toString("base64"), encrypt_type: 1 },
+      cipherSize: cipher.byteLength,
+    };
+  }
+
+  async function sendItems(chatId: string, contextToken: string, items: unknown[]): Promise<string> {
+    const clientId = crypto.randomUUID();
+    await client.post("/ilink/bot/sendmessage", {
+      msg: { from_user_id: "", to_user_id: chatId, client_id: clientId, message_type: 2, message_state: 2, context_token: contextToken, item_list: items },
+    });
+    return clientId;
   }
 
   async function handleMessage(msg: WeixinMessage): Promise<void> {
@@ -169,7 +280,13 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       const image = item.image_item ? imageOf(item.image_item) : undefined;
       return image ? [image] : [];
     });
-    const textValue = body || (images.length ? "[图片]" : "");
+    const attachments = attachmentsOf(msg);
+    const first = attachments[0];
+    const placeholder = images.length ? "[图片]"
+      : first?.kind === "voice" ? "[语音]"
+        : first?.kind === "video" ? "[视频]"
+          : first ? `[文件${first.filename ? ` ${first.filename}` : ""}]` : "";
+    const textValue = body || placeholder;
     if (!textValue) return;
     const message: InboundMessage = {
       instanceId: ctx.instanceId,
@@ -183,6 +300,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       kind: body ? "text" : "media",
       text: textValue,
       ...(images.length ? { images } : {}),
+      ...(attachments.length ? { attachments } : {}),
       timestampMs: msg.create_time_ms ?? Date.now(),
       raw: msg,
     };
@@ -305,22 +423,28 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       const contextToken = contextTokenOf(chatId);
       if (!contextToken) throw new Error(`WeChat can only reply to ${chatId} after they sent a message (no context_token)`);
       let last = "";
-      for (const chunk of splitText(message.text, MAX_MESSAGE)) {
-        const clientId = crypto.randomUUID();
-        await client.post("/ilink/bot/sendmessage", {
-          msg: {
-            from_user_id: "",
-            to_user_id: chatId,
-            client_id: clientId,
-            message_type: 2,
-            message_state: 2,
-            context_token: contextToken,
-            item_list: [{ type: 1, text_item: { text: chunk } }],
-          },
-        });
-        last = clientId;
-      }
+      for (const chunk of splitText(message.text, MAX_MESSAGE)) last = await sendItems(chatId, contextToken, [{ type: 1, text_item: { text: chunk } }]);
       return last;
+    },
+
+    /** Uploads one media message: images and videos natively, anything else as a file; the caption follows as text. */
+    async sendMedia(chatId: string, media: OutboundMedia): Promise<string> {
+      if (!token) throw new Error("this WeChat instance is not bound yet (scan the QR code in the console)");
+      const contextToken = contextTokenOf(chatId);
+      if (!contextToken) throw new Error(`WeChat can only reply to ${chatId} after they sent a message (no context_token)`);
+      if (media.bytes.byteLength > MAX_UPLOAD_BYTES) throw new Error(`WeChat uploads are limited to ${MAX_UPLOAD_BYTES / 1024 / 1024} MiB`);
+      const type = itemTypeOf(media);
+      const { media: cdnMedia, cipherSize } = await upload(chatId, type, media.bytes);
+      const item = type === "image" ? { type: 2, image_item: { media: cdnMedia, mid_size: cipherSize } }
+        : type === "video" ? { type: 5, video_item: { media: cdnMedia, video_size: cipherSize } }
+          : { type: 4, file_item: { media: cdnMedia, file_name: media.filename, len: String(media.bytes.byteLength) } };
+      const id = await sendItems(chatId, contextToken, [item]);
+      if (media.caption?.trim()) {
+        for (const chunk of splitText(media.caption.trim(), MAX_MESSAGE)) {
+          await sendItems(chatId, contextToken, [{ type: 1, text_item: { text: chunk } }]).catch((err) => ctx.log.debug("weixin caption failed", { err: errorMessage(err) }));
+        }
+      }
+      return id;
     },
 
     async sendTyping(chatId: string) {
@@ -374,7 +498,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 export const weixinDriver = defineChannelDriver<WeixinConfig>({
   platform: PLATFORM,
   name: "WeChat (微信 ClawBot)",
-  description: "Personal WeChat over Tencent's official iLink Bot API: QR code binding in the console, HTTP long polling, typing indicator and encrypted images.",
+  description: "Personal WeChat over Tencent's official iLink Bot API: QR code binding in the console, HTTP long polling, typing indicator, encrypted media in and out.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: WeixinConfig,
   createInstance: (ctx) => createWeixinInstance(ctx),
@@ -383,8 +507,8 @@ export const weixinDriver = defineChannelDriver<WeixinConfig>({
 export default definePlugin({
   id: "channel-weixin",
   name: "WeChat (微信 ClawBot)",
-  description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator and encrypted media.",
-  version: "1.0.0",
+  description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -3,7 +3,7 @@
 import {
   defineChannelDriver,
   definePlugin,
-  z
+  z as z2
 } from "@tgseek/sdk";
 
 // lib/common.ts
@@ -455,7 +455,7 @@ class DiscordGateway {
 
 // plugins/channel-discord/src/rest.ts
 var DISCORD_API = "https://discord.com/api/v10";
-var USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 1.0.0)";
+var USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 2.0.0)";
 
 class DiscordApiError extends Error {
   route;
@@ -569,6 +569,9 @@ var PERM = {
   CREATE_PUBLIC_THREADS: 1n << 35n,
   CREATE_PRIVATE_THREADS: 1n << 36n,
   SEND_MESSAGES_IN_THREADS: 1n << 38n,
+  MANAGE_ROLES: 1n << 28n,
+  MANAGE_WEBHOOKS: 1n << 29n,
+  MANAGE_THREADS: 1n << 34n,
   MODERATE_MEMBERS: 1n << 40n
 };
 var INTENT = {
@@ -602,16 +605,58 @@ function placeOf(channelId, ctx, guildId) {
     title: guildName ? `${guildName} ${name}` : name
   };
 }
-function attachmentsOf(atts) {
-  return (atts ?? []).map((a) => ({ kind: a.content_type?.startsWith("image/") ? "photo" : "document", name: a.filename, ...a.content_type ? { mime: a.content_type } : {}, size: a.size }));
+var IS_VOICE_MESSAGE = 1 << 13;
+function kindOf(a) {
+  const type = a.content_type ?? "";
+  if (((a.flags ?? 0) & IS_VOICE_MESSAGE) !== 0)
+    return "voice";
+  if (type === "image/gif")
+    return "animation";
+  if (type.startsWith("audio/"))
+    return "audio";
+  if (type.startsWith("video/"))
+    return "video";
+  return "document";
 }
+function stickerUrl(sticker) {
+  const format = sticker.format_type ?? 1;
+  if (format === 3)
+    return;
+  return `https://media.discordapp.net/stickers/${sticker.id}.${format === 4 ? "gif" : "png"}`;
+}
+function attachmentsOf(atts, stickers, ctx) {
+  const out = [];
+  for (const a of atts ?? []) {
+    if (isImage(a) && a.content_type !== "image/gif")
+      continue;
+    out.push(ctx.file(a.url, {
+      kind: kindOf(a),
+      filename: a.filename,
+      size: a.size,
+      ...a.content_type ? { mime: a.content_type } : {},
+      ...a.duration_secs !== undefined ? { durationSec: Math.round(a.duration_secs) } : {}
+    }));
+  }
+  for (const sticker of stickers ?? []) {
+    const url = stickerUrl(sticker);
+    if (url)
+      out.push(ctx.file(url, { kind: "sticker", filename: `${sticker.name}.${url.endsWith(".gif") ? "gif" : "png"}`, mime: url.endsWith(".gif") ? "image/gif" : "image/png" }));
+  }
+  return out;
+}
+var isImage = (a) => Boolean(a.content_type?.startsWith("image/")) && a.content_type !== "image/svg+xml";
 function imageAttachments(atts) {
-  return (atts ?? []).filter((a) => a.content_type?.startsWith("image/") && a.content_type !== "image/svg+xml");
+  return (atts ?? []).filter((a) => isImage(a) && a.content_type !== "image/gif");
 }
 function placeholder(msg) {
   const atts = msg.attachments ?? [];
-  if (atts.length)
-    return atts.every((a) => a.content_type?.startsWith("image/")) ? "[\u56FE\u7247]" : `[\u6587\u4EF6 ${atts.map((a) => a.filename).join(", ")}]`;
+  if (atts.length) {
+    if (atts.every((a) => a.content_type?.startsWith("image/")))
+      return "[\u56FE\u7247]";
+    if (atts.length === 1 && ((atts[0].flags ?? 0) & IS_VOICE_MESSAGE) !== 0)
+      return "[\u8BED\u97F3]";
+    return `[\u6587\u4EF6 ${atts.map((a) => a.filename).join(", ")}]`;
+  }
   if (msg.sticker_items?.length)
     return `[\u8D34\u7EB8 ${msg.sticker_items[0].name}]`;
   return "";
@@ -621,12 +666,14 @@ function replyOf(msg, ctx) {
   if (!ref || (msg.message_reference?.type ?? 0) !== 0)
     return;
   const images = imageAttachments(ref.attachments).map(ctx.image);
+  const attachments = attachmentsOf(ref.attachments, ref.sticker_items, ctx);
   return {
     messageId: ref.id,
     sender: senderOf(ref.author, ref.member?.nick, Boolean(ref.webhook_id)),
     text: ref.content || placeholder(ref),
     fromSelf: ref.author.id === ctx.selfId,
-    ...images.length ? { images } : {}
+    ...images.length ? { images } : {},
+    ...attachments.length ? { attachments } : {}
   };
 }
 function normalizeMessage(msg, ctx, edit) {
@@ -643,6 +690,7 @@ function normalizeMessage(msg, ctx, edit) {
   const dm = !msg.guild_id && ctx.channel(msg.channel_id)?.type !== 3;
   const place = dm ? { chatId: msg.author.id, chatType: "private", title: displayName(msg.author) } : placeOf(msg.channel_id, ctx, msg.guild_id);
   const images = imageAttachments(atts).map(ctx.image);
+  const attachments = attachmentsOf(atts, msg.sticker_items, ctx);
   const replyTo = replyOf(msg, ctx);
   const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
   return {
@@ -662,7 +710,7 @@ function normalizeMessage(msg, ctx, edit) {
     mentionsSelf,
     ...edit ? { isEdit: true } : {},
     ...images.length ? { images } : {},
-    ...atts.length ? { attachments: attachmentsOf(atts) } : {},
+    ...attachments.length ? { attachments } : {},
     timestampMs: Date.parse(edit && msg.edited_timestamp || msg.timestamp) || Date.now(),
     raw: msg
   };
@@ -689,25 +737,214 @@ function normalizeInteraction(interaction, ctx) {
   };
 }
 
+// plugins/channel-discord/src/tools.ts
+import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+var DISCORD_TOOL_NAMES = ["discord_manage_role", "discord_manage_thread", "discord_send_embed"];
+var PRIVILEGED = PERM.ADMINISTRATOR | PERM.MANAGE_GUILD | PERM.MANAGE_ROLES | PERM.MANAGE_CHANNELS | PERM.MANAGE_WEBHOOKS | PERM.BAN_MEMBERS | PERM.KICK_MEMBERS | PERM.MODERATE_MEMBERS | PERM.MANAGE_MESSAGES | PERM.MANAGE_THREADS;
+var snowflake = z.string().trim().regex(/^\d{15,22}$/, "a Discord id");
+function parseColor(value) {
+  if (value === undefined)
+    return;
+  if (typeof value === "number")
+    return value;
+  const hex = /^(?:#|0x)?([0-9a-f]{6})$/i.exec(value.trim())?.[1];
+  if (!hex)
+    throw new PluginToolError("color \u9700\u8981\u662F #RRGGBB \u5F62\u5F0F\u7684\u5341\u516D\u8FDB\u5236\u989C\u8272\u3002");
+  return Number.parseInt(hex, 16);
+}
+function createDiscordTools(deps) {
+  const { rest } = deps;
+  function ownInstance(ctx) {
+    if (ctx.chat.instanceId !== deps.instanceId)
+      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 Discord \u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+  }
+  async function call(label, work) {
+    try {
+      return await work();
+    } catch (err) {
+      if (err instanceof DiscordApiError)
+        throw new PluginToolError(`Discord \u62D2\u7EDD\u4E86 ${label}\uFF1A${err.description}`);
+      throw err;
+    }
+  }
+  async function threadOf(ctx, id) {
+    const threadId = id ?? ctx.turn?.threadId;
+    if (!threadId)
+      throw new PluginToolError("\u8BF7\u63D0\u4F9B thread_id\uFF0C\u6216\u5728\u8981\u64CD\u4F5C\u7684\u5E16\u5B50 / \u7EBF\u7A0B\u91CC\u4E0B\u8FBE\u6307\u4EE4\u3002");
+    const thread = await deps.resolveChannel(threadId);
+    if (!thread || !isThread(thread.type) || thread.parent_id !== ctx.chat.chatId) {
+      throw new PluginToolError("\u53EA\u80FD\u64CD\u4F5C\u5F53\u524D\u9891\u9053\u91CC\u7684\u7EBF\u7A0B\u3002");
+    }
+    return thread;
+  }
+  const manageThread = defineChannelTool({
+    name: "discord_manage_thread",
+    description: "Create, rename, archive or unarchive a thread in the current Discord channel. create: name (optional message_id starts the thread from that message; in a forum channel the first post uses initial_message). " + "Other actions use thread_id or the thread the request was sent in.",
+    schema: z.object({
+      action: z.enum(["create", "rename", "archive", "unarchive"]),
+      name: z.string().trim().min(1).max(100).optional().describe("Thread name (create, rename)"),
+      thread_id: snowflake.optional().describe("Thread to change; default: the thread of the request"),
+      message_id: snowflake.optional().describe("create: start the thread from this message of the channel"),
+      initial_message: z.string().trim().min(1).max(2000).optional().describe("create in a forum channel: text of the first post"),
+      private: z.boolean().optional().describe("create: a private thread (text channels only)"),
+      auto_archive_minutes: z.union([z.literal(60), z.literal(1440), z.literal(4320), z.literal(10080)]).optional().describe("Minutes of inactivity before archiving"),
+      lock: z.boolean().optional().describe("archive: also lock the thread so only moderators can unarchive it")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      const chatId = ctx.chat.chatId;
+      if (args.action === "create") {
+        if (!args.name)
+          throw new PluginToolError("\u521B\u5EFA\u7EBF\u7A0B\u9700\u8981\u63D0\u4F9B name\u3002");
+        const parent = await deps.resolveChannel(chatId);
+        if (!parent?.guild_id)
+          throw new PluginToolError("\u53EA\u80FD\u5728\u670D\u52A1\u5668\u9891\u9053\u91CC\u521B\u5EFA\u7EBF\u7A0B\u3002");
+        const archive = args.auto_archive_minutes ? { auto_archive_duration: args.auto_archive_minutes } : {};
+        let thread;
+        if (parent.type === CHANNEL.GUILD_FORUM || parent.type === CHANNEL.GUILD_MEDIA) {
+          thread = await call("\u521B\u5EFA\u5E16\u5B50", () => rest.post(`/channels/${chatId}/threads`, {
+            name: args.name,
+            ...archive,
+            message: { content: args.initial_message ?? args.name, allowed_mentions: { parse: [] } }
+          }, { reason: "tgseek: create thread" }));
+        } else if (args.message_id) {
+          thread = await call("\u521B\u5EFA\u7EBF\u7A0B", () => rest.post(`/channels/${chatId}/messages/${args.message_id}/threads`, { name: args.name, ...archive }, { reason: "tgseek: create thread" }));
+        } else {
+          thread = await call("\u521B\u5EFA\u7EBF\u7A0B", () => rest.post(`/channels/${chatId}/threads`, {
+            name: args.name,
+            ...archive,
+            type: args.private ? CHANNEL.PRIVATE_THREAD : CHANNEL.PUBLIC_THREAD
+          }, { reason: "tgseek: create thread" }));
+        }
+        return { ok: true, action: "created", threadId: thread.id, name: thread.name ?? args.name };
+      }
+      const thread = await threadOf(ctx, args.thread_id);
+      if (args.action === "rename") {
+        if (!args.name)
+          throw new PluginToolError("\u91CD\u547D\u540D\u9700\u8981\u63D0\u4F9B name\u3002");
+        await call("\u91CD\u547D\u540D\u7EBF\u7A0B", () => rest.patch(`/channels/${thread.id}`, { name: args.name }, { reason: "tgseek: rename thread" }));
+        return { ok: true, action: "renamed", threadId: thread.id, name: args.name };
+      }
+      const archived = args.action === "archive";
+      await call(archived ? "\u5F52\u6863\u7EBF\u7A0B" : "\u53D6\u6D88\u5F52\u6863", () => rest.patch(`/channels/${thread.id}`, {
+        archived,
+        ...archived && args.lock !== undefined ? { locked: args.lock } : {},
+        ...!archived ? { locked: false } : {},
+        ...args.auto_archive_minutes ? { auto_archive_duration: args.auto_archive_minutes } : {}
+      }, { reason: `tgseek: ${args.action} thread` }));
+      return { ok: true, action: archived ? "archived" : "unarchived", threadId: thread.id };
+    }
+  });
+  const manageRole = defineChannelTool({
+    name: "discord_manage_role",
+    description: "Add a server role to a member, or remove it. role is a role id or exact role name; user_id defaults to the author of the replied-to message. " + "Roles with moderator or admin permissions can only be handed out by an owner.",
+    schema: z.object({
+      action: z.enum(["add", "remove"]),
+      role: z.string().trim().min(1).max(100).describe("Role id or exact role name"),
+      user_id: snowflake.optional().describe("Member; default: the author of the replied-to message"),
+      reason: z.string().trim().max(200).optional().describe("Audit log reason")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      const userId = args.user_id ?? ctx.turn?.replyToUserId;
+      if (!userId)
+        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u76EE\u6807\u6210\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+      const guild = await call("\u8BFB\u53D6\u670D\u52A1\u5668", () => deps.guildOf(ctx.chat.chatId));
+      const roles = guild.roles ?? [];
+      const wanted = args.role.replace(/^<@&(\d+)>$/, "$1");
+      const role = roles.find((r) => r.id === wanted) ?? roles.filter((r) => r.name === wanted).at(0);
+      if (!role)
+        throw new PluginToolError(`\u8FD9\u4E2A\u670D\u52A1\u5668\u6CA1\u6709\u540D\u4E3A\u300C${args.role}\u300D\u7684\u8EAB\u4EFD\u7EC4\u3002`);
+      if (role.id === guild.id)
+        throw new PluginToolError("@everyone \u4E0D\u80FD\u88AB\u6DFB\u52A0\u6216\u79FB\u9664\u3002");
+      if (role.managed)
+        throw new PluginToolError("\u8FD9\u4E2A\u8EAB\u4EFD\u7EC4\u7531\u96C6\u6210\uFF08\u673A\u5668\u4EBA / \u8BA2\u9605\uFF09\u7BA1\u7406\uFF0C\u4E0D\u80FD\u624B\u52A8\u5206\u914D\u3002");
+      if ((BigInt(role.permissions) & PRIVILEGED) !== 0n && !ctx.caller.isOwner) {
+        throw new PluginToolError("\u8FD9\u4E2A\u8EAB\u4EFD\u7EC4\u5E26\u6709\u7BA1\u7406\u6743\u9650\uFF0C\u53EA\u6709\u673A\u5668\u4EBA\u4E3B\u4EBA\u53EF\u4EE5\u5206\u914D\u6216\u79FB\u9664\u3002");
+      }
+      const path = `/guilds/${guild.id}/members/${userId}/roles/${role.id}`;
+      const reason = `tgseek: ${args.reason ?? `${args.action} role`}`;
+      if (args.action === "add")
+        await call("\u6DFB\u52A0\u8EAB\u4EFD\u7EC4", () => rest.put(path, undefined, { reason }));
+      else
+        await call("\u79FB\u9664\u8EAB\u4EFD\u7EC4", () => rest.delete(path, { reason }));
+      return { ok: true, action: args.action === "add" ? "added" : "removed", userId, roleId: role.id, role: role.name };
+    }
+  });
+  const sendEmbed = defineChannelTool({
+    name: "discord_send_embed",
+    description: "Send a rich Discord embed to the current conversation: title, description (Markdown), color (#RRGGBB), url, up to 25 fields and a footer.",
+    schema: z.object({
+      title: z.string().trim().min(1).max(256).optional(),
+      description: z.string().trim().min(1).max(4096).optional().describe("Markdown body"),
+      color: z.union([z.string().trim().max(10), z.number().int().min(0).max(16777215)]).optional().describe("#RRGGBB"),
+      url: z.url({ protocol: /^https?$/ }).max(2048).optional().describe("Link of the title"),
+      fields: z.array(z.object({
+        name: z.string().trim().min(1).max(256),
+        value: z.string().trim().min(1).max(1024),
+        inline: z.boolean().optional()
+      })).max(25).optional(),
+      footer: z.string().trim().min(1).max(2048).optional()
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      if (!args.title && !args.description && !args.fields?.length)
+        throw new PluginToolError("embed \u81F3\u5C11\u9700\u8981 title\u3001description \u6216 fields \u4E4B\u4E00\u3002");
+      const total = (args.title?.length ?? 0) + (args.description?.length ?? 0) + (args.footer?.length ?? 0) + (args.fields ?? []).reduce((n, f) => n + f.name.length + f.value.length, 0);
+      if (total > 6000)
+        throw new PluginToolError("embed \u7684\u6587\u5B57\u603B\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 6000 \u4E2A\u5B57\u7B26\u3002");
+      const embed = {
+        ...args.title ? { title: args.title } : {},
+        ...args.description ? { description: args.description } : {},
+        ...args.url ? { url: args.url } : {},
+        ...args.color !== undefined ? { color: parseColor(args.color) } : {},
+        ...args.fields?.length ? { fields: args.fields.map((f) => ({ name: f.name, value: f.value, inline: f.inline ?? false })) } : {},
+        ...args.footer ? { footer: { text: args.footer } } : {}
+      };
+      const channelId = await call("\u53D1\u9001 embed", () => deps.targetChannel(ctx.chat.chatId, ctx.turn?.threadId));
+      const sent = await call("\u53D1\u9001 embed", () => rest.post(`/channels/${channelId}/messages`, { embeds: [embed], allowed_mentions: { parse: [] } }));
+      deps.remember(sent.id, channelId);
+      return { ok: true, messageId: sent.id };
+    }
+  });
+  return [manageRole, manageThread, sendEmbed];
+}
+
 // plugins/channel-discord/src/index.ts
 var PLATFORM = "discord";
 var MAX_MESSAGE = 2000;
 var MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+var MAX_FILE_BYTES = 20 * 1024 * 1024;
+var POLL_MAX_ANSWERS = 10;
+var POLL_MAX_ANSWER_CHARS = 55;
+var POLL_MAX_HOURS = 768;
 var DRAFT_INTERVAL_MS = 1000;
 var MAX_TIMEOUT_MS = 28 * 86400000 - 60000;
 var MAX_CUSTOM_ID = 100;
 var SUPPRESS_EMBEDS = 1 << 2;
 var SUPPRESS_NOTIFICATIONS = 1 << 12;
 var EPHEMERAL = 1 << 6;
-var snowflake = z.string().regex(/^\d{15,22}$/, "a Discord id");
-var DiscordConfig = z.object({
-  tokenSecret: z.string().min(1).max(64).describe("Vault secret (kind discord_bot_token) that holds the bot token"),
-  publicKey: z.string().regex(/^[0-9a-fA-F]{64}$/, "the application's 64-character hex public key").optional().describe("Application public key; enables the Interactions endpoint at the instance webhook URL"),
-  memberIntent: z.boolean().default(true).describe("Server Members intent (privileged): join events for verification"),
-  messageContentIntent: z.boolean().default(true).describe("Message Content intent (privileged): read messages that do not mention the bot"),
-  verifyChannelId: snowflake.optional().describe("Channel for join verification prompts; default: each server's system channel"),
-  quarantineRoleId: snowflake.optional().describe("Role used to mute members; default: Discord timeouts"),
-  streaming: z.boolean().default(true).describe("Stream replies by editing a preview message")
+var IS_VOICE_MESSAGE2 = 1 << 13;
+var VOICE_WAVEFORM = btoa(String.fromCharCode(...new Uint8Array(64).fill(32)));
+function reactionPath(emoji) {
+  const custom = /^<a?:([A-Za-z0-9_~-]{1,32}):(\d{15,22})>$/.exec(emoji) ?? /^([A-Za-z0-9_~-]{1,32}):(\d{15,22})$/.exec(emoji);
+  return encodeURIComponent(custom ? `${custom[1]}:${custom[2]}` : emoji);
+}
+var snowflake2 = z2.string().regex(/^\d{15,22}$/, "a Discord id");
+var DiscordConfig = z2.object({
+  tokenSecret: z2.string().min(1).max(64).describe("Vault secret (kind discord_bot_token) that holds the bot token"),
+  publicKey: z2.string().regex(/^[0-9a-fA-F]{64}$/, "the application's 64-character hex public key").optional().describe("Application public key; enables the Interactions endpoint at the instance webhook URL"),
+  memberIntent: z2.boolean().default(true).describe("Server Members intent (privileged): join events for verification"),
+  messageContentIntent: z2.boolean().default(true).describe("Message Content intent (privileged): read messages that do not mention the bot"),
+  verifyChannelId: snowflake2.optional().describe("Channel for join verification prompts; default: each server's system channel"),
+  quarantineRoleId: snowflake2.optional().describe("Role used to mute members; default: Discord timeouts"),
+  streaming: z2.boolean().default(true).describe("Stream replies by editing a preview message")
 });
 var CAPABILITIES = {
   richFormat: "markdown",
@@ -834,12 +1071,26 @@ function createDiscordInstance(ctx, deps = {}) {
       }
     };
   }
+  function fileLoader(url, meta) {
+    return {
+      ...meta,
+      async load(signal) {
+        if (meta.size !== undefined && meta.size > MAX_FILE_BYTES)
+          throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        const res = await ctx.http.fetch(url, { signal });
+        if (!res.ok)
+          throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
+        return readCapped(res, MAX_FILE_BYTES);
+      }
+    };
+  }
   const normalizeCtx = () => ({
     instanceId: ctx.instanceId,
     selfId: me?.id,
     channel: (id) => channels.get(id),
     guildName: (id) => guilds.get(id)?.name,
     image: imageLoader,
+    file: fileLoader,
     resolveData: (data) => data.startsWith("x:") ? aliases.get(data) : undefined
   });
   function customId(data) {
@@ -1028,6 +1279,16 @@ function createDiscordInstance(ctx, deps = {}) {
     messageChannel.set(sent.id, channelId);
     return sent.id;
   }
+  async function postFile(channelId, payload, file) {
+    const form = new FormData;
+    form.set("payload_json", JSON.stringify(payload));
+    form.set("files[0]", new Blob([file.bytes], file.mime ? { type: file.mime } : {}), file.name);
+    const sent = await rest.request("POST", `/channels/${channelId}/messages`, { form });
+    messageChannel.set(sent.id, channelId);
+    return sent.id;
+  }
+  const replyRef = (opts) => opts.replyTo ? { message_reference: { message_id: opts.replyTo, fail_if_not_exists: false } } : {};
+  const reactions = new TtlMap(7 * 86400000, 20000);
   const port = {
     get identity() {
       return me ? { platform: PLATFORM, id: me.id, name: displayName(me), username: me.username } : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
@@ -1083,6 +1344,85 @@ function createDiscordInstance(ctx, deps = {}) {
       const sent = await rest.request("POST", `/channels/${channelId}/messages`, { form });
       messageChannel.set(sent.id, channelId);
       return sent.id;
+    },
+    async sendMedia(chatId, media, opts = {}) {
+      const channelId = await targetChannel(chatId, opts.threadId);
+      const rows = components(opts.buttons);
+      const base = {
+        allowed_mentions: { parse: [] },
+        flags: opts.silent ? SUPPRESS_NOTIFICATIONS : 0,
+        ...replyRef(opts),
+        ...rows?.length ? { components: rows } : {}
+      };
+      const file = { name: media.filename, bytes: media.bytes, ...media.mime ? { mime: media.mime } : {} };
+      const ogg = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:ogg|opus)$/i.test(media.filename);
+      if (media.kind === "voice" && ogg && !media.caption) {
+        try {
+          return await postFile(channelId, {
+            ...base,
+            flags: base.flags | IS_VOICE_MESSAGE2,
+            attachments: [{ id: 0, filename: media.filename, duration_secs: media.durationSec ?? 1, waveform: VOICE_WAVEFORM }]
+          }, file);
+        } catch (err) {
+          if (!(err instanceof DiscordApiError) || err.status !== 400)
+            throw err;
+          ctx.log.debug("discord voice message refused, sending as file", { err: errorMessage(err) });
+        }
+      }
+      return postFile(channelId, {
+        ...base,
+        ...media.caption ? { content: media.caption.slice(0, MAX_MESSAGE) } : {},
+        attachments: [{ id: 0, filename: media.filename }]
+      }, file);
+    },
+    async react(chatId, messageId, emoji) {
+      const channelId = messageChannel.get(messageId) ?? await targetChannel(chatId);
+      const base = `/channels/${channelId}/messages/${messageId}/reactions`;
+      const previous = reactions.get(messageId);
+      const value = emoji?.trim() || null;
+      if (value && previous === value)
+        return;
+      const stale = previous ? [previous] : value ? [] : ((await rest.get(`/channels/${channelId}/messages/${messageId}`)).reactions ?? []).filter((r) => r.me).map((r) => r.emoji.id ? `${r.emoji.name ?? "_"}:${r.emoji.id}` : r.emoji.name ?? "").filter(Boolean);
+      for (const old of stale)
+        await rest.delete(`${base}/${reactionPath(old)}/@me`).catch((err) => ctx.log.debug("discord reaction removal failed", { err: errorMessage(err) }));
+      if (value) {
+        await rest.put(`${base}/${reactionPath(value)}/@me`);
+        reactions.set(messageId, value);
+      } else {
+        reactions.delete(messageId);
+      }
+    },
+    async sendPoll(chatId, poll, opts = {}) {
+      if (poll.type === "quiz")
+        throw new Error("Discord polls have no quiz mode");
+      if (poll.isAnonymous === true)
+        throw new Error("Discord polls are never anonymous: voters are visible to everyone");
+      const question = poll.question.trim().slice(0, 300);
+      const answers = poll.options.map((option) => option.trim()).filter(Boolean);
+      if (!question)
+        throw new Error("a poll needs a question");
+      if (answers.length < 1 || answers.length > POLL_MAX_ANSWERS)
+        throw new Error(`a Discord poll has 1\u2013${POLL_MAX_ANSWERS} answers`);
+      if (answers.some((a) => a.length > POLL_MAX_ANSWER_CHARS))
+        throw new Error(`Discord poll answers have at most ${POLL_MAX_ANSWER_CHARS} characters`);
+      const hours = poll.openPeriodSec ? Math.min(Math.max(Math.ceil(poll.openPeriodSec / 3600), 1), POLL_MAX_HOURS) : 24;
+      const channelId = await targetChannel(chatId, opts.threadId);
+      return postMessage(channelId, {
+        poll: {
+          question: { text: question },
+          answers: answers.map((text) => ({ poll_media: { text } })),
+          duration: hours,
+          allow_multiselect: poll.allowsMultipleAnswers ?? false,
+          layout_type: 1
+        },
+        allowed_mentions: { parse: [] },
+        ...opts.silent ? { flags: SUPPRESS_NOTIFICATIONS } : {},
+        ...replyRef(opts)
+      });
+    },
+    async stopPoll(chatId, messageId) {
+      const channelId = messageChannel.get(messageId) ?? await targetChannel(chatId);
+      await rest.post(`/channels/${channelId}/polls/${messageId}/expire`);
     },
     async sendTyping(chatId, threadId) {
       try {
@@ -1210,9 +1550,18 @@ function createDiscordInstance(ctx, deps = {}) {
     log: ctx.log,
     ...deps.connect ? { connect: deps.connect } : {}
   });
+  const tools = createDiscordTools({
+    instanceId: ctx.instanceId,
+    rest,
+    resolveChannel,
+    guildOf,
+    targetChannel,
+    remember: (messageId, channelId) => messageChannel.set(messageId, channelId)
+  });
   const adapter = {
     port,
     modPort,
+    tools,
     interactionPort: {
       async answerAction(actionId, textValue) {
         const interaction = interactions.get(actionId);
@@ -1308,7 +1657,7 @@ function createDiscordInstance(ctx, deps = {}) {
 var discordDriver = defineChannelDriver({
   platform: PLATFORM,
   name: "Discord",
-  description: "Discord bot: Gateway WebSocket and Interactions endpoint, streaming edits, buttons, join verification, moderation and threads.",
+  description: "Discord bot: Gateway WebSocket and Interactions endpoint, streaming edits, buttons, join verification, moderation, media, reactions, polls, threads and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: DiscordConfig,
   createInstance: (ctx) => createDiscordInstance(ctx)
@@ -1316,15 +1665,16 @@ var discordDriver = defineChannelDriver({
 var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
-  description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
     network: ["discord.com", "*.discord.gg", "gateway.discord.gg", "cdn.discordapp.com", "media.discordapp.net"],
     secrets: ["discord_bot_token"],
-    storage: []
+    storage: [],
+    tools: [...DISCORD_TOOL_NAMES]
   },
   setup(api) {
     api.channel(discordDriver);
@@ -1332,11 +1682,14 @@ var src_default = definePlugin({
 });
 export {
   CAPABILITIES,
+  DISCORD_TOOL_NAMES,
   DiscordConfig,
+  MAX_FILE_BYTES,
   MAX_MESSAGE,
   PLATFORM,
   createDiscordInstance,
   src_default as default,
   discordDriver,
+  reactionPath,
   verifyInteraction
 };

@@ -2,19 +2,22 @@
   "schemaVersion": 2,
   "id": "channel-feishu",
   "kind": "plugin",
-  "version": "1.0.0",
-  "minCoreVersion": "0.4.0",
+  "version": "2.0.0",
+  "minCoreVersion": "0.5.0",
   "risk": "elevated",
   "category": "channel",
   "name": "Feishu / Lark",
-  "description": "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification and moderation.",
+  "description": "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   "author": "DejavuMoe",
   "entry": "src/index.ts",
   "permissions": {
     "channel": [
       "feishu"
     ],
-    "tools": [],
+    "tools": [
+      "feishu_send_card",
+      "feishu_set_chat_info"
+    ],
     "storage": [
       "plugin"
     ],

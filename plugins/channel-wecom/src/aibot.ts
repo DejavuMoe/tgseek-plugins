@@ -12,18 +12,24 @@
  * - `aibot_event_callback` delivers template card button presses;
  *   `aibot_respond_update_msg` updates the pressed card.
  * - `aibot_send_msg` pushes a message without a callback (scheduled jobs).
+ * - Files and videos arrive as encrypted downloads (per-URL `aeskey`); voice
+ *   arrives already transcribed.
  *
- * Group messages reach the bot only when they @-mention it.
+ * Group messages reach the bot only when they @-mention it. The long
+ * connection can only send Markdown, text, stream and template card
+ * messages, so this mode offers no `sendMedia` (the core reports media as
+ * unsupported); a self-built app (`mode: app`) can send media.
  */
 import type {
-  ButtonRows, ChannelAdapter, ChannelInstanceContext, ChannelMessagePort, InboundImage, InboundMessage, OutboundMessage, OutboundOptions,
+  ButtonRows, ChannelAdapter, ChannelInstanceContext, ChannelMessagePort, InboundAttachment, InboundImage, InboundMessage, OutboundMessage, OutboundOptions,
 } from "@tgseek/sdk";
 import {
   backoffMs, clip, errorMessage, flatButtons, Inbound, isRawId, openSocket, readCapped, sleep, socketClosed, socketOpened, socketText, text, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { decryptWeComMedia } from "./crypto.ts";
-import { MAX_IMAGE_BYTES, MAX_PUSH_BYTES, MAX_STREAM_BYTES, newId, PLATFORM, render, splitBytes } from "./format.ts";
+import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_PUSH_BYTES, MAX_STREAM_BYTES, newId, PLATFORM, render, splitBytes } from "./format.ts";
 import type { WeComConfig } from "./index.ts";
+import { createWeComTools, type WeComCard } from "./tools.ts";
 
 /** Hosts a long connection may open (the plugin's `permissions.network`). */
 export const AIBOT_SOCKET_HOSTS = ["openws.work.weixin.qq.com", "*.work.weixin.qq.com", "*.weixin.qq.com"] as const;
@@ -48,6 +54,8 @@ interface AiBotItem {
   text?: { content?: string };
   image?: { url?: string; aeskey?: string };
   voice?: { content?: string };
+  file?: { url?: string; aeskey?: string; filename?: string; file_name?: string };
+  video?: { url?: string; aeskey?: string };
 }
 
 export interface AiBotMessage extends AiBotItem {
@@ -212,16 +220,45 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     };
   }
 
-  /** Text and images of one message (or of its quote). */
-  function contentOf(item: AiBotItem & { mixed?: AiBotMessage["mixed"] }): { text: string; images: InboundImage[] } {
+  /** An encrypted file or video download (AES-256-CBC with the per-URL `aeskey`). */
+  function fileOf(kind: InboundAttachment["kind"], media: { url?: string; aeskey?: string; filename?: string; file_name?: string } | undefined): InboundAttachment | null {
+    const url = media?.url;
+    if (!url) return null;
+    const filename = media.filename ?? media.file_name;
+    return {
+      kind,
+      ...(filename ? { filename } : {}),
+      ...(kind === "video" ? { mime: "video/mp4" } : {}),
+      async load(signal) {
+        const res = await ctx.http.fetch(url, { signal });
+        if (!res.ok) throw new Error(`WeCom file download failed (HTTP ${res.status})`);
+        // AES padding adds at most 32 bytes to the plaintext.
+        const bytes = await readCapped(res, MAX_FILE_BYTES + 32);
+        const plain = media.aeskey ? decryptWeComMedia(bytes, media.aeskey) : bytes;
+        if (plain.byteLength > MAX_FILE_BYTES) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        return plain;
+      },
+    };
+  }
+
+  /** Text, images and files of one message (or of its quote). */
+  function contentOf(item: AiBotItem & { mixed?: AiBotMessage["mixed"] }): { text: string; images: InboundImage[]; attachments: InboundAttachment[] } {
     switch (item.msgtype) {
       case "text":
-        return { text: item.text?.content ?? "", images: [] };
+        return { text: item.text?.content ?? "", images: [], attachments: [] };
       case "voice":
-        return { text: item.voice?.content ?? "", images: [] };
+        return { text: item.voice?.content ?? "", images: [], attachments: [] };
       case "image": {
         const img = imageOf(item.image);
-        return { text: "", images: img ? [img] : [] };
+        return { text: "", images: img ? [img] : [], attachments: [] };
+      }
+      case "file": {
+        const file = fileOf("document", item.file);
+        return { text: "", images: [], attachments: file ? [file] : [] };
+      }
+      case "video": {
+        const video = fileOf("video", item.video);
+        return { text: "", images: [], attachments: video ? [video] : [] };
       }
       case "mixed": {
         const parts: string[] = [];
@@ -233,10 +270,10 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
             if (img) images.push(img);
           }
         }
-        return { text: parts.join("\n"), images };
+        return { text: parts.join("\n"), images, attachments: [] };
       }
       default:
-        return { text: "", images: [] };
+        return { text: "", images: [], attachments: [] };
     }
   }
 
@@ -259,16 +296,25 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     let body_ = content.text;
     if (group && body.msgtype !== "voice") body_ = stripMention(body_);
     else body_ = body_.trim();
-    const placeholder = content.images.length ? "[图片]" : body.msgtype === "voice" ? "[语音]" : "";
+    const fileName = content.attachments[0]?.filename;
+    const placeholder = content.images.length ? "[图片]"
+      : body.msgtype === "voice" ? "[语音]"
+        : body.msgtype === "video" ? "[视频]"
+          : body.msgtype === "file" ? (fileName ? `[文件 ${fileName}]` : "[文件]") : "";
     const textValue = body_ || placeholder;
     if (!textValue) return;
 
     let replyTo: InboundMessage["replyTo"];
     if (body.quote) {
       const quoted = contentOf(body.quote);
-      const quotedText = quoted.text.trim() || (quoted.images.length ? "[图片]" : "");
+      const quotedText = quoted.text.trim() || (quoted.images.length ? "[图片]" : quoted.attachments.length ? "[文件]" : "");
       if (quotedText || quoted.images.length) {
-        replyTo = { messageId: `quote-${msgId}`.slice(0, 128), ...(quotedText ? { text: quotedText } : {}), ...(quoted.images.length ? { images: quoted.images } : {}) };
+        replyTo = {
+          messageId: `quote-${msgId}`.slice(0, 128),
+          ...(quotedText ? { text: quotedText } : {}),
+          ...(quoted.images.length ? { images: quoted.images } : {}),
+          ...(quoted.attachments.length ? { attachments: quoted.attachments } : {}),
+        };
       }
     }
 
@@ -285,6 +331,7 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
       text: textValue,
       ...(group ? { mentionsSelf: true } : {}),
       ...(content.images.length ? { images: content.images } : {}),
+      ...(content.attachments.length ? { attachments: content.attachments } : {}),
       ...(replyTo ? { replyTo } : {}),
       timestampMs: body.create_time ? (body.create_time > 1e12 ? body.create_time : body.create_time * 1000) : Date.now(),
       raw: body,
@@ -451,8 +498,32 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     messageLink: () => null,
   };
 
+  /** A `text_notice` template card: answers the chat's open callback when there is one, else is pushed. */
+  async function sendCard(chatId: string, input: WeComCard): Promise<string> {
+    const taskId = newId("tgseek_");
+    const template = {
+      card_type: "text_notice",
+      main_title: { title: clip(input.title, 26), ...(input.description ? { desc: clip(input.description.split("\n")[0] ?? "", 30) } : {}) },
+      ...(input.highlight ? { emphasis_content: { title: clip(input.highlight, 10) } } : {}),
+      ...(input.description ? { sub_title_text: clip(input.description, 1000) } : {}),
+      ...(input.url ? { jump_list: [{ type: 1, title: clip(input.buttonText ?? "查看详情", 13), url: input.url }], card_action: { type: 1, url: input.url } } : { card_action: { type: 0 } }),
+      task_id: taskId,
+    };
+    const reply = replies.get(chatId);
+    if (reply && !reply.streamId) {
+      replies.delete(chatId);
+      for (const [msgId, value] of repliesByMsg.entries()) if (value === reply) repliesByMsg.delete(msgId);
+      await send("aibot_respond_msg", { msgtype: "template_card", template_card: template }, reply.reqId);
+      return taskId;
+    }
+    const chatType = chatTypeOf(chatId);
+    await send("aibot_send_msg", { chatid: chatId, ...(chatType ? { chat_type: chatType } : {}), msgtype: "template_card", template_card: template });
+    return taskId;
+  }
+
   const adapter: ChannelAdapter = {
     port,
+    tools: createWeComTools({ instanceId: ctx.instanceId, sendCard }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const press = pressed.get(actionId);

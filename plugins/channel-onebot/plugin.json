@@ -2,19 +2,23 @@
   "schemaVersion": 2,
   "id": "channel-onebot",
   "kind": "plugin",
-  "version": "1.0.0",
-  "minCoreVersion": "0.4.0",
+  "version": "2.0.0",
+  "minCoreVersion": "0.5.0",
   "risk": "elevated",
   "category": "channel",
   "name": "OneBot v11 (QQ)",
-  "description": "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification and moderation.",
+  "description": "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
   "author": "DejavuMoe",
   "entry": "src/index.ts",
   "permissions": {
     "channel": [
       "onebot"
     ],
-    "tools": [],
+    "tools": [
+      "onebot_send_poke",
+      "onebot_set_essence",
+      "onebot_set_group_card"
+    ],
     "storage": [
       "plugin"
     ],

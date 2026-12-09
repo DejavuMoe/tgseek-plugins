@@ -3,7 +3,7 @@
 import {
   defineChannelDriver,
   definePlugin,
-  z
+  z as z2
 } from "@tgseek/sdk";
 
 // lib/common.ts
@@ -86,6 +86,13 @@ function toHex(bytes) {
   let out = "";
   for (const b of view)
     out += b.toString(16).padStart(2, "0");
+  return out;
+}
+function fromBase64(text) {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0;i < binary.length; i++)
+    out[i] = binary.charCodeAt(i);
   return out;
 }
 function toBase64(bytes) {
@@ -258,6 +265,21 @@ function segmentsOf(message) {
   }
   return [];
 }
+var httpUrl = (value) => value && /^https?:\/\//.test(value) ? value : undefined;
+function mediaRef(kind, data) {
+  const url = httpUrl(data.url) ?? httpUrl(data.file);
+  const size = Number(data.file_size ?? data.size ?? "");
+  const filename = data.name || data.file_name || (kind === "document" && data.file && !url ? data.file : undefined);
+  return {
+    kind,
+    ...url ? { url } : {},
+    ...data.file && !httpUrl(data.file) ? { file: data.file } : {},
+    ...data.file_id ? { fileId: data.file_id } : {},
+    ...data.busid ? { busid: data.busid } : {},
+    ...filename ? { filename } : {},
+    ...Number.isFinite(size) && size > 0 ? { size } : {}
+  };
+}
 function describe(segments, selfId, name = () => {
   return;
 }) {
@@ -289,7 +311,6 @@ function describe(segments, selfId, name = () => {
         const url = seg.data.url ?? (/^https?:\/\//.test(seg.data.file ?? "") ? seg.data.file : "");
         if (url)
           images.push({ url, file: seg.data.file ?? "" });
-        attachments.push({ kind: "photo" });
         text += seg.data.summary && seg.data.summary !== "" ? seg.data.summary : "[\u56FE\u7247]";
         break;
       }
@@ -298,18 +319,20 @@ function describe(segments, selfId, name = () => {
         break;
       case "mface":
         text += seg.data.summary || "[\u8868\u60C5]";
+        if (httpUrl(seg.data.url))
+          attachments.push({ kind: "sticker", url: seg.data.url, filename: `${seg.data.emoji_id || "sticker"}.gif` });
         break;
       case "record":
         text += "[\u8BED\u97F3]";
-        attachments.push({ kind: "voice" });
+        attachments.push(mediaRef("voice", seg.data));
         break;
       case "video":
         text += "[\u89C6\u9891]";
-        attachments.push({ kind: "video" });
+        attachments.push(mediaRef("video", seg.data));
         break;
       case "file":
         text += `[\u6587\u4EF6 ${seg.data.name ?? seg.data.file ?? ""}]`;
-        attachments.push({ kind: "document", ...seg.data.name ? { name: seg.data.name } : {} });
+        attachments.push(mediaRef("document", seg.data));
         break;
       case "forward":
         text += "[\u5408\u5E76\u8F6C\u53D1]";
@@ -348,23 +371,140 @@ function numericChoice(text) {
   return n >= 1 ? n : null;
 }
 
+// plugins/channel-onebot/src/tools.ts
+import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+var ONEBOT_TOOL_NAMES = ["onebot_send_poke", "onebot_set_essence", "onebot_set_group_card"];
+var qq = z.union([z.number().int().positive(), z.string().trim().regex(/^\d{5,12}$/, "a QQ number")]).transform((v) => String(v));
+var messageId = z.union([z.number().int(), z.string().trim().regex(/^-?\d{1,20}$/, "a message id")]).transform((v) => String(v));
+function createOneBotTools(deps) {
+  function ownInstance(ctx) {
+    if (ctx.chat.instanceId !== deps.instanceId)
+      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 QQ \u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+  }
+  function groupOf(ctx) {
+    if (ctx.chat.type !== "chat" || !/^\d{5,12}$/.test(ctx.chat.chatId))
+      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728 QQ \u7FA4\u91CC\u4F7F\u7528\u3002");
+    return Number(ctx.chat.chatId);
+  }
+  async function act(label, action, params) {
+    try {
+      return await deps.call(action, params);
+    } catch (err) {
+      throw new PluginToolError(`QQ \u62D2\u7EDD\u4E86${label}\uFF08${action}\uFF09\uFF1A${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const setEssence = defineChannelTool({
+    name: "onebot_set_essence",
+    description: "Add a message of the current QQ group to the group's essence messages (\u7CBE\u534E\u6D88\u606F), or remove it. message_id defaults to the replied-to message.",
+    schema: z.object({
+      action: z.enum(["set", "delete"]),
+      message_id: messageId.optional().describe("Message id; default: the replied-to message")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      const groupId = groupOf(ctx);
+      const id = args.message_id ?? ctx.turn?.replyToMessageId;
+      if (!id)
+        throw new PluginToolError("\u8BF7\u63D0\u4F9B message_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u8981\u8BBE\u4E3A\u7CBE\u534E\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+      const original = await act("\u8BFB\u53D6\u6D88\u606F", "get_msg", { message_id: Number(id) });
+      if (!original || original.group_id !== undefined && String(original.group_id) !== String(groupId) || original.message_type !== undefined && original.message_type !== "group") {
+        throw new PluginToolError("\u53EA\u80FD\u5904\u7406\u5F53\u524D\u7FA4\u91CC\u7684\u6D88\u606F\u3002");
+      }
+      if (args.action === "set")
+        await act("\u8BBE\u4E3A\u7CBE\u534E", "set_essence_msg", { message_id: Number(id) });
+      else
+        await act("\u79FB\u51FA\u7CBE\u534E", "delete_essence_msg", { message_id: Number(id) });
+      return { ok: true, action: args.action === "set" ? "set" : "deleted", messageId: id };
+    }
+  });
+  const setGroupCard = defineChannelTool({
+    name: "onebot_set_group_card",
+    description: "In the current QQ group: target=card sets a member's group nickname (\u7FA4\u540D\u7247; empty clears it; user_id defaults to the author of the replied-to message), target=group_name renames the group.",
+    schema: z.object({
+      target: z.enum(["card", "group_name"]),
+      user_id: qq.optional().describe("Member (target=card); default: the author of the replied-to message"),
+      value: z.string().trim().max(60).describe("New group nickname, or new group name")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      const groupId = groupOf(ctx);
+      if (args.target === "group_name") {
+        if (!args.value)
+          throw new PluginToolError("\u7FA4\u540D\u4E0D\u80FD\u4E3A\u7A7A\u3002");
+        await act("\u4FEE\u6539\u7FA4\u540D", "set_group_name", { group_id: groupId, group_name: args.value });
+        deps.rememberGroup(String(groupId), args.value);
+        return { ok: true, target: "group_name", name: args.value };
+      }
+      const userId = args.user_id ?? ctx.turn?.replyToUserId;
+      if (!userId)
+        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u76EE\u6807\u6210\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+      await act("\u4FEE\u6539\u7FA4\u540D\u7247", "set_group_card", { group_id: groupId, user_id: Number(userId), card: args.value });
+      return { ok: true, target: "card", userId, card: args.value };
+    }
+  });
+  const sendPoke = defineChannelTool({
+    name: "onebot_send_poke",
+    description: "Poke (\u6233\u4E00\u6233) a member of the current QQ group, or the person in the current private chat. user_id defaults to the author of the replied-to message (group) or the chat partner (private).",
+    schema: z.object({
+      user_id: qq.optional().describe("Who to poke; default: the replied-to author (group) or the chat partner (private)")
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      ownInstance(ctx);
+      if (ctx.chat.type === "dm") {
+        const peer = ctx.chat.chatId;
+        const target = args.user_id ?? peer;
+        if (target !== peer && target !== deps.selfId())
+          throw new PluginToolError("\u79C1\u804A\u91CC\u53EA\u80FD\u6233\u5F53\u524D\u804A\u5929\u5BF9\u8C61\u3002");
+        await pokeWith([["friend_poke", { user_id: Number(target) }], ["send_poke", { user_id: Number(target) }]]);
+        return { ok: true, userId: target };
+      }
+      const groupId = groupOf(ctx);
+      const target = args.user_id ?? ctx.turn?.replyToUserId;
+      if (!target)
+        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u8981\u6233\u7684\u6210\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+      await pokeWith([["group_poke", { group_id: groupId, user_id: Number(target) }], ["send_poke", { group_id: groupId, user_id: Number(target) }]]);
+      return { ok: true, userId: target };
+    }
+  });
+  async function pokeWith(attempts) {
+    let last;
+    for (const [action, params] of attempts) {
+      try {
+        await deps.call(action, params);
+        return;
+      } catch (err) {
+        last = err;
+      }
+    }
+    throw new PluginToolError(`QQ \u62D2\u7EDD\u4E86\u6233\u4E00\u6233\uFF1A${last instanceof Error ? last.message : String(last)}`);
+  }
+  return [sendPoke, setEssence, setGroupCard];
+}
+
 // plugins/channel-onebot/src/index.ts
 var PLATFORM = "onebot";
 var MAX_MESSAGE = 3000;
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var CALL_TIMEOUT_MS = 30000;
 var MAX_BAN_SEC = 30 * 86400 - 60;
 var SOFT_MUTE_WINDOW_MS = 120000;
 var PROMPT_TTL_MS = 30 * 60000;
-var OneBotConfig = z.object({
-  mode: z.enum(["reverse", "forward", "http"]).default("reverse").describe("reverse: the OneBot implementation connects to /ws/channel/<instance>; forward: tgseek connects to its WebSocket; http: HTTP POST events + HTTP API"),
-  url: z.string().regex(/^wss?:\/\/\S+$/, "a ws:// or wss:// URL").optional().describe("Forward WebSocket URL of the implementation (forward mode)"),
-  httpApiUrl: z.string().regex(/^https?:\/\/\S+$/, "an http(s):// URL").optional().describe("HTTP API base URL of the implementation (http mode)"),
-  accessTokenSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind onebot_access_token): the implementation's access_token"),
-  signatureSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind onebot_secret): HMAC-SHA1 secret of HTTP POST events"),
-  selfId: z.string().regex(/^\d{5,12}$/).optional().describe("Expected bot QQ number; other accounts are refused"),
-  verifyMuteMode: z.enum(["soft", "hard"]).default("soft").describe("How new members are muted during join verification"),
-  segmentDelayMs: z.number().int().min(0).max(5000).default(400).describe("Pause between message segments to one chat")
+var OneBotConfig = z2.object({
+  mode: z2.enum(["reverse", "forward", "http"]).default("reverse").describe("reverse: the OneBot implementation connects to /ws/channel/<instance>; forward: tgseek connects to its WebSocket; http: HTTP POST events + HTTP API"),
+  url: z2.string().regex(/^wss?:\/\/\S+$/, "a ws:// or wss:// URL").optional().describe("Forward WebSocket URL of the implementation (forward mode)"),
+  httpApiUrl: z2.string().regex(/^https?:\/\/\S+$/, "an http(s):// URL").optional().describe("HTTP API base URL of the implementation (http mode)"),
+  accessTokenSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind onebot_access_token): the implementation's access_token"),
+  signatureSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind onebot_secret): HMAC-SHA1 secret of HTTP POST events"),
+  selfId: z2.string().regex(/^\d{5,12}$/).optional().describe("Expected bot QQ number; other accounts are refused"),
+  verifyMuteMode: z2.enum(["soft", "hard"]).default("soft").describe("How new members are muted during join verification"),
+  segmentDelayMs: z2.number().int().min(0).max(5000).default(400).describe("Pause between message segments to one chat")
 });
 var CAPABILITIES = {
   richFormat: "plain",
@@ -377,6 +517,15 @@ var CAPABILITIES = {
   supportsButtons: true,
   supportsModeration: true
 };
+function qqEmojiId(emoji) {
+  const value = emoji.trim();
+  if (/^\d{1,6}$/.test(value))
+    return value;
+  const chars = [...value.replace(/\uFE0F/g, "")];
+  if (chars.length !== 1)
+    throw new Error(`QQ reactions take one emoji or a face id, not ${value}`);
+  return String(chars[0].codePointAt(0));
+}
 
 class OneBotError extends Error {
   action;
@@ -536,6 +685,43 @@ function createOneBotInstance(ctx, deps = {}) {
       }
     };
   }
+  function attachment(ref, groupId) {
+    const fetchUrl = async (url, signal) => {
+      const res = await ctx.http.fetch(url, { signal });
+      if (!res.ok)
+        throw new Error(`QQ file download failed (HTTP ${res.status})`);
+      return readCapped(res, MAX_FILE_BYTES);
+    };
+    return {
+      kind: ref.kind,
+      ...ref.filename ? { filename: ref.filename } : {},
+      ...ref.size !== undefined ? { size: ref.size } : {},
+      ...ref.kind === "voice" ? { mime: "audio/amr" } : ref.kind === "video" ? { mime: "video/mp4" } : {},
+      async load(signal) {
+        if (ref.size !== undefined && ref.size > MAX_FILE_BYTES)
+          throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        if (ref.url)
+          return fetchUrl(ref.url, signal);
+        const id = ref.fileId ?? ref.file;
+        if (id) {
+          const data = await call("get_file", { file_id: id, file: id }).catch(() => null);
+          if (data?.base64) {
+            if (data.base64.length > MAX_FILE_BYTES * 4 / 3 + 4)
+              throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+            return fromBase64(data.base64);
+          }
+          if (data?.url && /^https?:\/\//.test(data.url))
+            return fetchUrl(data.url, signal);
+        }
+        if (groupId && ref.fileId) {
+          const data = await call("get_group_file_url", { group_id: Number(groupId), file_id: ref.fileId, ...ref.busid ? { busid: Number(ref.busid) } : {} });
+          if (data?.url && /^https?:\/\//.test(data.url))
+            return fetchUrl(data.url, signal);
+        }
+        throw new Error("the OneBot implementation offers no download for this file");
+      }
+    };
+  }
   function senderName(ev) {
     const name = ev.sender?.card || ev.sender?.nickname || String(ev.user_id);
     names.set(String(ev.user_id), name);
@@ -627,12 +813,13 @@ function createOneBotInstance(ctx, deps = {}) {
             messageId: parsed.replyId,
             text: body.text,
             ...author ? { sender: { id: author, name: original.sender?.card || original.sender?.nickname || author, isBot: author === selfId }, fromSelf: author === selfId } : {},
-            ...body.images.length ? { images: body.images.map((i) => image(i.url)) } : {}
+            ...body.images.length ? { images: body.images.map((i) => image(i.url)) } : {},
+            ...body.attachments.length ? { attachments: body.attachments.map((a) => attachment(a, isGroup ? chatId : undefined)) } : {}
           };
         }
       } catch {}
     }
-    if (!parsed.text && !parsed.images.length)
+    if (!parsed.text && !parsed.images.length && !parsed.attachments.length)
       return;
     await inbound.emit({ type: "message", message: {
       instanceId: ctx.instanceId,
@@ -643,12 +830,12 @@ function createOneBotInstance(ctx, deps = {}) {
       chatUsername: null,
       messageId: String(ev.message_id),
       sender: { id: userId, name, isBot: false, kind: ev.sub_type === "anonymous" ? "anonymous_admin" : "user" },
-      kind: parsed.images.length && !segments.some((s) => s.type === "text" && s.data.text?.trim()) ? "media" : "text",
+      kind: (parsed.images.length || parsed.attachments.length) && !segments.some((s) => s.type === "text" && s.data.text?.trim()) ? "media" : "text",
       text: parsed.text || "[\u56FE\u7247]",
       ...replyTo ? { replyTo } : {},
       mentionsSelf: parsed.mentionsSelf,
       ...parsed.images.length ? { images: parsed.images.map((i) => image(i.url)) } : {},
-      ...parsed.attachments.length ? { attachments: parsed.attachments } : {},
+      ...parsed.attachments.length ? { attachments: parsed.attachments.map((a) => attachment(a, isGroup ? chatId : undefined)) } : {},
       timestampMs: (ev.time ?? Date.now() / 1000) * 1000,
       raw: ev
     } });
@@ -765,6 +952,18 @@ function createOneBotInstance(ctx, deps = {}) {
     const result = isGroupChat(chatId) ? await call("send_group_msg", { group_id: Number(chatId), message: segments }) : await call("send_private_msg", { user_id: Number(chatId), message: segments });
     return String(result.message_id);
   }
+  const replySegment = (opts) => opts.replyTo ? [{ type: "reply", data: { id: opts.replyTo } }] : [];
+  async function uploadFile(chatId, file, caption) {
+    const base64 = `base64://${toBase64(file.bytes)}`;
+    if (isGroupChat(chatId))
+      await call("upload_group_file", { group_id: Number(chatId), file: base64, name: file.name });
+    else
+      await call("upload_private_file", { user_id: Number(chatId), file: base64, name: file.name });
+    const notice = caption ? `${caption}
+[\u6587\u4EF6 ${file.name}]` : `[\u6587\u4EF6 ${file.name}]`;
+    return sendSegments(chatId, [{ type: "text", data: { text: notice } }]);
+  }
+  const reactions = new TtlMap(7 * 86400000, 20000);
   function isBanned(groupId, userId) {
     const until = ctx.storage.get(`ban:${groupId}:${userId}`);
     if (until === undefined)
@@ -802,22 +1001,64 @@ function createOneBotInstance(ctx, deps = {}) {
       }
     },
     async sendDocument(chatId, file, caption, opts = {}) {
-      const base64 = `base64://${toBase64(file.bytes)}`;
       if (/\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file.name)) {
         return sendSegments(chatId, [
-          ...opts.replyTo ? [{ type: "reply", data: { id: opts.replyTo } }] : [],
-          { type: "image", data: { file: base64 } },
+          ...replySegment(opts),
+          { type: "image", data: { file: `base64://${toBase64(file.bytes)}` } },
           ...caption ? [{ type: "text", data: { text: `
 ${caption}` } }] : []
         ]);
       }
-      if (isGroupChat(chatId))
-        await call("upload_group_file", { group_id: Number(chatId), file: base64, name: file.name });
-      else
-        await call("upload_private_file", { user_id: Number(chatId), file: base64, name: file.name });
-      const notice = caption ? `${caption}
-[\u6587\u4EF6 ${file.name}]` : `[\u6587\u4EF6 ${file.name}]`;
-      return sendSegments(chatId, [{ type: "text", data: { text: notice } }]);
+      return uploadFile(chatId, file, caption);
+    },
+    async sendMedia(chatId, media, opts = {}) {
+      const file = `base64://${toBase64(media.bytes)}`;
+      switch (media.kind) {
+        case "photo":
+        case "sticker":
+        case "animation":
+          return sendSegments(chatId, [
+            ...replySegment(opts),
+            { type: "image", data: { file, ...media.kind === "sticker" ? { sub_type: "1" } : {} } },
+            ...media.caption ? [{ type: "text", data: { text: `
+${media.caption}` } }] : []
+          ]);
+        case "voice":
+        case "audio":
+        case "video": {
+          const id = await sendSegments(chatId, [{ type: media.kind === "video" ? "video" : "record", data: { file } }]);
+          if (media.caption) {
+            await sendSegments(chatId, [...replySegment({ replyTo: id }), { type: "text", data: { text: media.caption } }]).catch((err) => ctx.log.debug("onebot caption failed", { err: errorMessage(err) }));
+          }
+          return id;
+        }
+        default:
+          return uploadFile(chatId, { name: media.filename, bytes: media.bytes }, media.caption);
+      }
+    },
+    async react(_chatId, messageId, emoji) {
+      const previous = reactions.get(messageId);
+      const id = emoji?.trim() ? qqEmojiId(emoji) : null;
+      if (id && previous === id)
+        return;
+      const like = async (emojiId, set) => {
+        try {
+          await call("set_msg_emoji_like", { message_id: Number(messageId), emoji_id: emojiId, set });
+        } catch (err) {
+          if (err instanceof OneBotError && (err.retcode === 404 || err.retcode === 1404)) {
+            throw new Error("this OneBot implementation does not support message reactions (set_msg_emoji_like)");
+          }
+          throw err;
+        }
+      };
+      if (previous)
+        await like(previous, false).catch((err) => ctx.log.debug("onebot reaction removal failed", { err: errorMessage(err) }));
+      if (id) {
+        await like(id, true);
+        reactions.set(messageId, id);
+      } else {
+        reactions.delete(messageId);
+      }
     },
     directory: {
       async lookupChat(query) {
@@ -964,6 +1205,7 @@ ${caption}` } }] : []
   const adapter = {
     port,
     modPort,
+    tools: createOneBotTools({ instanceId: ctx.instanceId, call, selfId: () => selfId, rememberGroup: (id, name) => groups.set(id, name) }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const target = actionTargets.get(actionId);
@@ -1067,7 +1309,7 @@ ${caption}` } }] : []
 var oneBotDriver = defineChannelDriver({
   platform: PLATFORM,
   name: "OneBot v11 (QQ)",
-  description: "OneBot v11: forward or reverse WebSocket or HTTP POST, numbered replies for buttons, join verification and group moderation.",
+  description: "OneBot v11: forward or reverse WebSocket or HTTP POST, numbered replies for buttons, join verification, group moderation, media, reactions and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: OneBotConfig,
   createInstance: (ctx) => createOneBotInstance(ctx)
@@ -1075,15 +1317,16 @@ var oneBotDriver = defineChannelDriver({
 var src_default = definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
-  description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification and moderation.",
-  version: "1.0.0",
+  description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
     network: ["*"],
     secrets: ["onebot_access_token", "onebot_secret"],
-    storage: ["plugin"]
+    storage: ["plugin"],
+    tools: [...ONEBOT_TOOL_NAMES]
   },
   setup(api) {
     api.channel(oneBotDriver);
@@ -1091,13 +1334,16 @@ var src_default = definePlugin({
 });
 export {
   CAPABILITIES,
+  MAX_FILE_BYTES,
   MAX_MESSAGE,
+  ONEBOT_TOOL_NAMES,
   OneBotConfig,
   OneBotError,
   PLATFORM,
   createOneBotInstance,
   src_default as default,
   oneBotDriver,
+  qqEmojiId,
   renderOptions,
   tokenOf,
   verifyOneBotSignature

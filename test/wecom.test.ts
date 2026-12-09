@@ -278,6 +278,8 @@ function app() {
           return { errcode: 0, errmsg: "ok", msgid: `msg${++sent}` };
         case "/cgi-bin/media/get":
           return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/jpeg" } });
+        case "/cgi-bin/media/upload":
+          return { errcode: 0, errmsg: "ok", type: call.url.searchParams.get("type"), media_id: `mid-${call.url.searchParams.get("type")}` };
         default:
           return undefined;
       }
@@ -337,5 +339,113 @@ describe("self-built app", () => {
     expect(sends[0]!.url.searchParams.get("access_token")).toBe("tok1");
     expect(sends[0]!.body).toEqual({ touser: "ann", msgtype: "markdown", agentid: 1000002, markdown: { content: "**hi** x" } });
     expect(sends[1]!.body).toEqual({ touser: "ann", msgtype: "text", agentid: 1000002, text: { content: "plain" } });
+  });
+});
+
+describe("SDK v2.1: files, media and native tools", () => {
+  const toolCtx = (chatId: string, over: { instanceId?: string; type?: string } = {}) => ({
+    caller: { id: "ann", name: "ann", isOwner: false, capabilities: ["chat"] },
+    chat: { scopeKey: `inst1:dm:${chatId}`, type: over.type ?? "dm", instanceId: over.instanceId ?? "inst1", chatId, title: chatId },
+    isOwnerDm: false,
+    signal: new AbortController().signal,
+    storage: {} as any,
+    http: {} as any,
+  }) as any;
+
+  test("aibot: encrypted file and video messages become lazy InboundAttachments", async () => {
+    const keyB64 = randomBytes(32).toString("base64");
+    const pdf = new TextEncoder().encode("%PDF-1.7 tgseek");
+    const { ws, h } = await started({}, {
+      route: (call) => call.url.host === "file.work.weixin.qq.com" ? new Response(encryptMedia(pdf, keyB64) as BodyInit) : undefined,
+    });
+    ws.receive(callback("r1", { msgid: "f1", chattype: "single", from: { userid: "ann" }, msgtype: "file", file: { url: "https://file.work.weixin.qq.com/f", aeskey: keyB64 } }));
+    ws.receive(callback("r2", { msgid: "f2", chatid: "wrgroup1", chattype: "group", from: { userid: "bob" }, msgtype: "video", video: { url: "https://file.work.weixin.qq.com/v", aeskey: keyB64 } }));
+    await until(() => h.events.length === 2);
+    const file = h.events[0].message;
+    expect(file).toMatchObject({ text: "[文件]", kind: "media" });
+    expect(file.attachments[0]).toMatchObject({ kind: "document" });
+    expect(await file.attachments[0].load()).toEqual(pdf);
+    expect(h.events[1].message).toMatchObject({ text: "[视频]" });
+    expect(h.events[1].message.attachments[0]).toMatchObject({ kind: "video", mime: "video/mp4" });
+  });
+
+  test("aibot: no sendMedia (the long connection sends no media); wecom_send_card answers the callback or pushes", async () => {
+    const { ws, h, adapter, frames } = await started();
+    expect(adapter.port.sendMedia).toBeUndefined();
+    const manifest = await Bun.file(new URL("../plugins/channel-wecom/plugin.json", import.meta.url)).json();
+    const plugin = (await import("../plugins/channel-wecom/src/index.ts")).default as any;
+    expect((adapter.tools ?? []).map((t) => t.name).sort()).toEqual(manifest.permissions.tools);
+    expect([...plugin.permissions.tools].sort()).toEqual(manifest.permissions.tools);
+    const tool = adapter.tools![0]!;
+    expect(tool).toMatchObject({ name: "wecom_send_card", anyOf: ["chat"], scopes: ["chat", "dm"] });
+    const run = (args: unknown, c: any) => tool.execute(tool.schema.parse(args) as never, c);
+
+    ws.receive(callback("r1", { msgid: "m1", chattype: "single", from: { userid: "ann" }, msgtype: "text", text: { content: "hi" } }));
+    await until(() => h.events.length === 1);
+    const result = await run({ title: "部署完成", description: "版本 v2\n全部通过", highlight: "100%", url: "https://ci.example.com/1", button_text: "查看" }, toolCtx("ann"));
+    expect(result).toMatchObject({ ok: true });
+    const reply = frames("aibot_respond_msg")[0];
+    expect(reply.headers.req_id).toBe("r1");
+    expect(reply.body.template_card).toMatchObject({
+      card_type: "text_notice", main_title: { title: "部署完成", desc: "版本 v2" }, emphasis_content: { title: "100%" },
+      jump_list: [{ type: 1, title: "查看", url: "https://ci.example.com/1" }], card_action: { type: 1, url: "https://ci.example.com/1" },
+    });
+    await run({ title: "提醒" }, toolCtx("ann"));
+    expect(frames("aibot_send_msg")[0].body).toMatchObject({ chatid: "ann", chat_type: 1, msgtype: "template_card", template_card: { card_type: "text_notice", card_action: { type: 0 } } });
+    await expect(run({ title: "x" }, toolCtx("ann", { instanceId: "other" }))).rejects.toThrow(/所属/);
+  });
+
+  test("app: inbound voice and video media download through media/get", async () => {
+    const { h, adapter } = app();
+    await adapter.start(async (e) => void h.events.push(e));
+    const voiceXml = `<xml><FromUserName><![CDATA[ann]]></FromUserName><CreateTime>1700000002</CreateTime><MsgType><![CDATA[voice]]></MsgType><MediaId><![CDATA[vm1]]></MediaId><Format><![CDATA[amr]]></Format><Recognition><![CDATA[你好呀]]></Recognition><MsgId>2001</MsgId></xml>`;
+    const videoXml = `<xml><FromUserName><![CDATA[ann]]></FromUserName><CreateTime>1700000003</CreateTime><MsgType><![CDATA[video]]></MsgType><MediaId><![CDATA[vd1]]></MediaId><ThumbMediaId><![CDATA[th]]></ThumbMediaId><MsgId>2002</MsgId></xml>`;
+    await adapter.handleWebhook!(callbackRequest(voiceXml));
+    await adapter.handleWebhook!(callbackRequest(videoXml));
+    await until(() => h.events.length === 2);
+    const voice = h.events[0].message;
+    expect(voice).toMatchObject({ text: "你好呀", kind: "text" });
+    expect(voice.attachments[0]).toMatchObject({ kind: "voice", mime: "audio/amr" });
+    expect(await voice.attachments[0].load()).toEqual(new Uint8Array([1, 2, 3]));
+    expect(h.callsTo("/cgi-bin/media/get").at(-1)!.url.searchParams.get("media_id")).toBe("vm1");
+    expect(h.events[1].message).toMatchObject({ text: "[视频]", kind: "media" });
+    expect(h.events[1].message.attachments[0]).toMatchObject({ kind: "video" });
+  });
+
+  test("app: sendMedia uploads temporary media and sends image / voice / video / file", async () => {
+    const { h, adapter } = app();
+    await adapter.start(() => undefined);
+    await adapter.port.sendMedia!("ann", { kind: "photo", bytes: new Uint8Array([1]), filename: "a.png", mime: "image/png", caption: "看图" });
+    const upload = h.callsTo("/cgi-bin/media/upload")[0]!;
+    expect(upload.url.searchParams.get("type")).toBe("image");
+    expect(upload.body).toEqual({ media: "<file a.png>" });
+    const sends = () => h.callsTo("/cgi-bin/message/send").map((c) => c.body);
+    expect(sends()[0]).toEqual({ touser: "ann", agentid: 1000002, msgtype: "image", image: { media_id: "mid-image" } });
+    expect(sends()[1]).toEqual({ touser: "ann", msgtype: "text", agentid: 1000002, text: { content: "看图" } });
+
+    await adapter.port.sendMedia!("ann", { kind: "voice", bytes: new Uint8Array([1]), filename: "v.amr" });
+    expect(sends()[2]).toMatchObject({ msgtype: "voice", voice: { media_id: "mid-voice" } });
+    await adapter.port.sendMedia!("ann", { kind: "video", bytes: new Uint8Array([1]), filename: "c.mp4", caption: "演示" });
+    expect(sends()[3]).toMatchObject({ msgtype: "video", video: { media_id: "mid-video", title: "c.mp4", description: "演示" } });
+    expect(sends()).toHaveLength(4);
+    // A non-AMR voice and a document both go out as files.
+    await adapter.port.sendMedia!("ann", { kind: "voice", bytes: new Uint8Array([1]), filename: "v.ogg", mime: "audio/ogg" });
+    await adapter.port.sendMedia!("ann", { kind: "document", bytes: new Uint8Array([1]), filename: "r.pdf" });
+    expect(sends().slice(4).map((b) => b.msgtype)).toEqual(["file", "file"]);
+    expect(h.callsTo("/cgi-bin/media/upload").map((c) => c.url.searchParams.get("type"))).toEqual(["image", "voice", "video", "file", "file"]);
+  });
+
+  test("app: wecom_send_card sends a textcard with a link, otherwise a Markdown card", async () => {
+    const { h, adapter } = app();
+    await adapter.start(() => undefined);
+    const tool = adapter.tools![0]!;
+    const run = (args: unknown) => tool.execute(tool.schema.parse(args) as never, toolCtx("ann"));
+    await run({ title: "审批通过", description: "<b>报销</b>单 #42", highlight: "¥128", url: "https://oa.example.com/42", button_text: "打开" });
+    expect(h.callsTo("/cgi-bin/message/send")[0]!.body).toEqual({
+      touser: "ann", agentid: 1000002, msgtype: "textcard",
+      textcard: { title: "审批通过", description: '&lt;b&gt;报销&lt;/b&gt;单 #42\n<div class="highlight">¥128</div>', url: "https://oa.example.com/42", btntxt: "打开" },
+    });
+    await run({ title: "提醒", description: "明天开会" });
+    expect(h.callsTo("/cgi-bin/message/send")[1]!.body).toMatchObject({ msgtype: "markdown", markdown: { content: "**提醒**\n明天开会" } });
   });
 });

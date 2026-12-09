@@ -6,7 +6,7 @@ import type { ChannelHttp } from "@tgseek/sdk";
 import { errorMessage, sleep } from "../../../lib/common.ts";
 
 export const DISCORD_API = "https://discord.com/api/v10";
-const USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 1.0.0)";
+const USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 2.0.0)";
 
 export class DiscordApiError extends Error {
   override name = "DiscordApiError";
@@ -105,6 +105,9 @@ export interface DAttachment {
   content_type?: string;
   size: number;
   url: string;
+  /** Voice messages: length in seconds. */
+  duration_secs?: number;
+  flags?: number;
 }
 
 export interface DMessage {
@@ -119,7 +122,7 @@ export interface DMessage {
   mentions?: DUser[];
   mention_everyone?: boolean;
   attachments?: DAttachment[];
-  sticker_items?: Array<{ id: string; name: string }>;
+  sticker_items?: Array<{ id: string; name: string; format_type?: number }>;
   message_reference?: { type?: number; message_id?: string; channel_id?: string; guild_id?: string };
   referenced_message?: DMessage | null;
   message_snapshots?: Array<{ message: Partial<DMessage> }>;
@@ -133,6 +136,7 @@ export interface DChannel {
   guild_id?: string;
   name?: string;
   parent_id?: string | null;
+  thread_metadata?: { archived?: boolean; locked?: boolean };
   recipients?: DUser[];
   permission_overwrites?: Array<{ id: string; type: number; allow: string; deny: string }>;
 }
@@ -141,6 +145,8 @@ export interface DRole {
   id: string;
   name: string;
   permissions: string;
+  managed?: boolean;
+  position?: number;
 }
 
 export interface DGuild {
@@ -190,6 +196,9 @@ export const PERM = {
   CREATE_PUBLIC_THREADS: 1n << 35n,
   CREATE_PRIVATE_THREADS: 1n << 36n,
   SEND_MESSAGES_IN_THREADS: 1n << 38n,
+  MANAGE_ROLES: 1n << 28n,
+  MANAGE_WEBHOOKS: 1n << 29n,
+  MANAGE_THREADS: 1n << 34n,
   MODERATE_MEMBERS: 1n << 40n,
 } as const;
 

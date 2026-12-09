@@ -1,6 +1,6 @@
 // @bun
 // plugins/channel-wecom/src/index.ts
-import { defineChannelDriver, definePlugin, z } from "@tgseek/sdk";
+import { defineChannelDriver, definePlugin, z as z2 } from "@tgseek/sdk";
 
 // lib/common.ts
 var RAW_ID_RE = /^[A-Za-z0-9_.@!+=-]{1,128}$/;
@@ -311,7 +311,9 @@ var XML_FIELDS = [
   "AgentID",
   "Event",
   "EventKey",
-  "Recognition"
+  "Recognition",
+  "Format",
+  "ThumbMediaId"
 ];
 var ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 function decodeEntities(value) {
@@ -357,6 +359,7 @@ var MAX_PUSH_BYTES = 4000;
 var MAX_STREAM_BYTES = 20000;
 var MAX_APP_BYTES = 2000;
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var encoder2 = new TextEncoder;
 function byteLength(text) {
   return encoder2.encode(text).byteLength;
@@ -405,6 +408,42 @@ function splitBytes(text, maxBytes) {
 }
 function newId(prefix = "") {
   return `${prefix}${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+// plugins/channel-wecom/src/tools.ts
+import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+var WECOM_TOOL_NAMES = ["wecom_send_card"];
+function createWeComTools(deps) {
+  const sendCard = defineChannelTool({
+    name: "wecom_send_card",
+    description: "Send a rich WeCom card to the current conversation: a title, a description, an optional highlighted figure and an optional link (with button text). " + "The AI Bot sends a template card; a self-built app sends a text card (a link makes it clickable).",
+    schema: z.object({
+      title: z.string().trim().min(1).max(64),
+      description: z.string().trim().min(1).max(1000).optional(),
+      highlight: z.string().trim().min(1).max(20).optional().describe("Short emphasized text, e.g. a number or status"),
+      url: z.url({ protocol: /^https?$/ }).max(2048).optional().describe("Link the card opens"),
+      button_text: z.string().trim().min(1).max(12).optional().describe("Text of the link button")
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      if (ctx.chat.instanceId !== deps.instanceId)
+        throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684\u4F01\u4E1A\u5FAE\u4FE1\u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+      try {
+        const messageId = await deps.sendCard(ctx.chat.chatId, {
+          title: args.title,
+          ...args.description ? { description: args.description } : {},
+          ...args.highlight ? { highlight: args.highlight } : {},
+          ...args.url ? { url: args.url } : {},
+          ...args.button_text ? { buttonText: args.button_text } : {}
+        });
+        return { ok: true, messageId };
+      } catch (err) {
+        throw new PluginToolError(`\u4F01\u4E1A\u5FAE\u4FE1\u62D2\u7EDD\u4E86\u5361\u7247\u6D88\u606F\uFF1A${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  });
+  return [sendCard];
 }
 
 // plugins/channel-wecom/src/aibot.ts
@@ -539,15 +578,44 @@ function createAiBotInstance(ctx, deps = {}) {
       }
     };
   }
+  function fileOf(kind, media) {
+    const url = media?.url;
+    if (!url)
+      return null;
+    const filename = media.filename ?? media.file_name;
+    return {
+      kind,
+      ...filename ? { filename } : {},
+      ...kind === "video" ? { mime: "video/mp4" } : {},
+      async load(signal) {
+        const res = await ctx.http.fetch(url, { signal });
+        if (!res.ok)
+          throw new Error(`WeCom file download failed (HTTP ${res.status})`);
+        const bytes = await readCapped(res, MAX_FILE_BYTES + 32);
+        const plain = media.aeskey ? decryptWeComMedia(bytes, media.aeskey) : bytes;
+        if (plain.byteLength > MAX_FILE_BYTES)
+          throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
+        return plain;
+      }
+    };
+  }
   function contentOf(item) {
     switch (item.msgtype) {
       case "text":
-        return { text: item.text?.content ?? "", images: [] };
+        return { text: item.text?.content ?? "", images: [], attachments: [] };
       case "voice":
-        return { text: item.voice?.content ?? "", images: [] };
+        return { text: item.voice?.content ?? "", images: [], attachments: [] };
       case "image": {
         const img = imageOf(item.image);
-        return { text: "", images: img ? [img] : [] };
+        return { text: "", images: img ? [img] : [], attachments: [] };
+      }
+      case "file": {
+        const file = fileOf("document", item.file);
+        return { text: "", images: [], attachments: file ? [file] : [] };
+      }
+      case "video": {
+        const video = fileOf("video", item.video);
+        return { text: "", images: [], attachments: video ? [video] : [] };
       }
       case "mixed": {
         const parts = [];
@@ -562,10 +630,10 @@ function createAiBotInstance(ctx, deps = {}) {
           }
         }
         return { text: parts.join(`
-`), images };
+`), images, attachments: [] };
       }
       default:
-        return { text: "", images: [] };
+        return { text: "", images: [], attachments: [] };
     }
   }
   async function onMessage(reqId, body) {
@@ -592,16 +660,22 @@ function createAiBotInstance(ctx, deps = {}) {
       body_ = stripMention(body_);
     else
       body_ = body_.trim();
-    const placeholder = content.images.length ? "[\u56FE\u7247]" : body.msgtype === "voice" ? "[\u8BED\u97F3]" : "";
+    const fileName = content.attachments[0]?.filename;
+    const placeholder = content.images.length ? "[\u56FE\u7247]" : body.msgtype === "voice" ? "[\u8BED\u97F3]" : body.msgtype === "video" ? "[\u89C6\u9891]" : body.msgtype === "file" ? fileName ? `[\u6587\u4EF6 ${fileName}]` : "[\u6587\u4EF6]" : "";
     const textValue = body_ || placeholder;
     if (!textValue)
       return;
     let replyTo;
     if (body.quote) {
       const quoted = contentOf(body.quote);
-      const quotedText = quoted.text.trim() || (quoted.images.length ? "[\u56FE\u7247]" : "");
+      const quotedText = quoted.text.trim() || (quoted.images.length ? "[\u56FE\u7247]" : quoted.attachments.length ? "[\u6587\u4EF6]" : "");
       if (quotedText || quoted.images.length) {
-        replyTo = { messageId: `quote-${msgId}`.slice(0, 128), ...quotedText ? { text: quotedText } : {}, ...quoted.images.length ? { images: quoted.images } : {} };
+        replyTo = {
+          messageId: `quote-${msgId}`.slice(0, 128),
+          ...quotedText ? { text: quotedText } : {},
+          ...quoted.images.length ? { images: quoted.images } : {},
+          ...quoted.attachments.length ? { attachments: quoted.attachments } : {}
+        };
       }
     }
     const message = {
@@ -617,6 +691,7 @@ function createAiBotInstance(ctx, deps = {}) {
       text: textValue,
       ...group ? { mentionsSelf: true } : {},
       ...content.images.length ? { images: content.images } : {},
+      ...content.attachments.length ? { attachments: content.attachments } : {},
       ...replyTo ? { replyTo } : {},
       timestampMs: body.create_time ? body.create_time > 1000000000000 ? body.create_time : body.create_time * 1000 : Date.now(),
       raw: body
@@ -800,8 +875,33 @@ function createAiBotInstance(ctx, deps = {}) {
     },
     messageLink: () => null
   };
+  async function sendCard(chatId, input) {
+    const taskId = newId("tgseek_");
+    const template = {
+      card_type: "text_notice",
+      main_title: { title: clip(input.title, 26), ...input.description ? { desc: clip(input.description.split(`
+`)[0] ?? "", 30) } : {} },
+      ...input.highlight ? { emphasis_content: { title: clip(input.highlight, 10) } } : {},
+      ...input.description ? { sub_title_text: clip(input.description, 1000) } : {},
+      ...input.url ? { jump_list: [{ type: 1, title: clip(input.buttonText ?? "\u67E5\u770B\u8BE6\u60C5", 13), url: input.url }], card_action: { type: 1, url: input.url } } : { card_action: { type: 0 } },
+      task_id: taskId
+    };
+    const reply = replies.get(chatId);
+    if (reply && !reply.streamId) {
+      replies.delete(chatId);
+      for (const [msgId, value] of repliesByMsg.entries())
+        if (value === reply)
+          repliesByMsg.delete(msgId);
+      await send("aibot_respond_msg", { msgtype: "template_card", template_card: template }, reply.reqId);
+      return taskId;
+    }
+    const chatType = chatTypeOf(chatId);
+    await send("aibot_send_msg", { chatid: chatId, ...chatType ? { chat_type: chatType } : {}, msgtype: "template_card", template_card: template });
+    return taskId;
+  }
   const adapter = {
     port,
+    tools: createWeComTools({ instanceId: ctx.instanceId, sendCard }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const press = pressed.get(actionId);
@@ -879,6 +979,19 @@ function createAiBotInstance(ctx, deps = {}) {
 }
 
 // plugins/channel-wecom/src/app.ts
+var UPLOAD_LIMITS = { image: 10 * 1024 * 1024, voice: 2 * 1024 * 1024, video: 10 * 1024 * 1024, file: 20 * 1024 * 1024 };
+function appMediaType(media) {
+  const size = media.bytes.byteLength;
+  const name = media.filename.toLowerCase();
+  const mime = media.mime ?? "";
+  if ((media.kind === "photo" || media.kind === "sticker" || media.kind === "animation") && (/^image\/(?:jpe?g|png|gif)$/.test(mime) || /\.(?:jpe?g|png|gif)$/.test(name)) && size <= UPLOAD_LIMITS.image)
+    return "image";
+  if ((media.kind === "voice" || media.kind === "audio") && (mime === "audio/amr" || name.endsWith(".amr")) && size <= UPLOAD_LIMITS.voice)
+    return "voice";
+  if ((media.kind === "video" || media.kind === "animation") && (mime === "video/mp4" || name.endsWith(".mp4")) && size <= UPLOAD_LIMITS.video)
+    return "video";
+  return "file";
+}
 var TOKEN_MARGIN_MS = 5 * 60000;
 var TOKEN_ERRORS = new Set([40001, 40014, 41001, 42001]);
 
@@ -960,6 +1073,31 @@ class WeComAppApi {
       }
     }
   }
+  async uploadMedia(type, filename, bytes, mime, signal) {
+    if (bytes.byteLength > UPLOAD_LIMITS[type])
+      throw new WeComApiError("/cgi-bin/media/upload", -1, `${type} uploads are limited to ${UPLOAD_LIMITS[type]} bytes`);
+    for (let attempt = 0;; attempt++) {
+      const url = new URL(`${this.base}/cgi-bin/media/upload`);
+      url.searchParams.set("access_token", await this.getAccessToken(attempt > 0, signal));
+      url.searchParams.set("type", type);
+      const form = new FormData;
+      form.set("media", new Blob([bytes], mime ? { type: mime } : {}), filename);
+      try {
+        const body = await this.read("/cgi-bin/media/upload", await this.http.fetch(url, { method: "POST", body: form, signal }));
+        if (typeof body.media_id !== "string" || !body.media_id)
+          throw new WeComApiError("/cgi-bin/media/upload", -1, "no media_id in the response");
+        return body.media_id;
+      } catch (err) {
+        if (attempt === 0 && err instanceof WeComApiError && TOKEN_ERRORS.has(err.errcode))
+          continue;
+        throw err;
+      }
+    }
+  }
+  async sendAny(toUser, message, signal) {
+    const res = await this.post("/cgi-bin/message/send", { touser: toUser, agentid: this.agentId, ...message }, signal);
+    return typeof res.msgid === "string" ? res.msgid : "";
+  }
   async sendMessage(toUser, msgtype, content, signal) {
     const res = await this.post("/cgi-bin/message/send", { touser: toUser, msgtype, agentid: this.agentId, [msgtype]: { content } }, signal);
     return typeof res.msgid === "string" ? res.msgid : "";
@@ -970,7 +1108,7 @@ class WeComAppApi {
   sendText(toUser, content, signal) {
     return this.sendMessage(toUser, "text", content, signal);
   }
-  async downloadMedia(mediaId, signal) {
+  async downloadMedia(mediaId, signal, maxBytes = MAX_IMAGE_BYTES) {
     for (let attempt = 0;; attempt++) {
       const url = new URL(`${this.base}/cgi-bin/media/get`);
       url.searchParams.set("access_token", await this.getAccessToken(attempt > 0, signal));
@@ -989,7 +1127,7 @@ class WeComAppApi {
       }
       if (!res.ok)
         throw new WeComApiError("/cgi-bin/media/get", res.status, "download failed");
-      return readCapped(res, MAX_IMAGE_BYTES);
+      return readCapped(res, maxBytes);
     }
   }
 }
@@ -1007,6 +1145,11 @@ function createAppInstance(ctx) {
       return null;
     return { mime: "image/jpeg", load: (signal) => api.downloadMedia(mediaId, signal) };
   }
+  function fileOf(kind, mediaId, mime) {
+    if (!mediaId)
+      return null;
+    return { kind, mime, load: (signal) => api.downloadMedia(mediaId, signal, MAX_FILE_BYTES) };
+  }
   async function onMessage(xml) {
     const msg = parseWeComXml(xml);
     const userId = msg.FromUserName;
@@ -1018,6 +1161,7 @@ function createAppInstance(ctx) {
     seen.set(dedupKey, true);
     let body = "";
     const images = [];
+    const attachments = [];
     switch (msg.MsgType) {
       case "text":
         body = (msg.Content ?? "").trim();
@@ -1028,13 +1172,24 @@ function createAppInstance(ctx) {
           images.push(img);
         break;
       }
-      case "voice":
+      case "voice": {
         body = (msg.Recognition ?? "").trim();
+        const format = (msg.Format ?? "amr").toLowerCase();
+        const voice = fileOf("voice", msg.MediaId, format === "speex" ? "audio/speex" : "audio/amr");
+        if (voice)
+          attachments.push(voice);
         break;
+      }
+      case "video": {
+        const video = fileOf("video", msg.MediaId, "video/mp4");
+        if (video)
+          attachments.push(video);
+        break;
+      }
       default:
         return;
     }
-    const textValue = body || (images.length ? "[\u56FE\u7247]" : msg.MsgType === "voice" ? "[\u8BED\u97F3]" : "");
+    const textValue = body || (images.length ? "[\u56FE\u7247]" : msg.MsgType === "voice" ? "[\u8BED\u97F3]" : msg.MsgType === "video" ? "[\u89C6\u9891]" : "");
     if (!textValue)
       return;
     const created = Number(msg.CreateTime ?? "0");
@@ -1051,6 +1206,7 @@ function createAppInstance(ctx) {
       kind: body ? "text" : "media",
       text: textValue,
       ...images.length ? { images } : {},
+      ...attachments.length ? { attachments } : {},
       timestampMs: created ? created * 1000 : Date.now(),
       raw: msg
     };
@@ -1068,10 +1224,43 @@ function createAppInstance(ctx) {
       }
       return id || `${chatId}-${Date.now()}`;
     },
+    async sendMedia(chatId, media) {
+      const type = appMediaType(media);
+      const mediaId = await api.uploadMedia(type, media.filename, media.bytes, media.mime);
+      const caption = media.caption?.trim();
+      const id = await api.sendAny(chatId, {
+        msgtype: type,
+        [type]: { media_id: mediaId, ...type === "video" ? { title: media.filename.slice(0, 64), ...caption ? { description: splitBytes(caption, 500)[0] } : {} } : {} }
+      });
+      if (caption && type !== "video") {
+        for (const piece of splitBytes(caption, MAX_APP_BYTES))
+          await api.sendText(chatId, piece).catch((err) => ctx.log.debug("wecom caption failed", { err: errorMessage(err) }));
+      }
+      return id || `${chatId}-${Date.now()}`;
+    },
     messageLink: () => null
   };
+  async function sendCard(chatId, input) {
+    if (input.url) {
+      const description = [input.description ? escapeHtml(input.description) : "", input.highlight ? `<div class="highlight">${escapeHtml(input.highlight)}</div>` : ""].filter(Boolean).join(`
+`);
+      return api.sendAny(chatId, {
+        msgtype: "textcard",
+        textcard: {
+          title: clipBytes(input.title, 128),
+          description: clipBytes(description, 512),
+          url: input.url,
+          ...input.buttonText ? { btntxt: clipBytes(input.buttonText, 12) } : {}
+        }
+      });
+    }
+    const markdown = [`**${input.title}**`, input.highlight ? `<font color="warning">${input.highlight}</font>` : "", input.description].filter(Boolean).join(`
+`);
+    return api.sendMarkdown(chatId, splitBytes(markdown, MAX_APP_BYTES)[0] ?? "");
+  }
   return {
     port,
+    tools: createWeComTools({ instanceId: ctx.instanceId, sendCard }),
     isRunning: () => running,
     async start(sink) {
       inbound.attach(sink);
@@ -1124,20 +1313,32 @@ function createAppInstance(ctx) {
     }
   };
 }
+var escapeHtml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function clipBytes(value, max) {
+  if (byteLength(value) <= max)
+    return value;
+  let out = "";
+  for (const ch of value) {
+    if (byteLength(out + ch) > max - 3)
+      break;
+    out += ch;
+  }
+  return `${out}\u2026`;
+}
 
 // plugins/channel-wecom/src/index.ts
-var WeComConfig = z.object({
-  mode: z.enum(["aibot", "app"]).default("aibot").describe("aibot: AI Bot WebSocket long connection (no public URL); app: Self-built App XML webhook + REST API"),
-  botId: z.string().min(1).max(128).optional().describe("AI Bot ID from WeCom Admin Console (aibot mode)"),
-  botSecretSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind wecom_bot_secret) holding the AI Bot long-connection Secret (aibot mode)"),
-  wsUrl: z.string().regex(/^wss:\/\/[^\s]+$/).default("wss://openws.work.weixin.qq.com").describe("WeCom AI Bot WebSocket gateway URL"),
-  streaming: z.boolean().default(true).describe("Stream replies with aibot_respond_msg stream frames (aibot mode)"),
-  corpId: z.string().min(1).max(128).optional().describe("WeCom CorpID (app mode)"),
-  agentId: z.number().int().positive().optional().describe("Self-built App AgentId (app mode)"),
-  corpSecretSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind wecom_corp_secret) holding the Self-built App Secret (app mode)"),
-  callbackTokenSecret: z.string().min(1).max(64).optional().describe("Vault secret (kind wecom_callback_token) holding the Receive Message Token (app mode)"),
-  encodingAesKeySecret: z.string().min(1).max(64).optional().describe("Vault secret (kind wecom_encoding_aes_key) holding the 43-char EncodingAESKey (app mode)"),
-  apiBase: z.string().regex(/^https:\/\/[^\s/?#]+$/).default("https://qyapi.weixin.qq.com").describe("WeCom REST API origin (app mode)")
+var WeComConfig = z2.object({
+  mode: z2.enum(["aibot", "app"]).default("aibot").describe("aibot: AI Bot WebSocket long connection (no public URL); app: Self-built App XML webhook + REST API"),
+  botId: z2.string().min(1).max(128).optional().describe("AI Bot ID from WeCom Admin Console (aibot mode)"),
+  botSecretSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind wecom_bot_secret) holding the AI Bot long-connection Secret (aibot mode)"),
+  wsUrl: z2.string().regex(/^wss:\/\/[^\s]+$/).default("wss://openws.work.weixin.qq.com").describe("WeCom AI Bot WebSocket gateway URL"),
+  streaming: z2.boolean().default(true).describe("Stream replies with aibot_respond_msg stream frames (aibot mode)"),
+  corpId: z2.string().min(1).max(128).optional().describe("WeCom CorpID (app mode)"),
+  agentId: z2.number().int().positive().optional().describe("Self-built App AgentId (app mode)"),
+  corpSecretSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind wecom_corp_secret) holding the Self-built App Secret (app mode)"),
+  callbackTokenSecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind wecom_callback_token) holding the Receive Message Token (app mode)"),
+  encodingAesKeySecret: z2.string().min(1).max(64).optional().describe("Vault secret (kind wecom_encoding_aes_key) holding the 43-char EncodingAESKey (app mode)"),
+  apiBase: z2.string().regex(/^https:\/\/[^\s/?#]+$/).default("https://qyapi.weixin.qq.com").describe("WeCom REST API origin (app mode)")
 });
 var CAPABILITIES = {
   richFormat: "markdown",
@@ -1145,7 +1346,7 @@ var CAPABILITIES = {
   supportsThreads: false,
   supportsEdit: false,
   supportsDelete: false,
-  supportsFiles: false,
+  supportsFiles: true,
   supportsTyping: false,
   supportsButtons: true,
   supportsModeration: false
@@ -1166,7 +1367,7 @@ function createWeComInstance(ctx, deps = {}) {
 var wecomDriver = defineChannelDriver({
   platform: PLATFORM,
   name: "WeCom (\u4F01\u4E1A\u5FAE\u4FE1)",
-  description: "WeCom AI Bot long connection (streaming, template card buttons, no public URL) or a self-built app callback URL with the REST API.",
+  description: "WeCom AI Bot long connection (streaming, template card buttons, no public URL) or a self-built app callback URL with the REST API and media uploads.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: WeComConfig,
   createInstance: (ctx) => createWeComInstance(ctx)
@@ -1174,15 +1375,16 @@ var wecomDriver = defineChannelDriver({
 var src_default = definePlugin({
   id: "channel-wecom",
   name: "WeCom (\u4F01\u4E1A\u5FAE\u4FE1)",
-  description: "Connect WeCom (\u4F01\u4E1A\u5FAE\u4FE1) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST.",
-  version: "1.0.0",
+  description: "Connect WeCom (\u4F01\u4E1A\u5FAE\u4FE1) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
     network: ["*.weixin.qq.com", "*.work.weixin.qq.com", "openws.work.weixin.qq.com", "qyapi.weixin.qq.com"],
     secrets: ["wecom_bot_secret", "wecom_callback_token", "wecom_corp_secret", "wecom_encoding_aes_key"],
-    storage: ["plugin"]
+    storage: ["plugin"],
+    tools: [...WECOM_TOOL_NAMES]
   },
   setup(api) {
     api.channel(wecomDriver);
@@ -1192,8 +1394,11 @@ export {
   CAPABILITIES,
   MAX_MESSAGE,
   PLATFORM,
+  WECOM_TOOL_NAMES,
   WeComAppApi,
   WeComConfig,
+  appMediaType,
+  clipBytes,
   createWeComInstance,
   decryptWeComCallback,
   decryptWeComMedia,

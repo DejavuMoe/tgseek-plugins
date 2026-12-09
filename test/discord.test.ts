@@ -243,3 +243,199 @@ describe("moderation", () => {
     expect(calls.map((c) => c.method)).toEqual(["PUT", "DELETE"]);
   });
 });
+
+describe("SDK v2.1: files, media, reactions, polls", () => {
+  test("inbound non-image files and stickers become lazy InboundAttachments (20 MiB cap)", async () => {
+    const { h, adapter, sockets } = setup({}, {
+      "GET /voice.ogg": () => new Response(new Uint8Array([1, 2, 3])),
+    });
+    const started = adapter.start(async (e) => void h.events.push(e));
+    const ws = await connect(sockets);
+    await started;
+    ws.receive(JSON.stringify({ op: 0, s: 3, t: "MESSAGE_CREATE", d: {
+      id: "m20", channel_id: CHANNEL, guild_id: GUILD, author: ANN, content: "", timestamp: "2026-01-01T00:00:00.000Z", type: 0,
+      attachments: [
+        { id: "a1", filename: "voice.ogg", content_type: "audio/ogg", size: 3, url: "https://cdn.discordapp.com/voice.ogg", flags: 1 << 13, duration_secs: 2.4 },
+        { id: "a2", filename: "big.zip", content_type: "application/zip", size: 30 * 1024 * 1024, url: "https://cdn.discordapp.com/big.zip" },
+        { id: "a3", filename: "p.png", content_type: "image/png", size: 3, url: "https://cdn.discordapp.com/p.png" },
+      ],
+      sticker_items: [{ id: "800000000000000008", name: "wave", format_type: 1 }, { id: "800000000000000009", name: "lottie", format_type: 3 }],
+    } }));
+    const event = await until(() => h.events.find((e) => e.type === "message"));
+    const { attachments, images, text } = event.message;
+    expect(text).toBe("[文件 voice.ogg, big.zip, p.png]");
+    expect(images).toHaveLength(1);
+    expect(attachments.map((a: any) => [a.kind, a.filename, a.mime, a.durationSec])).toEqual([
+      ["voice", "voice.ogg", "audio/ogg", 2],
+      ["document", "big.zip", "application/zip", undefined],
+      ["sticker", "wave.png", "image/png", undefined],
+    ]);
+    expect(await attachments[0].load()).toEqual(new Uint8Array([1, 2, 3]));
+    await expect(attachments[1].load()).rejects.toThrow(/larger than/);
+    expect(h.calls.some((c) => c.url.pathname === "/big.zip")).toBe(false);
+    await adapter.stop();
+  });
+
+  test("sendMedia uploads multipart files; an Ogg voice note becomes a voice message", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.sendMedia!(CHANNEL, { kind: "photo", bytes: new Uint8Array([1]), filename: "a.png", mime: "image/png", caption: "look" }, { replyTo: "m1", silent: true });
+    const photo = h.callsTo(`/channels/${CHANNEL}/messages`)[0]!;
+    expect(photo.raw).toBeInstanceOf(FormData);
+    const payload = JSON.parse(photo.body.payload_json);
+    expect(payload).toMatchObject({ content: "look", attachments: [{ id: 0, filename: "a.png" }], message_reference: { message_id: "m1" } });
+    expect(payload.flags & (1 << 12)).toBeTruthy();
+    expect(photo.body["files[0]"]).toBe("<file a.png>");
+
+    await adapter.port.sendMedia!(CHANNEL, { kind: "voice", bytes: new Uint8Array([1]), filename: "v.ogg", mime: "audio/ogg", durationSec: 3 });
+    const voice = JSON.parse(h.callsTo(`/channels/${CHANNEL}/messages`)[1]!.body.payload_json);
+    expect(voice.flags & (1 << 13)).toBeTruthy();
+    expect(voice.attachments[0]).toMatchObject({ duration_secs: 3 });
+    expect(typeof voice.attachments[0].waveform).toBe("string");
+  });
+
+  test("a refused voice message falls back to a plain file", async () => {
+    let first = true;
+    const { h, adapter } = setup({}, {
+      [`POST /channels/${CHANNEL}/messages`]: () => {
+        if (first) {
+          first = false;
+          return new Response(JSON.stringify({ code: 50161, message: "bad voice" }), { status: 400 });
+        }
+        return { id: "500000000000000099", channel_id: CHANNEL };
+      },
+    });
+    expect(await adapter.port.sendMedia!(CHANNEL, { kind: "voice", bytes: new Uint8Array([1]), filename: "v.ogg" })).toBe("500000000000000099");
+    const second = JSON.parse(h.callsTo(`/channels/${CHANNEL}/messages`)[1]!.body.payload_json);
+    expect(second.flags & (1 << 13)).toBe(0);
+  });
+
+  test("react replaces the bot's reaction and removes it with null", async () => {
+    const { h, adapter } = setup({}, {
+      [`GET /channels/${CHANNEL}/messages/m9`]: () => ({ id: "m9", reactions: [{ me: true, emoji: { id: null, name: "🔥" } }, { me: false, emoji: { id: null, name: "😀" } }] }),
+    });
+    await adapter.port.react!(CHANNEL, "m5", "👍");
+    await adapter.port.react!(CHANNEL, "m5", "<:party:123456789012345678>");
+    await adapter.port.react!(CHANNEL, "m5", null);
+    const calls = h.calls.filter((c) => c.url.pathname.includes("/reactions/")).map((c) => `${c.method} ${decodeURIComponent(c.url.pathname.split("/reactions/")[1]!)}`);
+    expect(calls).toEqual(["PUT 👍/@me", "DELETE 👍/@me", "PUT party:123456789012345678/@me", "DELETE party:123456789012345678/@me"]);
+    // Unknown previous reaction: the bot's own reactions are read from the message.
+    await adapter.port.react!(CHANNEL, "m9", null);
+    expect(decodeURIComponent(h.calls.at(-1)!.url.pathname)).toEndWith("/messages/m9/reactions/🔥/@me");
+  });
+
+  test("native polls: duration in hours, multiselect, expire; no quiz or anonymous polls", async () => {
+    const { h, adapter } = setup();
+    const id = await adapter.port.sendPoll!(CHANNEL, { question: "Lunch?", options: ["Rice", "Noodles"], allowsMultipleAnswers: true, openPeriodSec: 5400 });
+    const body = h.callsTo(`/channels/${CHANNEL}/messages`)[0]!.body;
+    expect(body.poll).toEqual({ question: { text: "Lunch?" }, answers: [{ poll_media: { text: "Rice" } }, { poll_media: { text: "Noodles" } }], duration: 2, allow_multiselect: true, layout_type: 1 });
+    await adapter.port.stopPoll!(CHANNEL, id);
+    expect(h.callsTo(`/channels/${CHANNEL}/polls/${id}/expire`)[0]!.method).toBe("POST");
+    await expect(adapter.port.sendPoll!(CHANNEL, { question: "Q", options: ["a", "b"], type: "quiz", correctOptionIndex: 0 })).rejects.toThrow(/quiz/);
+    await expect(adapter.port.sendPoll!(CHANNEL, { question: "Q", options: ["a", "b"], isAnonymous: true })).rejects.toThrow(/anonymous/);
+    await expect(adapter.port.sendPoll!(CHANNEL, { question: "Q", options: Array.from({ length: 11 }, (_, i) => `o${i}`) })).rejects.toThrow(/1–10/);
+  });
+});
+
+describe("native tools", () => {
+  const ROLE_PLAIN = "400000000000000011";
+  const ROLE_ADMIN = "400000000000000012";
+  const guild = { id: GUILD, name: "Lab", owner_id: "1", roles: [
+    { id: GUILD, name: "@everyone", permissions: "0" },
+    { id: ROLE_PLAIN, name: "Helper", permissions: "0" },
+    { id: ROLE_ADMIN, name: "Staff", permissions: String(1n << 3n) },
+    { id: "400000000000000013", name: "Bot", permissions: "0", managed: true },
+  ] };
+
+  function toolCtx(over: { chatId?: string; type?: string; instanceId?: string; isOwner?: boolean; turn?: Record<string, string> } = {}) {
+    return {
+      caller: { id: ANN.id, name: "Ann", isOwner: over.isOwner ?? false, capabilities: ["chat", "mod"] },
+      chat: { scopeKey: `inst1:chat:${over.chatId ?? CHANNEL}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? CHANNEL, title: "G" },
+      isOwnerDm: false,
+      ...(over.turn ? { turn: over.turn } : {}),
+      signal: new AbortController().signal,
+      storage: {} as any,
+      http: {} as any,
+    } as any;
+  }
+
+  function tools(answers: Record<string, Answer> = {}) {
+    const { h, adapter } = setup({}, { [`GET /guilds/${GUILD}`]: () => guild, ...answers });
+    const byName = new Map((adapter.tools ?? []).map((t) => [t.name, t]));
+    const run = (name: string, args: unknown, c = toolCtx()) => {
+      const tool = byName.get(name)!;
+      return tool.execute(tool.schema.parse(args) as never, c);
+    };
+    return { h, byName, run };
+  }
+
+  test("the instance declares exactly the tools listed in plugin.json and definePlugin", async () => {
+    const manifest = await Bun.file(new URL("../plugins/channel-discord/plugin.json", import.meta.url)).json();
+    const plugin = (await import("../plugins/channel-discord/src/index.ts")).default as any;
+    const { byName } = tools();
+    expect([...byName.keys()].sort()).toEqual(manifest.permissions.tools);
+    expect([...plugin.permissions.tools].sort()).toEqual(manifest.permissions.tools);
+    expect(byName.get("discord_manage_thread")).toMatchObject({ anyOf: ["mod"], scopes: ["chat"] });
+    expect(byName.get("discord_manage_role")).toMatchObject({ anyOf: ["mod"], scopes: ["chat"] });
+    expect(byName.get("discord_send_embed")).toMatchObject({ anyOf: ["chat"], scopes: ["chat", "dm"] });
+  });
+
+  test("discord_manage_thread creates, renames and archives threads of the current channel only", async () => {
+    const { h, run } = tools({
+      [`POST /channels/${CHANNEL}/threads`]: (call) => ({ id: "200000000000000010", type: 11, parent_id: CHANNEL, name: call.body.name }),
+      [`POST /channels/${CHANNEL}/messages/500000000000000001/threads`]: () => ({ id: "200000000000000011", type: 11, parent_id: CHANNEL, name: "from msg" }),
+      "GET /channels/200000000000000020": () => ({ id: "200000000000000020", type: 11, guild_id: GUILD, parent_id: "200000000000000099", name: "elsewhere" }),
+    });
+    expect(await run("discord_manage_thread", { action: "create", name: "Plans", auto_archive_minutes: 1440 })).toMatchObject({ ok: true, threadId: "200000000000000010" });
+    expect(h.callsTo(`/channels/${CHANNEL}/threads`)[0]!.body).toEqual({ name: "Plans", auto_archive_duration: 1440, type: 11 });
+    await run("discord_manage_thread", { action: "create", name: "from msg", message_id: "500000000000000001" });
+    expect(h.callsTo("/messages/500000000000000001/threads")).toHaveLength(1);
+
+    await run("discord_manage_thread", { action: "rename", name: "Renamed" }, toolCtx({ turn: { threadId: THREAD } }));
+    expect(h.calls.at(-1)).toMatchObject({ method: "PATCH", body: { name: "Renamed" } });
+    await run("discord_manage_thread", { action: "archive", thread_id: THREAD, lock: true });
+    expect(h.calls.at(-1)!.body).toEqual({ archived: true, locked: true });
+    await expect(run("discord_manage_thread", { action: "archive", thread_id: "200000000000000020" })).rejects.toThrow(/当前频道/);
+    await expect(run("discord_manage_thread", { action: "archive" })).rejects.toThrow(/thread_id/);
+    await expect(run("discord_manage_thread", { action: "archive", thread_id: THREAD }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+  });
+
+  test("discord_manage_thread opens a forum post with a first message", async () => {
+    const FORUM = "200000000000000030";
+    const { h, run } = tools({
+      [`GET /channels/${FORUM}`]: () => ({ id: FORUM, type: 15, guild_id: GUILD, name: "ideas" }),
+      [`POST /channels/${FORUM}/threads`]: () => ({ id: "200000000000000031", type: 11, parent_id: FORUM, name: "Idea" }),
+    });
+    await run("discord_manage_thread", { action: "create", name: "Idea", initial_message: "Details" }, toolCtx({ chatId: FORUM }));
+    expect(h.callsTo(`/channels/${FORUM}/threads`)[0]!.body.message).toEqual({ content: "Details", allowed_mentions: { parse: [] } });
+  });
+
+  test("discord_manage_role adds and removes roles; privileged roles need an owner", async () => {
+    const { h, run } = tools();
+    expect(await run("discord_manage_role", { action: "add", role: "Helper" }, toolCtx({ turn: { replyToUserId: ANN.id } }))).toMatchObject({ ok: true, roleId: ROLE_PLAIN });
+    expect(h.callsTo(`/guilds/${GUILD}/members/${ANN.id}/roles/${ROLE_PLAIN}`)[0]!.method).toBe("PUT");
+    await run("discord_manage_role", { action: "remove", role: `<@&${ROLE_PLAIN}>`, user_id: ANN.id });
+    expect(h.callsTo(`/roles/${ROLE_PLAIN}`)[1]!.method).toBe("DELETE");
+    await expect(run("discord_manage_role", { action: "add", role: "Staff", user_id: ANN.id })).rejects.toThrow(/主人/);
+    await run("discord_manage_role", { action: "add", role: ROLE_ADMIN, user_id: ANN.id }, toolCtx({ isOwner: true }));
+    expect(h.callsTo(`/roles/${ROLE_ADMIN}`)).toHaveLength(1);
+    await expect(run("discord_manage_role", { action: "add", role: "Bot", user_id: ANN.id })).rejects.toThrow(/集成/);
+    await expect(run("discord_manage_role", { action: "add", role: GUILD, user_id: ANN.id })).rejects.toThrow(/everyone/);
+    await expect(run("discord_manage_role", { action: "add", role: "Nope", user_id: ANN.id })).rejects.toThrow(/没有/);
+    await expect(run("discord_manage_role", { action: "add", role: "Helper" })).rejects.toThrow(/user_id/);
+  });
+
+  test("discord_send_embed posts an embed into the current channel, thread or DM", async () => {
+    const { h, run } = tools();
+    const result = await run("discord_send_embed", {
+      title: "Release", description: "**v2**", color: "#5865F2", url: "https://example.com", fields: [{ name: "A", value: "1", inline: true }], footer: "tgseek",
+    }, toolCtx({ turn: { threadId: THREAD } }));
+    expect(result).toMatchObject({ ok: true });
+    const body = h.callsTo(`/channels/${THREAD}/messages`)[0]!.body;
+    expect(body.embeds[0]).toEqual({ title: "Release", description: "**v2**", url: "https://example.com", color: 0x5865f2, fields: [{ name: "A", value: "1", inline: true }], footer: { text: "tgseek" } });
+    expect(body.allowed_mentions).toEqual({ parse: [] });
+    await run("discord_send_embed", { description: "hi" }, toolCtx({ chatId: ANN.id, type: "dm" }));
+    expect(h.callsTo("/users/@me/channels")).toHaveLength(1);
+    await expect(run("discord_send_embed", { footer: "only" })).rejects.toThrow(/至少/);
+    await expect(run("discord_send_embed", { title: "x", color: "blue" })).rejects.toThrow(/RRGGBB/);
+  });
+});
