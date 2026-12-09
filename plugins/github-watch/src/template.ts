@@ -173,6 +173,7 @@ export interface GithubWatchCollected {
   inventory: string;
   checks: Check[];
   covered: Record<string, number>;
+  featureDisabled: Record<string, number>;
   prevTotal: number | null;
   currTotal: number;
   notifications: GitHubNotification[];
@@ -259,7 +260,12 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
   const nowIso = new Date(now).toISOString();
 
   const covered: Record<string, number> = {};
+  const featureDisabled: Record<string, number> = {};
   const counted = (area: string) => { covered[area] = (covered[area] ?? 0) + 1; };
+  const FEATURE_DISABLED_RE =
+    /dependabot alerts are disabled|code scanning is not enabled|no analysis found|secret scanning is disabled|advanced security must be enabled/i;
+  const isFeatureDisabled = (gap: CoverageGap) =>
+    (gap.status === 403 || gap.status === 404) && FEATURE_DISABLED_RE.test(gap.reason);
   const { github, advisory } = ctx.githubReaders(params);
   const checks: Check[] = params.checks ?? (github.authenticated
     ? CHECKS.filter((check) => check !== "notifications" || !github.fineGrainedPat)
@@ -350,12 +356,19 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
     }
   };
   const alertArea = <T>(repo: string, kind: string, res: ConnectorResult<T>, toItem: (a: T) => TrackedItem) => {
+    const area = kind.replace("_", "-");
     if (!res.ok) {
+      // GitHub returns 403/404 when a repo simply has Dependabot / Code Scanning / Secret Scanning turned off.
+      // That is not a token permission failure and must not block baseline updates.
+      if (isFeatureDisabled(res.gap)) {
+        featureDisabled[area] = (featureDisabled[area] ?? 0) + 1;
+        return;
+      }
       gaps.push(res.gap);
       return;
     }
-    if (res.truncated) gaps.push({ area: kind.replace("_", "-"), repo, reason: "告警数量超过分页上限，部分告警未检查" });
-    else counted(kind.replace("_", "-"));
+    if (res.truncated) gaps.push({ area, repo, reason: "告警数量超过分页上限，部分告警未检查" });
+    else counted(area);
     const ids = new Set<string>();
     for (const a of res.items) {
       const item = toItem(a);
@@ -462,7 +475,7 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
     pages: listed.pages,
     excludedCount: params.excludeRepos.length,
     starRows,
-    inventory, checks, covered,
+    inventory, checks, covered, featureDisabled,
     prevTotal,
     currTotal,
     notifications,
@@ -764,14 +777,16 @@ function render(
 
   // ---- stars: every tracked repository, zero deltas included; the total never replaces the rows ----
   const totalDelta = c.prevTotal === null ? null : c.currTotal - c.prevTotal;
+  const ownerPrefix = `${c.owner.toLowerCase()}/`;
+  const shortRepo = (full: string) => (full.toLowerCase().startsWith(ownerPrefix) ? full.slice(ownerPrefix.length) : full);
   lines.push(`## ⭐ Star 变化（${c.repos.length} 个仓库）`);
-  lines.push("| 仓库 | 上期 Star | 本期 Star | 变化 |");
+  lines.push("| 仓库 | 上期 | 本期 | 变化 |");
   lines.push("| --- | ---: | ---: | ---: |");
   for (const r of c.starRows) {
-    const delta = r.prev === null ? (c.firstRun ? "首次记录" : "新仓库") : fmtDelta(r.curr - r.prev);
-    lines.push(`| ${mdText(r.repo, 100)} | ${r.prev ?? "—"} | ${r.curr} | ${delta} |`);
+    const delta = r.prev === null ? (c.firstRun ? "首次" : "新仓库") : fmtDelta(r.curr - r.prev);
+    lines.push(`| ${mdText(shortRepo(r.repo), 100)} | ${r.prev ?? "—"} | ${r.curr} | ${delta} |`);
   }
-  lines.push(`| 合计 | ${c.prevTotal ?? "—"} | ${c.currTotal} | ${totalDelta === null ? "首次记录" : fmtDelta(totalDelta)} |`);
+  lines.push(`| 合计 | ${c.prevTotal ?? "—"} | ${c.currTotal} | ${totalDelta === null ? "首次" : fmtDelta(totalDelta)} |`);
   lines.push("");
   lines.push(
     totalDelta === null
@@ -784,6 +799,12 @@ function render(
   lines.push("## 🔍 检查范围");
   lines.push(`- 账号 \`${mdText(c.owner, 40)}\`：活跃仓库 ${c.repos.length} 个（不含归档与 fork，仓库列表共 ${c.pages} 页）${c.excludedCount ? `，另按配置永久排除 ${c.excludedCount} 个仓库` : ""}`);
   lines.push(`- 检查项：${["Star", ...c.checks.map((check) => AREA_LABELS[check] ?? check)].join("、")}`);
+  const disabledNotes = Object.entries(c.featureDisabled ?? {})
+    .filter(([, n]) => n > 0)
+    .map(([area, n]) => `${AREA_LABELS[area] ?? area} ${n} 个`);
+  if (disabledNotes.length) {
+    lines.push(`- 仓库未开启功能（已自动跳过，非权限错误）：${disabledNotes.join("、")}`);
+  }
   lines.push(`- 增量区间：${formatLocal(c.sinceMs, tz)} → ${formatLocal(now, tz)}`);
   lines.push("");
   lines.push("## ⚠️ 覆盖缺口");
