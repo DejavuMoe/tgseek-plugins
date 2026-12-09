@@ -22,7 +22,7 @@
 
 | 插件 | 类型 | 功能 |
 | --- | --- | --- |
-| `channel-telegram` | 频道 | 长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；图片；论坛话题。 |
+| `channel-telegram` | 频道 | 需要核心 ≥ 0.5.0。长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”；可用 `draftStopButton` 开启停止按钮，即 `can_stop`/`keep_on_stop`）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；富媒体发送（图片、语音、音频、视频、动图、文件、贴纸）、表情回应与投票；入站图片以及语音/音频/视频/文件/贴纸附件（仅在内存中按需下载，上限 20 MiB）；论坛话题；原生工具 `tg_send_location`、`tg_send_dice`、`tg_delete_messages`、`tg_ban_sender_chat`、`tg_set_chat_info`、`tg_set_chat_permissions`、`tg_manage_invite_link`、`tg_manage_admin`、`tg_manage_topic`、`tg_send_checklist`。 |
 | `channel-discord` | 频道 | Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；子区与论坛。 |
 | `channel-feishu` | 频道 | 长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；话题。 |
 | `channel-slack` | 频道 | Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；`thread_ts` 线程。 |

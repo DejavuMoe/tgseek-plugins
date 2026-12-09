@@ -62,6 +62,8 @@ export const sdk = {
   },
   isPlugin: (value: unknown) => typeof value === "object" && value !== null && defined.has(value),
   defineTool: <T>(spec: T) => spec,
+  defineChannelTool: <T>(spec: T) => spec,
+  OUTBOUND_MEDIA_KINDS: ["photo", "audio", "voice", "video", "animation", "document", "sticker"],
   definePlaybook: <T>(def: T) => def,
   defineChannelDriver: <T>(driver: T) => driver,
   sha256Hex: (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex"),

@@ -4,7 +4,7 @@ import {
   ChannelFormatError,
   defineChannelDriver,
   definePlugin,
-  z
+  z as z2
 } from "@tgseek/sdk";
 
 // lib/common.ts
@@ -165,6 +165,9 @@ class TelegramApiError extends Error {
   get isThreadNotFound() {
     return this.code === 400 && /message thread not found|TOPIC_(?:CLOSED|DELETED|ID_INVALID)/i.test(this.description);
   }
+  get isGenerationStopped() {
+    return this.code === 400 && /generation[ _]stopped|stopped_message_generation|DRAFT_STOPPED/i.test(this.description);
+  }
 }
 function scrubUrl(text) {
   return text.replace(/\/bot[^/\s]+/g, "/bot<redacted>");
@@ -239,8 +242,20 @@ var UPDATE_TYPES = [
   "callback_query",
   "chat_member",
   "my_chat_member",
-  "chat_join_request"
+  "chat_join_request",
+  "stopped_message_generation"
 ];
+var MEDIA_METHODS = {
+  photo: { method: "sendPhoto", field: "photo" },
+  voice: { method: "sendVoice", field: "voice" },
+  audio: { method: "sendAudio", field: "audio" },
+  video: { method: "sendVideo", field: "video" },
+  animation: { method: "sendAnimation", field: "animation" },
+  document: { method: "sendDocument", field: "document" },
+  sticker: { method: "sendSticker", field: "sticker" }
+};
+var DICE_EMOJI = ["\uD83C\uDFB2", "\uD83C\uDFAF", "\uD83C\uDFC0", "\u26BD", "\uD83C\uDFB3", "\uD83C\uDFB0"];
+var TOPIC_ICON_COLORS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
 
 // plugins/channel-telegram/src/normalize.ts
 function chatTypeOf(chat) {
@@ -291,43 +306,69 @@ function forwardOf(msg) {
       return;
   }
 }
-function mediaOf(msg) {
-  if (msg.photo?.length) {
-    const largest = msg.photo[msg.photo.length - 1];
-    return { placeholder: "[\u56FE\u7247]", attachments: [{ kind: "photo", mime: "image/jpeg", ...largest.file_size ? { size: largest.file_size } : {} }] };
-  }
+function placeholderOf(msg) {
+  if (msg.photo?.length)
+    return "[\u56FE\u7247]";
   if (msg.sticker)
-    return { placeholder: `[\u8D34\u7EB8${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`, attachments: [{ kind: "sticker" }] };
+    return `[\u8D34\u7EB8${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`;
   if (msg.animation)
-    return { placeholder: "[\u52A8\u56FE]", attachments: [{ kind: "animation", ...msg.animation.file_size ? { size: msg.animation.file_size } : {} }] };
+    return "[\u52A8\u56FE]";
   if (msg.video)
-    return { placeholder: "[\u89C6\u9891]", attachments: [{ kind: "video", ...msg.video.mime_type ? { mime: msg.video.mime_type } : {} }] };
+    return "[\u89C6\u9891]";
   if (msg.video_note)
-    return { placeholder: "[\u89C6\u9891\u6D88\u606F]", attachments: [{ kind: "video_note" }] };
+    return "[\u89C6\u9891\u6D88\u606F]";
   if (msg.voice)
-    return { placeholder: "[\u8BED\u97F3]", attachments: [{ kind: "voice", ...msg.voice.mime_type ? { mime: msg.voice.mime_type } : {} }] };
+    return "[\u8BED\u97F3]";
   if (msg.audio)
-    return { placeholder: `[\u97F3\u9891${msg.audio.title ? ` ${msg.audio.title}` : ""}]`, attachments: [{ kind: "audio" }] };
-  if (msg.document) {
-    return {
-      placeholder: `[\u6587\u4EF6${msg.document.file_name ? ` ${msg.document.file_name}` : ""}]`,
-      attachments: [{
-        kind: "document",
-        ...msg.document.file_name ? { name: msg.document.file_name } : {},
-        ...msg.document.mime_type ? { mime: msg.document.mime_type } : {},
-        ...msg.document.file_size ? { size: msg.document.file_size } : {}
-      }]
-    };
-  }
+    return `[\u97F3\u9891${msg.audio.title ? ` ${msg.audio.title}` : ""}]`;
+  if (msg.document)
+    return `[\u6587\u4EF6${msg.document.file_name ? ` ${msg.document.file_name}` : ""}]`;
   if (msg.poll)
-    return { placeholder: `[\u6295\u7968 ${msg.poll.question}]`, attachments: [{ kind: "poll" }] };
+    return `[\u6295\u7968 ${msg.poll.question}]`;
   if (msg.location || msg.venue)
-    return { placeholder: "[\u4F4D\u7F6E]", attachments: [{ kind: "location" }] };
+    return "[\u4F4D\u7F6E]";
   if (msg.contact)
-    return { placeholder: "[\u8054\u7CFB\u4EBA]", attachments: [{ kind: "contact" }] };
+    return "[\u8054\u7CFB\u4EBA]";
   if (msg.dice)
-    return { placeholder: `[\u9AB0\u5B50 ${msg.dice.emoji} ${msg.dice.value}]`, attachments: [{ kind: "dice" }] };
+    return `[\u9AB0\u5B50 ${msg.dice.emoji} ${msg.dice.value}]`;
   return null;
+}
+function meta(kind, fields) {
+  return {
+    kind,
+    ...fields.mime ? { mime: fields.mime } : {},
+    ...fields.filename ? { filename: fields.filename } : {},
+    ...fields.size ? { size: fields.size } : {},
+    ...fields.durationSec ? { durationSec: fields.durationSec } : {}
+  };
+}
+function attachmentsOf(msg, ctx) {
+  const out = [];
+  if (msg.voice)
+    out.push([msg.voice.file_id, meta("voice", { mime: msg.voice.mime_type ?? "audio/ogg", size: msg.voice.file_size, durationSec: msg.voice.duration })]);
+  if (msg.audio) {
+    out.push([msg.audio.file_id, meta("audio", { mime: msg.audio.mime_type, filename: msg.audio.file_name, size: msg.audio.file_size, durationSec: msg.audio.duration })]);
+  }
+  if (msg.video) {
+    out.push([msg.video.file_id, meta("video", { mime: msg.video.mime_type ?? "video/mp4", filename: msg.video.file_name, size: msg.video.file_size, durationSec: msg.video.duration })]);
+  }
+  if (msg.video_note)
+    out.push([msg.video_note.file_id, meta("video", { mime: "video/mp4", size: msg.video_note.file_size, durationSec: msg.video_note.duration })]);
+  if (msg.animation) {
+    out.push([msg.animation.file_id, meta("animation", {
+      mime: msg.animation.mime_type ?? "video/mp4",
+      filename: msg.animation.file_name,
+      size: msg.animation.file_size,
+      durationSec: msg.animation.duration
+    })]);
+  } else if (msg.document) {
+    out.push([msg.document.file_id, meta("document", { mime: msg.document.mime_type, filename: msg.document.file_name, size: msg.document.file_size })]);
+  }
+  if (msg.sticker) {
+    const mime = msg.sticker.is_animated ? "application/x-tgsticker" : msg.sticker.is_video ? "video/webm" : "image/webp";
+    out.push([msg.sticker.file_id, meta("sticker", { mime, size: msg.sticker.file_size })]);
+  }
+  return out.map(([fileId, m]) => ctx.file(fileId, m));
 }
 function imagesOf(msg, ctx) {
   if (msg.photo?.length) {
@@ -352,27 +393,29 @@ function replyTargetOf(msg, ctx) {
   const reply = msg.reply_to_message;
   if (!reply || reply.forum_topic_created)
     return;
-  const media = mediaOf(reply);
   const images = imagesOf(reply, ctx);
+  const attachments = attachmentsOf(reply, ctx);
   const forwardedFrom = forwardOf(reply);
   return {
     messageId: String(reply.message_id),
     sender: messageSender(reply),
-    text: reply.text ?? reply.caption ?? media?.placeholder ?? "",
+    text: reply.text ?? reply.caption ?? placeholderOf(reply) ?? "",
     fromSelf: reply.from?.id === ctx.me.id,
     ...forwardedFrom ? { forwardedFrom } : {},
-    ...images.length ? { images } : {}
+    ...images.length ? { images } : {},
+    ...attachments.length ? { attachments } : {}
   };
 }
 function normalizeMessage(msg, ctx, opts) {
-  const media = mediaOf(msg);
+  const placeholder = placeholderOf(msg);
   const body = msg.text ?? msg.caption;
-  if (body === undefined && !media)
+  if (body === undefined && placeholder === null)
     return null;
   let kind = msg.text !== undefined ? "text" : msg.caption !== undefined ? "caption" : "media";
   if (opts.channelPost)
     kind = "channel_post";
   const images = imagesOf(msg, ctx);
+  const attachments = attachmentsOf(msg, ctx);
   const replyTo = replyTargetOf(msg, ctx);
   const forwardedFrom = forwardOf(msg);
   const threadId = msg.is_topic_message && msg.message_thread_id ? String(msg.message_thread_id) : undefined;
@@ -387,13 +430,13 @@ function normalizeMessage(msg, ctx, opts) {
     messageId: String(msg.message_id),
     sender: messageSender(msg),
     kind,
-    text: body ?? media?.placeholder ?? "",
+    text: body ?? placeholder ?? "",
     ...replyTo ? { replyTo } : {},
     ...forwardedFrom ? { forwardedFrom } : {},
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
     ...opts.edit ? { isEdit: true } : {},
     ...images.length ? { images } : {},
-    ...media?.attachments.length ? { attachments: media.attachments } : {},
+    ...attachments.length ? { attachments } : {},
     timestampMs: (opts.edit && msg.edit_date ? msg.edit_date : msg.date) * 1000,
     raw: msg
   };
@@ -446,6 +489,8 @@ function actionEvent(query, ctx) {
   };
 }
 function normalizeUpdate(update, ctx) {
+  if (update.stopped_message_generation)
+    return [];
   const msg = update.message ?? update.edited_message ?? update.channel_post ?? update.edited_channel_post;
   if (msg) {
     const message = normalizeMessage(msg, ctx, {
@@ -482,21 +527,341 @@ function normalizeUpdate(update, ctx) {
   return [];
 }
 
+// plugins/channel-telegram/src/tools.ts
+import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+var TELEGRAM_TOOL_NAMES = [
+  "tg_ban_sender_chat",
+  "tg_delete_messages",
+  "tg_manage_admin",
+  "tg_manage_invite_link",
+  "tg_manage_topic",
+  "tg_send_checklist",
+  "tg_send_dice",
+  "tg_send_location",
+  "tg_set_chat_info",
+  "tg_set_chat_permissions"
+];
+var EDITABLE_PERMISSIONS = [
+  "can_send_messages",
+  "can_send_audios",
+  "can_send_documents",
+  "can_send_photos",
+  "can_send_videos",
+  "can_send_polls",
+  "can_send_other_messages",
+  "can_add_web_page_previews",
+  "can_invite_users",
+  "can_pin_messages",
+  "can_manage_topics"
+];
+var numericId = z.union([z.number().int(), z.string().trim().regex(/^-?\d{1,20}$/)]).transform((v) => Number(v));
+var positiveId = z.union([z.number().int().positive(), z.string().trim().regex(/^\d{1,20}$/)]).transform((v) => Number(v));
+function chatIdOf(ctx) {
+  const id = ctx.chat.chatId;
+  return /^-?\d{1,20}$/.test(id) ? Number(id) : id;
+}
+function threadOf(ctx) {
+  const thread = ctx.turn?.threadId;
+  return thread && /^\d{1,20}$/.test(thread) ? { message_thread_id: Number(thread) } : {};
+}
+function createTelegramTools(api, instanceId) {
+  async function call(ctx, method, params) {
+    if (ctx.chat.instanceId !== instanceId) {
+      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 Telegram \u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+    }
+    try {
+      return await api.call(method, { chat_id: chatIdOf(ctx), ...params }, { signal: ctx.signal });
+    } catch (err) {
+      if (err instanceof TelegramApiError)
+        throw new PluginToolError(`Telegram \u62D2\u7EDD\u4E86 ${method}\uFF1A${err.description}`);
+      throw err;
+    }
+  }
+  const sendLocation = defineChannelTool({
+    name: "tg_send_location",
+    description: "Send a map location to the current Telegram chat. Optional live_period (60\u201386400 s) shares a live location.",
+    schema: z.object({
+      latitude: z.number().min(-90).max(90).describe("Latitude in degrees"),
+      longitude: z.number().min(-180).max(180).describe("Longitude in degrees"),
+      live_period: z.number().int().min(60).max(86400).optional().describe("Seconds the live location stays updatable")
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      const sent = await call(ctx, "sendLocation", {
+        latitude: args.latitude,
+        longitude: args.longitude,
+        ...args.live_period ? { live_period: args.live_period } : {},
+        ...threadOf(ctx)
+      });
+      return { ok: true, messageId: String(sent.message_id) };
+    }
+  });
+  const sendDice = defineChannelTool({
+    name: "tg_send_dice",
+    description: `Throw an animated Telegram dice in the current chat and report the value. emoji is one of ${DICE_EMOJI.join(" ")} (default \uD83C\uDFB2).`,
+    schema: z.object({
+      emoji: z.enum(DICE_EMOJI).optional().describe("Which dice animation to use")
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      const sent = await call(ctx, "sendDice", { ...args.emoji ? { emoji: args.emoji } : {}, ...threadOf(ctx) });
+      return { ok: true, messageId: String(sent.message_id), emoji: sent.dice?.emoji ?? args.emoji ?? "\uD83C\uDFB2", value: sent.dice?.value ?? null };
+    }
+  });
+  const deleteMessages = defineChannelTool({
+    name: "tg_delete_messages",
+    description: "Delete 1\u2013100 messages of the current Telegram chat at once (deleteMessages). Messages that cannot be found are skipped.",
+    schema: z.object({
+      message_ids: z.array(positiveId).min(1).max(100).describe("msg_id values of the messages to delete")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat", "channel"],
+    async execute(args, ctx) {
+      const ids = [...new Set(args.message_ids)].sort((a, b) => a - b);
+      await call(ctx, "deleteMessages", { message_ids: ids });
+      return { ok: true, deleted: ids.length };
+    }
+  });
+  const banSenderChat = defineChannelTool({
+    name: "tg_ban_sender_chat",
+    description: "Ban or unban a channel identity (sender chat) in the current Telegram group, to stop spam posted 'as a channel'. " + "While banned, its owner cannot post on behalf of any of their channels.",
+    schema: z.object({
+      action: z.enum(["ban", "unban"]),
+      sender_chat_id: numericId.describe("Id of the channel the messages were sent as (negative, e.g. -100\u2026)")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      if (args.sender_chat_id >= 0)
+        throw new PluginToolError("sender_chat_id \u5FC5\u987B\u662F\u9891\u9053\u6216\u7FA4\u7EC4\u7684 id\uFF08\u8D1F\u6570\uFF09\u3002");
+      if (String(args.sender_chat_id) === ctx.chat.chatId)
+        throw new PluginToolError("\u4E0D\u80FD\u5C01\u7981\u5F53\u524D\u7FA4\u7EC4\u81EA\u5DF1\u7684\u8EAB\u4EFD\uFF08\u533F\u540D\u7BA1\u7406\u5458\uFF09\u3002");
+      await call(ctx, args.action === "ban" ? "banChatSenderChat" : "unbanChatSenderChat", { sender_chat_id: args.sender_chat_id });
+      return { ok: true, action: args.action, senderChatId: String(args.sender_chat_id) };
+    }
+  });
+  const setChatInfo = defineChannelTool({
+    name: "tg_set_chat_info",
+    description: "Change the current Telegram chat's title and/or description, or remove its photo. An empty description clears it.",
+    schema: z.object({
+      title: z.string().trim().min(1).max(128).optional().describe("New chat title (1\u2013128 characters)"),
+      description: z.string().trim().max(255).optional().describe("New chat description (0\u2013255 characters)"),
+      delete_photo: z.boolean().optional().describe("true removes the chat photo")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat", "channel"],
+    async execute(args, ctx) {
+      if (args.title === undefined && args.description === undefined && !args.delete_photo) {
+        throw new PluginToolError("\u8BF7\u81F3\u5C11\u63D0\u4F9B title\u3001description \u6216 delete_photo \u4E4B\u4E00\u3002");
+      }
+      const changed = [];
+      if (args.title !== undefined) {
+        await call(ctx, "setChatTitle", { title: args.title });
+        changed.push("title");
+      }
+      if (args.description !== undefined) {
+        await call(ctx, "setChatDescription", { description: args.description });
+        changed.push("description");
+      }
+      if (args.delete_photo) {
+        await call(ctx, "deleteChatPhoto", {});
+        changed.push("photo");
+      }
+      return { ok: true, changed };
+    }
+  });
+  const permissionShape = Object.fromEntries(EDITABLE_PERMISSIONS.map((key) => [key, z.boolean().optional()]));
+  const setChatPermissions = defineChannelTool({
+    name: "tg_set_chat_permissions",
+    description: "Change the default member permissions of the current Telegram group. Only the permissions given change; the rest keep their current value.",
+    schema: z.object(permissionShape),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      const changes = Object.fromEntries(Object.entries(args).filter(([, v]) => typeof v === "boolean"));
+      if (!Object.keys(changes).length)
+        throw new PluginToolError("\u8BF7\u81F3\u5C11\u6307\u5B9A\u4E00\u9879\u8981\u4FEE\u6539\u7684\u6743\u9650\u3002");
+      const chat = await call(ctx, "getChat", {});
+      const current = chat.permissions ?? Object.fromEntries(PERMISSION_KEYS.map((key) => [key, key.startsWith("can_send") || key === "can_add_web_page_previews"]));
+      const permissions = { ...current, ...changes };
+      await call(ctx, "setChatPermissions", { permissions, use_independent_chat_permissions: true });
+      return { ok: true, changed: changes };
+    }
+  });
+  const manageInviteLink = defineChannelTool({
+    name: "tg_manage_invite_link",
+    description: "Manage invite links of the current Telegram chat: create (optional name, expire_date as a Unix timestamp in seconds, member_limit, " + "creates_join_request), revoke an invite_link, or export a new primary link (the old primary link stops working).",
+    schema: z.object({
+      action: z.enum(["create", "revoke", "export"]),
+      name: z.string().trim().max(32).optional().describe("create: link name (0\u201332 characters)"),
+      expire_date: z.number().int().positive().optional().describe("create: Unix time (seconds) when the link expires"),
+      member_limit: z.number().int().min(1).max(99999).optional().describe("create: how many users may join through the link"),
+      creates_join_request: z.boolean().optional().describe("create: joining needs an admin's approval"),
+      invite_link: z.string().trim().max(256).optional().describe("revoke: the link to revoke (https://t.me/+\u2026)")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat", "channel"],
+    async execute(args, ctx) {
+      switch (args.action) {
+        case "create": {
+          if (args.creates_join_request && args.member_limit !== undefined)
+            throw new PluginToolError("\u9700\u8981\u5BA1\u6279\u7684\u9080\u8BF7\u94FE\u63A5\u4E0D\u80FD\u8BBE\u7F6E member_limit\u3002");
+          if (args.expire_date !== undefined && args.expire_date * 1000 <= Date.now())
+            throw new PluginToolError("expire_date \u5FC5\u987B\u662F\u5C06\u6765\u7684\u65F6\u95F4\uFF08Unix \u79D2\uFF09\u3002");
+          const link = await call(ctx, "createChatInviteLink", {
+            ...args.name ? { name: args.name } : {},
+            ...args.expire_date !== undefined ? { expire_date: args.expire_date } : {},
+            ...args.member_limit !== undefined ? { member_limit: args.member_limit } : {},
+            ...args.creates_join_request ? { creates_join_request: true } : {}
+          });
+          return { ok: true, action: "create", inviteLink: link.invite_link, ...link.expire_date ? { expireDate: link.expire_date } : {} };
+        }
+        case "revoke": {
+          if (!args.invite_link || !/^https:\/\/(?:t|telegram)\.me\/\S+$/.test(args.invite_link)) {
+            throw new PluginToolError("revoke \u9700\u8981 invite_link\uFF08https://t.me/\u2026 \u5F62\u5F0F\u7684\u9080\u8BF7\u94FE\u63A5\uFF09\u3002");
+          }
+          const link = await call(ctx, "revokeChatInviteLink", { invite_link: args.invite_link });
+          return { ok: true, action: "revoke", inviteLink: link.invite_link, revoked: link.is_revoked ?? true };
+        }
+        case "export":
+          return { ok: true, action: "export", inviteLink: await call(ctx, "exportChatInviteLink", {}) };
+      }
+    }
+  });
+  const manageAdmin = defineChannelTool({
+    name: "tg_manage_admin",
+    description: "Telegram group administration: set_title gives an administrator the bot promoted a custom title (0\u201316 characters, no emoji; " + "user_id defaults to the author of the replied-to message); get_member_count returns how many members the group has.",
+    schema: z.object({
+      action: z.enum(["set_title", "get_member_count"]),
+      user_id: positiveId.optional().describe("set_title: the administrator's user id"),
+      custom_title: z.string().trim().max(16).optional().describe("set_title: the new title; empty removes it")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      if (args.action === "get_member_count")
+        return { ok: true, memberCount: await call(ctx, "getChatMemberCount", {}) };
+      const target = args.user_id ?? (ctx.turn?.replyToUserId && /^\d{1,20}$/.test(ctx.turn.replyToUserId) ? Number(ctx.turn.replyToUserId) : undefined);
+      if (target === undefined)
+        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u90A3\u4F4D\u7BA1\u7406\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+      if (args.custom_title === undefined)
+        throw new PluginToolError("set_title \u9700\u8981 custom_title\uFF08\u7A7A\u5B57\u7B26\u4E32\u8868\u793A\u6E05\u9664\u5934\u8854\uFF09\u3002");
+      await call(ctx, "setChatAdministratorCustomTitle", { user_id: target, custom_title: args.custom_title });
+      return { ok: true, action: "set_title", userId: String(target), customTitle: args.custom_title };
+    }
+  });
+  const manageTopic = defineChannelTool({
+    name: "tg_manage_topic",
+    description: "Manage forum topics of the current Telegram group: create (name, optional icon_color), edit (name and/or icon), close, reopen or delete. " + "topic_id defaults to the topic the request was posted in. delete removes the topic with all its messages.",
+    schema: z.object({
+      action: z.enum(["create", "edit", "close", "reopen", "delete"]),
+      topic_id: positiveId.optional().describe("message_thread_id of the topic (edit/close/reopen/delete)"),
+      name: z.string().trim().min(1).max(128).optional().describe("Topic name (create, edit)"),
+      icon_color: z.number().int().refine((c) => TOPIC_ICON_COLORS.includes(c), "not an allowed topic colour").optional().describe(`create: icon colour (RGB integer), one of ${TOPIC_ICON_COLORS.join(", ")}`),
+      icon_custom_emoji_id: z.string().trim().max(64).optional().describe("Custom emoji id of the topic icon (create, edit; empty removes it on edit)")
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      if (args.action === "create") {
+        if (!args.name)
+          throw new PluginToolError("create \u9700\u8981 name\u3002");
+        const topic = await call(ctx, "createForumTopic", {
+          name: args.name,
+          ...args.icon_color !== undefined ? { icon_color: args.icon_color } : {},
+          ...args.icon_custom_emoji_id ? { icon_custom_emoji_id: args.icon_custom_emoji_id } : {}
+        });
+        return { ok: true, action: "create", topicId: String(topic.message_thread_id), name: topic.name };
+      }
+      const topicId = args.topic_id ?? (ctx.turn?.threadId && /^\d{1,20}$/.test(ctx.turn.threadId) ? Number(ctx.turn.threadId) : undefined);
+      if (topicId === undefined)
+        throw new PluginToolError(`${args.action} \u9700\u8981 topic_id\uFF0C\u6216\u5728\u8BE5\u8BDD\u9898\u91CC\u4E0B\u8FBE\u6307\u4EE4\u3002`);
+      switch (args.action) {
+        case "edit":
+          if (args.name === undefined && args.icon_custom_emoji_id === undefined)
+            throw new PluginToolError("edit \u9700\u8981 name \u6216 icon_custom_emoji_id\u3002");
+          await call(ctx, "editForumTopic", {
+            message_thread_id: topicId,
+            ...args.name !== undefined ? { name: args.name } : {},
+            ...args.icon_custom_emoji_id !== undefined ? { icon_custom_emoji_id: args.icon_custom_emoji_id } : {}
+          });
+          break;
+        case "close":
+          await call(ctx, "closeForumTopic", { message_thread_id: topicId });
+          break;
+        case "reopen":
+          await call(ctx, "reopenForumTopic", { message_thread_id: topicId });
+          break;
+        case "delete":
+          await call(ctx, "deleteForumTopic", { message_thread_id: topicId });
+          break;
+      }
+      return { ok: true, action: args.action, topicId: String(topicId) };
+    }
+  });
+  const sendChecklist = defineChannelTool({
+    name: "tg_send_checklist",
+    description: "Send a checklist (title plus 1\u201330 tasks) to the current Telegram chat. Telegram only allows this on behalf of a connected " + "business account, so business_connection_id is required.",
+    schema: z.object({
+      business_connection_id: z.string().trim().min(1).max(128).optional().describe("Telegram Business connection to send through (required)"),
+      title: z.string().trim().min(1).max(255).describe("Checklist title (1\u2013255 characters)"),
+      tasks: z.array(z.string().trim().min(1).max(100)).min(1).max(30).describe("Task texts (1\u2013100 characters each)"),
+      others_can_add_tasks: z.boolean().optional(),
+      others_can_mark_tasks_as_done: z.boolean().optional()
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      if (!args.business_connection_id) {
+        throw new PluginToolError("Telegram \u53EA\u5141\u8BB8\u901A\u8FC7\u5DF2\u8FDE\u63A5\u7684 Business \u8D26\u53F7\u53D1\u9001\u6E05\u5355\uFF0C\u8BF7\u63D0\u4F9B business_connection_id\u3002");
+      }
+      const sent = await call(ctx, "sendChecklist", {
+        business_connection_id: args.business_connection_id,
+        checklist: {
+          title: args.title,
+          tasks: args.tasks.map((text, i) => ({ id: i + 1, text })),
+          ...args.others_can_add_tasks !== undefined ? { others_can_add_tasks: args.others_can_add_tasks } : {},
+          ...args.others_can_mark_tasks_as_done !== undefined ? { others_can_mark_tasks_as_done: args.others_can_mark_tasks_as_done } : {}
+        }
+      });
+      return { ok: true, messageId: String(sent.message_id), tasks: args.tasks.length };
+    }
+  });
+  return [
+    sendLocation,
+    sendDice,
+    deleteMessages,
+    banSenderChat,
+    setChatInfo,
+    setChatPermissions,
+    manageInviteLink,
+    manageAdmin,
+    manageTopic,
+    sendChecklist
+  ];
+}
+
 // plugins/channel-telegram/src/index.ts
 var PLATFORM = "telegram";
 var MAX_MESSAGE = 4096;
 var MAX_CALLBACK_BYTES = 64;
-var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+var MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+var MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
+var MAX_CAPTION = 1024;
 var DRAFT_INTERVAL_MS = 250;
 var MAX_AVATAR_BYTES = 5 * 1024 * 1024;
-var TelegramConfig = z.object({
-  tokenSecret: z.string().min(1).max(64).describe("Vault secret (kind telegram_bot_token) that holds the bot token"),
-  mode: z.enum(["polling", "webhook"]).default("polling").describe("polling: getUpdates long polling; webhook: Telegram calls the console URL"),
-  publicUrl: z.string().regex(/^https:\/\/[^\s/?#]+(?::\d+)?(?:\/[^\s?#]*)?$/, "an https:// URL").optional().describe("Public HTTPS origin that reaches the console listener (webhook mode)"),
-  webhookSecret: z.string().min(1).max(64).optional().describe("Vault secret for X-Telegram-Bot-Api-Secret-Token; derived from the bot token when empty"),
-  streaming: z.boolean().default(true).describe("Stream replies with sendMessageDraft where Telegram allows it"),
-  dropPendingUpdates: z.boolean().default(false),
-  pollTimeoutSec: z.number().int().min(1).max(50).default(30)
+var TelegramConfig = z2.object({
+  tokenSecret: z2.string().min(1).max(64).describe("Vault secret (kind telegram_bot_token) that holds the bot token"),
+  mode: z2.enum(["polling", "webhook"]).default("polling").describe("polling: getUpdates long polling; webhook: Telegram calls the console URL"),
+  publicUrl: z2.string().regex(/^https:\/\/[^\s/?#]+(?::\d+)?(?:\/[^\s?#]*)?$/, "an https:// URL").optional().describe("Public HTTPS origin that reaches the console listener (webhook mode)"),
+  webhookSecret: z2.string().min(1).max(64).optional().describe("Vault secret for X-Telegram-Bot-Api-Secret-Token; derived from the bot token when empty"),
+  streaming: z2.boolean().default(true).describe("Stream replies with sendMessageDraft where Telegram allows it"),
+  draftStopButton: z2.boolean().default(false).describe("Show a stop button under streamed drafts (can_stop); a press stops further previews, the final reply is still sent"),
+  draftKeepOnStop: z2.boolean().default(true).describe("Keep the partial draft visible for a moment after the stop button is pressed (keep_on_stop)"),
+  dropPendingUpdates: z2.boolean().default(false),
+  pollTimeoutSec: z2.number().int().min(1).max(50).default(30)
 });
 var CAPABILITIES = {
   richFormat: "html",
@@ -537,6 +902,7 @@ function createTelegramInstance(ctx) {
   const aliases = new TtlMap(7 * 86400000, 20000);
   const seenUpdates = new TtlMap(10 * 60000, 1e4);
   const draftUnsupported = new Set;
+  const stoppedDrafts = new TtlMap(10 * 60000, 2000);
   const lastDraftAt = new Map;
   let draftsDisabled = !config.streaming;
   let me;
@@ -549,22 +915,25 @@ function createTelegramInstance(ctx) {
     instanceId: ctx.instanceId,
     me: { id: me?.id ?? Number(botIdFromToken ?? 0), ...me?.username ? { username: me.username } : {} },
     image: (fileId, mime, size) => imageLoader(fileId, mime, size),
+    file: (fileId, meta) => attachmentLoader(fileId, meta),
     resolveData: (data) => data.startsWith("x:") ? aliases.get(data) : undefined
   });
+  async function loadFile(fileId, size, signal) {
+    if (size !== undefined && size > MAX_DOWNLOAD_BYTES)
+      throw new Error("Telegram bots can only download files up to 20 MB");
+    const file = await api.call("getFile", { file_id: fileId }, { signal });
+    if (!file.file_path)
+      throw new Error("Telegram did not return a file path (file larger than 20 MB?)");
+    const res = await api.download(file.file_path, signal);
+    if (!res.ok)
+      throw new Error(`Telegram file download failed (HTTP ${res.status})`);
+    return readCapped(res, MAX_DOWNLOAD_BYTES);
+  }
   function imageLoader(fileId, mime, size) {
-    return {
-      mime,
-      ...size ? { size } : {},
-      async load(signal) {
-        const file = await api.call("getFile", { file_id: fileId }, { signal });
-        if (!file.file_path)
-          throw new Error("Telegram did not return a file path (file larger than 20 MB?)");
-        const res = await api.download(file.file_path, signal);
-        if (!res.ok)
-          throw new Error(`Telegram file download failed (HTTP ${res.status})`);
-        return readCapped(res, MAX_IMAGE_BYTES);
-      }
-    };
+    return { mime, ...size ? { size } : {}, load: (signal) => loadFile(fileId, size, signal) };
+  }
+  function attachmentLoader(fileId, meta) {
+    return { ...meta, load: (signal) => loadFile(fileId, meta.size, signal) };
   }
   function callbackData(data) {
     if (new TextEncoder().encode(data).byteLength <= MAX_CALLBACK_BYTES)
@@ -581,6 +950,47 @@ function createTelegramInstance(ctx) {
     };
   }
   const parseMode = (message) => message.format === "html" ? { parse_mode: "HTML" } : {};
+  function deliveryParams(opts) {
+    return {
+      ...opts.threadId ? { message_thread_id: tgNumber(opts.threadId, "thread id") } : {},
+      ...opts.replyTo ? { reply_parameters: { message_id: tgNumber(opts.replyTo, "message id"), allow_sending_without_reply: true } } : {},
+      ...opts.silent ? { disable_notification: true } : {},
+      ...opts.buttons?.length ? { reply_markup: keyboard(opts.buttons) } : {}
+    };
+  }
+  async function sendInThread(method, build, hasThread) {
+    try {
+      return await api.call(method, build(true));
+    } catch (err) {
+      if (hasThread && err instanceof TelegramApiError && err.isThreadNotFound)
+        return api.call(method, build(false));
+      throw err;
+    }
+  }
+  function mediaForm(chatId, media, kind, opts, withThread) {
+    const { field } = MEDIA_METHODS[kind];
+    const form = new FormData;
+    form.set("chat_id", String(tgChatId(chatId)));
+    form.set(field, new Blob([media.bytes], media.mime ? { type: media.mime } : {}), media.filename || field);
+    const caption = kind === "sticker" ? "" : (media.caption ?? "").slice(0, MAX_CAPTION);
+    if (caption) {
+      form.set("caption", escapeHtml(caption));
+      form.set("parse_mode", "HTML");
+    }
+    if (media.durationSec !== undefined && (kind === "voice" || kind === "audio" || kind === "video" || kind === "animation")) {
+      form.set("duration", String(Math.max(0, Math.round(media.durationSec))));
+    }
+    if (kind === "video" || kind === "animation") {
+      if (media.width)
+        form.set("width", String(Math.round(media.width)));
+      if (media.height)
+        form.set("height", String(Math.round(media.height)));
+    }
+    for (const [key, value] of Object.entries(deliveryParams(withThread ? opts : { ...opts, threadId: undefined }))) {
+      form.set(key, typeof value === "string" ? value : JSON.stringify(value));
+    }
+    return form;
+  }
   function rethrow(err, message) {
     if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain")
       throw new ChannelFormatError(err.description);
@@ -590,6 +1000,14 @@ function createTelegramInstance(ctx) {
     if (seenUpdates.has(update.update_id))
       return;
     seenUpdates.set(update.update_id, true);
+    const stopped = update.stopped_message_generation;
+    if (stopped) {
+      if (stopped.chat && typeof stopped.draft_id === "number") {
+        stoppedDrafts.set(`${stopped.chat.id}:${stopped.draft_id}`, true);
+        ctx.log.debug("telegram draft stopped by the user", { chatId: String(stopped.chat.id), draftId: stopped.draft_id });
+      }
+      return;
+    }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
       await api.call("answerCallbackQuery", { callback_query_id: update.callback_query.id }).catch(() => {
@@ -698,10 +1116,7 @@ function createTelegramInstance(ctx) {
         text: message.text,
         ...parseMode(message),
         link_preview_options: { is_disabled: true },
-        ...opts.threadId ? { message_thread_id: tgNumber(opts.threadId, "thread id") } : {},
-        ...opts.replyTo ? { reply_parameters: { message_id: tgNumber(opts.replyTo, "message id"), allow_sending_without_reply: true } } : {},
-        ...opts.silent ? { disable_notification: true } : {},
-        ...opts.buttons?.length ? { reply_markup: keyboard(opts.buttons) } : {}
+        ...deliveryParams(opts)
       };
       try {
         const sent = await api.call("sendMessage", params);
@@ -766,6 +1181,56 @@ function createTelegramInstance(ctx) {
         }
       }
       return String((await api.call("sendDocument", build("document"))).message_id);
+    },
+    async sendMedia(chatId, media, opts = {}) {
+      let kind = MEDIA_METHODS[media.kind] ? media.kind : "document";
+      if (kind === "photo" && media.bytes.byteLength > MAX_PHOTO_UPLOAD_BYTES)
+        kind = "document";
+      const upload = (as) => sendInThread(MEDIA_METHODS[as].method, (withThread) => mediaForm(chatId, media, as, opts, withThread), Boolean(opts.threadId));
+      try {
+        return String((await upload(kind)).message_id);
+      } catch (err) {
+        if (kind === "document" || !(err instanceof TelegramApiError) || err.code !== 400)
+          throw err;
+        ctx.log.debug(`telegram ${MEDIA_METHODS[kind].method} failed, sending as document`, { err: errorMessage(err) });
+        return String((await upload("document")).message_id);
+      }
+    },
+    async react(chatId, messageId, emoji) {
+      const value = emoji?.trim();
+      await api.call("setMessageReaction", {
+        chat_id: tgChatId(chatId),
+        message_id: tgNumber(messageId, "message id"),
+        reaction: value ? [{ type: "emoji", emoji: value }] : []
+      });
+    },
+    async sendPoll(chatId, poll, opts = {}) {
+      const question = poll.question.trim().slice(0, 300);
+      const options = poll.options.map((option) => option.trim().slice(0, 100)).filter(Boolean);
+      if (!question)
+        throw new Error("a poll needs a question");
+      if (options.length < 1 || options.length > 12)
+        throw new Error("a Telegram poll has 1\u201312 options");
+      const quiz = poll.type === "quiz";
+      if (quiz && (poll.correctOptionIndex === undefined || poll.correctOptionIndex < 0 || poll.correctOptionIndex >= options.length)) {
+        throw new Error("a quiz needs a correct option within its options");
+      }
+      const sent = await sendInThread("sendPoll", (withThread) => ({
+        chat_id: tgChatId(chatId),
+        question,
+        options: options.map((option) => ({ text: option })),
+        ...poll.isAnonymous !== undefined ? { is_anonymous: poll.isAnonymous } : {},
+        ...poll.allowsMultipleAnswers !== undefined ? { allows_multiple_answers: poll.allowsMultipleAnswers } : {},
+        type: quiz ? "quiz" : "regular",
+        ...quiz ? { correct_option_ids: [poll.correctOptionIndex] } : {},
+        ...quiz && poll.explanation ? { explanation: poll.explanation.slice(0, 200) } : {},
+        ...poll.openPeriodSec ? { open_period: Math.min(Math.max(Math.round(poll.openPeriodSec), 5), 2628000) } : {},
+        ...deliveryParams(withThread ? opts : { ...opts, threadId: undefined })
+      }), Boolean(opts.threadId));
+      return String(sent.message_id);
+    },
+    async stopPoll(chatId, messageId) {
+      await api.call("stopPoll", { chat_id: tgChatId(chatId), message_id: tgNumber(messageId, "message id") });
     },
     async sendTyping(chatId, threadId) {
       await api.call("sendChatAction", {
@@ -865,6 +1330,7 @@ function createTelegramInstance(ctx) {
   const adapter = {
     port,
     modPort,
+    tools: createTelegramTools(api, ctx.instanceId),
     interactionPort: {
       async answerAction(actionId, textValue, alert) {
         await api.call("answerCallbackQuery", {
@@ -880,6 +1346,8 @@ function createTelegramInstance(ctx) {
           if (draftsDisabled || draftUnsupported.has(chatId) || !/^\d+$/.test(chatId))
             return false;
           const key = `${chatId}:${draftId}`;
+          if (stoppedDrafts.has(key))
+            return true;
           const last = lastDraftAt.get(key) ?? 0;
           if (Date.now() - last < DRAFT_INTERVAL_MS)
             return true;
@@ -890,14 +1358,19 @@ function createTelegramInstance(ctx) {
             await api.call("sendMessageDraft", {
               chat_id: Number(chatId),
               draft_id: draftId,
-              text: message.text || "\u2026",
-              ...parseMode(message),
-              ...opts.threadId ? { message_thread_id: Number(opts.threadId) } : {}
+              text: message.text ?? "",
+              ...message.text ? parseMode(message) : {},
+              ...opts.threadId ? { message_thread_id: Number(opts.threadId) } : {},
+              ...config.draftStopButton ? { can_stop: true, ...config.draftKeepOnStop ? { keep_on_stop: true } : {} } : {}
             }, { signal: opts.signal, maxRetryAfterSec: 0 });
             return true;
           } catch (err) {
             if (opts.signal?.aborted)
               throw err;
+            if (err instanceof TelegramApiError && err.isGenerationStopped) {
+              stoppedDrafts.set(key, true);
+              return true;
+            }
             if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain")
               throw new ChannelFormatError(err.description);
             if (err instanceof TelegramApiError && err.code === 404)
@@ -945,6 +1418,7 @@ function createTelegramInstance(ctx) {
       loop = undefined;
       inbound.detach();
       aliases.clear();
+      stoppedDrafts.clear();
     },
     async handleWebhook(req) {
       if (config.mode !== "webhook")
@@ -970,6 +1444,10 @@ function createTelegramInstance(ctx) {
   };
   return adapter;
 }
+var HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+function escapeHtml(value) {
+  return value.replace(/[&<>]/g, (c) => HTML_ESCAPES[c]);
+}
 function memberOf(member) {
   const status = member.status === "creator" ? "owner" : member.status === "administrator" ? "admin" : member.status === "member" ? "member" : member.status === "restricted" ? member.is_member === false ? "left" : "restricted" : member.status === "kicked" ? "banned" : "left";
   return {
@@ -984,7 +1462,7 @@ function memberOf(member) {
 var telegramDriver = defineChannelDriver({
   platform: PLATFORM,
   name: "Telegram",
-  description: "Telegram Bot API: long polling or webhook, streaming drafts, inline buttons, join verification, moderation and forum topics.",
+  description: "Telegram Bot API: long polling or webhook, streaming drafts, inline buttons, join verification, moderation, rich media, reactions, polls, forum topics and native tools.",
   capabilities: CAPABILITIES,
   instanceConfigSchema: TelegramConfig,
   createInstance: (ctx) => createTelegramInstance(ctx)
@@ -992,15 +1470,16 @@ var telegramDriver = defineChannelDriver({
 var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
-  description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, join verification and moderation.",
-  version: "1.2.0",
+  description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
+  version: "2.0.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
     network: ["api.telegram.org"],
     secrets: ["telegram_bot_token", "telegram_webhook_secret"],
-    storage: ["plugin"]
+    storage: ["plugin"],
+    tools: [...TELEGRAM_TOOL_NAMES]
   },
   setup(api) {
     api.channel(telegramDriver);
@@ -1010,9 +1489,11 @@ export {
   CAPABILITIES,
   MAX_MESSAGE,
   PLATFORM,
+  TELEGRAM_TOOL_NAMES,
   TelegramConfig,
   createTelegramInstance,
   src_default as default,
+  escapeHtml,
   memberOf,
   pickAvatar,
   telegramDriver,

@@ -1,0 +1,344 @@
+/**
+ * Telegram-native tools of one channel instance (`ChannelAdapter.tools`).
+ *
+ * Every tool closes over that instance's `TelegramApi` and acts only on the
+ * conversation it is called from: the chat id comes from the trusted tool
+ * context (`ctx.chat.chatId`), never from model arguments. RBAC (`anyOf`,
+ * `scopes`) is enforced by the host executor before `execute` runs.
+ */
+import { defineChannelTool, PluginToolError, z, type ChannelToolSpec, type ToolContext as PluginToolContext } from "@tgseek/sdk";
+import {
+  DICE_EMOJI,
+  PERMISSION_KEYS,
+  TelegramApiError,
+  TOPIC_ICON_COLORS,
+  type TelegramApi,
+  type TgChatFull,
+  type TgChatInviteLink,
+  type TgChatPermissions,
+  type TgForumTopic,
+  type TgMessage,
+} from "./api.ts";
+
+/** Names of every native tool, as listed in `permissions.tools`. */
+export const TELEGRAM_TOOL_NAMES = [
+  "tg_ban_sender_chat",
+  "tg_delete_messages",
+  "tg_manage_admin",
+  "tg_manage_invite_link",
+  "tg_manage_topic",
+  "tg_send_checklist",
+  "tg_send_dice",
+  "tg_send_location",
+  "tg_set_chat_info",
+  "tg_set_chat_permissions",
+] as const;
+
+/** Member permissions `tg_set_chat_permissions` may change. */
+export const EDITABLE_PERMISSIONS = [
+  "can_send_messages", "can_send_audios", "can_send_documents", "can_send_photos", "can_send_videos",
+  "can_send_polls", "can_send_other_messages", "can_add_web_page_previews", "can_invite_users",
+  "can_pin_messages", "can_manage_topics",
+] as const;
+
+const numericId = z.union([z.number().int(), z.string().trim().regex(/^-?\d{1,20}$/)]).transform((v) => Number(v));
+const positiveId = z.union([z.number().int().positive(), z.string().trim().regex(/^\d{1,20}$/)]).transform((v) => Number(v));
+
+/** Numeric ids travel as numbers, `@channel` handles as strings. */
+function chatIdOf(ctx: PluginToolContext): number | string {
+  const id = ctx.chat.chatId;
+  return /^-?\d{1,20}$/.test(id) ? Number(id) : id;
+}
+
+function threadOf(ctx: PluginToolContext): { message_thread_id?: number } {
+  const thread = ctx.turn?.threadId;
+  return thread && /^\d{1,20}$/.test(thread) ? { message_thread_id: Number(thread) } : {};
+}
+
+export function createTelegramTools(api: TelegramApi, instanceId: string): ChannelToolSpec[] {
+  /** Calls the instance's API for the conversation's own chat; platform refusals become tool errors. */
+  async function call<T>(ctx: PluginToolContext, method: string, params: Record<string, unknown>): Promise<T> {
+    if (ctx.chat.instanceId !== instanceId) {
+      throw new PluginToolError("这个工具只能在它所属的 Telegram 机器人的会话里使用。");
+    }
+    try {
+      return await api.call<T>(method, { chat_id: chatIdOf(ctx), ...params }, { signal: ctx.signal });
+    } catch (err) {
+      if (err instanceof TelegramApiError) throw new PluginToolError(`Telegram 拒绝了 ${method}：${err.description}`);
+      throw err;
+    }
+  }
+
+  const sendLocation = defineChannelTool({
+    name: "tg_send_location",
+    description: "Send a map location to the current Telegram chat. Optional live_period (60–86400 s) shares a live location.",
+    schema: z.object({
+      latitude: z.number().min(-90).max(90).describe("Latitude in degrees"),
+      longitude: z.number().min(-180).max(180).describe("Longitude in degrees"),
+      live_period: z.number().int().min(60).max(86_400).optional().describe("Seconds the live location stays updatable"),
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      const sent = await call<TgMessage>(ctx, "sendLocation", {
+        latitude: args.latitude,
+        longitude: args.longitude,
+        ...(args.live_period ? { live_period: args.live_period } : {}),
+        ...threadOf(ctx),
+      });
+      return { ok: true, messageId: String(sent.message_id) };
+    },
+  });
+
+  const sendDice = defineChannelTool({
+    name: "tg_send_dice",
+    description: `Throw an animated Telegram dice in the current chat and report the value. emoji is one of ${DICE_EMOJI.join(" ")} (default 🎲).`,
+    schema: z.object({
+      emoji: z.enum(DICE_EMOJI).optional().describe("Which dice animation to use"),
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      const sent = await call<TgMessage>(ctx, "sendDice", { ...(args.emoji ? { emoji: args.emoji } : {}), ...threadOf(ctx) });
+      return { ok: true, messageId: String(sent.message_id), emoji: sent.dice?.emoji ?? args.emoji ?? "🎲", value: sent.dice?.value ?? null };
+    },
+  });
+
+  const deleteMessages = defineChannelTool({
+    name: "tg_delete_messages",
+    description: "Delete 1–100 messages of the current Telegram chat at once (deleteMessages). Messages that cannot be found are skipped.",
+    schema: z.object({
+      message_ids: z.array(positiveId).min(1).max(100).describe("msg_id values of the messages to delete"),
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat", "channel"],
+    async execute(args, ctx) {
+      const ids = [...new Set(args.message_ids)].sort((a, b) => a - b);
+      await call<boolean>(ctx, "deleteMessages", { message_ids: ids });
+      return { ok: true, deleted: ids.length };
+    },
+  });
+
+  const banSenderChat = defineChannelTool({
+    name: "tg_ban_sender_chat",
+    description:
+      "Ban or unban a channel identity (sender chat) in the current Telegram group, to stop spam posted 'as a channel'. " +
+      "While banned, its owner cannot post on behalf of any of their channels.",
+    schema: z.object({
+      action: z.enum(["ban", "unban"]),
+      sender_chat_id: numericId.describe("Id of the channel the messages were sent as (negative, e.g. -100…)"),
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      if (args.sender_chat_id >= 0) throw new PluginToolError("sender_chat_id 必须是频道或群组的 id（负数）。");
+      if (String(args.sender_chat_id) === ctx.chat.chatId) throw new PluginToolError("不能封禁当前群组自己的身份（匿名管理员）。");
+      await call<boolean>(ctx, args.action === "ban" ? "banChatSenderChat" : "unbanChatSenderChat", { sender_chat_id: args.sender_chat_id });
+      return { ok: true, action: args.action, senderChatId: String(args.sender_chat_id) };
+    },
+  });
+
+  const setChatInfo = defineChannelTool({
+    name: "tg_set_chat_info",
+    description: "Change the current Telegram chat's title and/or description, or remove its photo. An empty description clears it.",
+    schema: z.object({
+      title: z.string().trim().min(1).max(128).optional().describe("New chat title (1–128 characters)"),
+      description: z.string().trim().max(255).optional().describe("New chat description (0–255 characters)"),
+      delete_photo: z.boolean().optional().describe("true removes the chat photo"),
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat", "channel"],
+    async execute(args, ctx) {
+      if (args.title === undefined && args.description === undefined && !args.delete_photo) {
+        throw new PluginToolError("请至少提供 title、description 或 delete_photo 之一。");
+      }
+      const changed: string[] = [];
+      if (args.title !== undefined) {
+        await call<boolean>(ctx, "setChatTitle", { title: args.title });
+        changed.push("title");
+      }
+      if (args.description !== undefined) {
+        await call<boolean>(ctx, "setChatDescription", { description: args.description });
+        changed.push("description");
+      }
+      if (args.delete_photo) {
+        await call<boolean>(ctx, "deleteChatPhoto", {});
+        changed.push("photo");
+      }
+      return { ok: true, changed };
+    },
+  });
+
+  const permissionShape = Object.fromEntries(EDITABLE_PERMISSIONS.map((key) => [key, z.boolean().optional()])) as Record<
+    (typeof EDITABLE_PERMISSIONS)[number],
+    z.ZodOptional<z.ZodBoolean>
+  >;
+
+  const setChatPermissions = defineChannelTool({
+    name: "tg_set_chat_permissions",
+    description:
+      "Change the default member permissions of the current Telegram group. Only the permissions given change; the rest keep their current value.",
+    schema: z.object(permissionShape),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      const changes = Object.fromEntries(Object.entries(args).filter(([, v]) => typeof v === "boolean")) as TgChatPermissions;
+      if (!Object.keys(changes).length) throw new PluginToolError("请至少指定一项要修改的权限。");
+      const chat = await call<TgChatFull>(ctx, "getChat", {});
+      const current: TgChatPermissions = chat.permissions
+        ?? Object.fromEntries(PERMISSION_KEYS.map((key) => [key, key.startsWith("can_send") || key === "can_add_web_page_previews"]));
+      const permissions = { ...current, ...changes };
+      await call<boolean>(ctx, "setChatPermissions", { permissions, use_independent_chat_permissions: true });
+      return { ok: true, changed: changes };
+    },
+  });
+
+  const manageInviteLink = defineChannelTool({
+    name: "tg_manage_invite_link",
+    description:
+      "Manage invite links of the current Telegram chat: create (optional name, expire_date as a Unix timestamp in seconds, member_limit, " +
+      "creates_join_request), revoke an invite_link, or export a new primary link (the old primary link stops working).",
+    schema: z.object({
+      action: z.enum(["create", "revoke", "export"]),
+      name: z.string().trim().max(32).optional().describe("create: link name (0–32 characters)"),
+      expire_date: z.number().int().positive().optional().describe("create: Unix time (seconds) when the link expires"),
+      member_limit: z.number().int().min(1).max(99_999).optional().describe("create: how many users may join through the link"),
+      creates_join_request: z.boolean().optional().describe("create: joining needs an admin's approval"),
+      invite_link: z.string().trim().max(256).optional().describe("revoke: the link to revoke (https://t.me/+…)"),
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat", "channel"],
+    async execute(args, ctx) {
+      switch (args.action) {
+        case "create": {
+          if (args.creates_join_request && args.member_limit !== undefined) throw new PluginToolError("需要审批的邀请链接不能设置 member_limit。");
+          if (args.expire_date !== undefined && args.expire_date * 1000 <= Date.now()) throw new PluginToolError("expire_date 必须是将来的时间（Unix 秒）。");
+          const link = await call<TgChatInviteLink>(ctx, "createChatInviteLink", {
+            ...(args.name ? { name: args.name } : {}),
+            ...(args.expire_date !== undefined ? { expire_date: args.expire_date } : {}),
+            ...(args.member_limit !== undefined ? { member_limit: args.member_limit } : {}),
+            ...(args.creates_join_request ? { creates_join_request: true } : {}),
+          });
+          return { ok: true, action: "create", inviteLink: link.invite_link, ...(link.expire_date ? { expireDate: link.expire_date } : {}) };
+        }
+        case "revoke": {
+          if (!args.invite_link || !/^https:\/\/(?:t|telegram)\.me\/\S+$/.test(args.invite_link)) {
+            throw new PluginToolError("revoke 需要 invite_link（https://t.me/… 形式的邀请链接）。");
+          }
+          const link = await call<TgChatInviteLink>(ctx, "revokeChatInviteLink", { invite_link: args.invite_link });
+          return { ok: true, action: "revoke", inviteLink: link.invite_link, revoked: link.is_revoked ?? true };
+        }
+        case "export":
+          return { ok: true, action: "export", inviteLink: await call<string>(ctx, "exportChatInviteLink", {}) };
+      }
+    },
+  });
+
+  const manageAdmin = defineChannelTool({
+    name: "tg_manage_admin",
+    description:
+      "Telegram group administration: set_title gives an administrator the bot promoted a custom title (0–16 characters, no emoji; " +
+      "user_id defaults to the author of the replied-to message); get_member_count returns how many members the group has.",
+    schema: z.object({
+      action: z.enum(["set_title", "get_member_count"]),
+      user_id: positiveId.optional().describe("set_title: the administrator's user id"),
+      custom_title: z.string().trim().max(16).optional().describe("set_title: the new title; empty removes it"),
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      if (args.action === "get_member_count") return { ok: true, memberCount: await call<number>(ctx, "getChatMemberCount", {}) };
+      const target = args.user_id ?? (ctx.turn?.replyToUserId && /^\d{1,20}$/.test(ctx.turn.replyToUserId) ? Number(ctx.turn.replyToUserId) : undefined);
+      if (target === undefined) throw new PluginToolError("请提供 user_id，或「回复」那位管理员的消息后再下达指令。");
+      if (args.custom_title === undefined) throw new PluginToolError("set_title 需要 custom_title（空字符串表示清除头衔）。");
+      await call<boolean>(ctx, "setChatAdministratorCustomTitle", { user_id: target, custom_title: args.custom_title });
+      return { ok: true, action: "set_title", userId: String(target), customTitle: args.custom_title };
+    },
+  });
+
+  const manageTopic = defineChannelTool({
+    name: "tg_manage_topic",
+    description:
+      "Manage forum topics of the current Telegram group: create (name, optional icon_color), edit (name and/or icon), close, reopen or delete. " +
+      "topic_id defaults to the topic the request was posted in. delete removes the topic with all its messages.",
+    schema: z.object({
+      action: z.enum(["create", "edit", "close", "reopen", "delete"]),
+      topic_id: positiveId.optional().describe("message_thread_id of the topic (edit/close/reopen/delete)"),
+      name: z.string().trim().min(1).max(128).optional().describe("Topic name (create, edit)"),
+      icon_color: z.number().int().refine((c) => (TOPIC_ICON_COLORS as readonly number[]).includes(c), "not an allowed topic colour")
+        .optional().describe(`create: icon colour (RGB integer), one of ${TOPIC_ICON_COLORS.join(", ")}`),
+      icon_custom_emoji_id: z.string().trim().max(64).optional().describe("Custom emoji id of the topic icon (create, edit; empty removes it on edit)"),
+    }),
+    anyOf: ["mod"],
+    scopes: ["chat"],
+    async execute(args, ctx) {
+      if (args.action === "create") {
+        if (!args.name) throw new PluginToolError("create 需要 name。");
+        const topic = await call<TgForumTopic>(ctx, "createForumTopic", {
+          name: args.name,
+          ...(args.icon_color !== undefined ? { icon_color: args.icon_color } : {}),
+          ...(args.icon_custom_emoji_id ? { icon_custom_emoji_id: args.icon_custom_emoji_id } : {}),
+        });
+        return { ok: true, action: "create", topicId: String(topic.message_thread_id), name: topic.name };
+      }
+      const topicId = args.topic_id ?? (ctx.turn?.threadId && /^\d{1,20}$/.test(ctx.turn.threadId) ? Number(ctx.turn.threadId) : undefined);
+      if (topicId === undefined) throw new PluginToolError(`${args.action} 需要 topic_id，或在该话题里下达指令。`);
+      switch (args.action) {
+        case "edit":
+          if (args.name === undefined && args.icon_custom_emoji_id === undefined) throw new PluginToolError("edit 需要 name 或 icon_custom_emoji_id。");
+          await call<boolean>(ctx, "editForumTopic", {
+            message_thread_id: topicId,
+            ...(args.name !== undefined ? { name: args.name } : {}),
+            ...(args.icon_custom_emoji_id !== undefined ? { icon_custom_emoji_id: args.icon_custom_emoji_id } : {}),
+          });
+          break;
+        case "close":
+          await call<boolean>(ctx, "closeForumTopic", { message_thread_id: topicId });
+          break;
+        case "reopen":
+          await call<boolean>(ctx, "reopenForumTopic", { message_thread_id: topicId });
+          break;
+        case "delete":
+          await call<boolean>(ctx, "deleteForumTopic", { message_thread_id: topicId });
+          break;
+      }
+      return { ok: true, action: args.action, topicId: String(topicId) };
+    },
+  });
+
+  const sendChecklist = defineChannelTool({
+    name: "tg_send_checklist",
+    description:
+      "Send a checklist (title plus 1–30 tasks) to the current Telegram chat. Telegram only allows this on behalf of a connected " +
+      "business account, so business_connection_id is required.",
+    schema: z.object({
+      business_connection_id: z.string().trim().min(1).max(128).optional().describe("Telegram Business connection to send through (required)"),
+      title: z.string().trim().min(1).max(255).describe("Checklist title (1–255 characters)"),
+      tasks: z.array(z.string().trim().min(1).max(100)).min(1).max(30).describe("Task texts (1–100 characters each)"),
+      others_can_add_tasks: z.boolean().optional(),
+      others_can_mark_tasks_as_done: z.boolean().optional(),
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      if (!args.business_connection_id) {
+        throw new PluginToolError("Telegram 只允许通过已连接的 Business 账号发送清单，请提供 business_connection_id。");
+      }
+      const sent = await call<TgMessage>(ctx, "sendChecklist", {
+        business_connection_id: args.business_connection_id,
+        checklist: {
+          title: args.title,
+          tasks: args.tasks.map((text, i) => ({ id: i + 1, text })),
+          ...(args.others_can_add_tasks !== undefined ? { others_can_add_tasks: args.others_can_add_tasks } : {}),
+          ...(args.others_can_mark_tasks_as_done !== undefined ? { others_can_mark_tasks_as_done: args.others_can_mark_tasks_as_done } : {}),
+        },
+      });
+      return { ok: true, messageId: String(sent.message_id), tasks: args.tasks.length };
+    },
+  });
+
+  return [
+    sendLocation, sendDice, deleteMessages, banSenderChat, setChatInfo, setChatPermissions,
+    manageInviteLink, manageAdmin, manageTopic, sendChecklist,
+  ] as ChannelToolSpec[];
+}

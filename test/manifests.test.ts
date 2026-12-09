@@ -32,6 +32,8 @@ const ENTRY_RULES: Record<string, (entry: string) => boolean> = {
 };
 const ALLOWED_IMPORTS = new Set(["@tgseek/sdk", "cordis", "zod", "assert", "async_hooks", "buffer", "crypto", "events", "path", "querystring", "stream", "string_decoder", "timers", "url", "util", "zlib"]);
 const RISK_ORDER = ["safe", "standard", "elevated"];
+/** Plugins that need a newer core than the 0.4.0 baseline. */
+const MIN_CORE: Record<string, string> = { "channel-telegram": "0.5.0" };
 
 function minimumRisk(p: PluginManifestV2["permissions"]): string {
   if (p.secrets.length || p.channel.length) return "elevated";
@@ -107,7 +109,7 @@ for (const id of ids) {
       expect(manifest.id).toBe(id);
       expect(id).toMatch(/^[a-z][a-z0-9-]{1,31}$/); // core PLUGIN_ID_RE
       expect(manifest.kind).toBe("plugin");
-      expect(manifest.minCoreVersion).toBe("0.4.0");
+      expect(manifest.minCoreVersion).toBe(MIN_CORE[id] ?? "0.4.0");
     });
 
     test("permissions are canonical, valid and match the risk tier", () => {
@@ -158,7 +160,10 @@ for (const id of ids) {
       expect(canonical(plugin.permissions)).toEqual(canonical(manifest.permissions));
 
       const reg = registrations(plugin);
-      expect(reg.tools.map((t) => t.name).sort()).toEqual(manifest.permissions.tools);
+      // A channel plugin's remaining tools are declared per instance (`ChannelAdapter.tools`); its own test checks them.
+      const registered = reg.tools.map((t) => t.name).sort();
+      if (reg.channels.length) for (const name of registered) expect(manifest.permissions.tools).toContain(name);
+      else expect(registered).toEqual(manifest.permissions.tools);
       expect(reg.playbooks.map((p) => `playbook:${p.id}`).sort()).toEqual(manifest.permissions.automation.filter((a) => a.startsWith("playbook:")));
       expect(reg.channels.map((c) => c.platform)).toEqual(manifest.permissions.channel);
       for (const driver of reg.channels) {
