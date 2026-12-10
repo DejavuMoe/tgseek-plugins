@@ -7,10 +7,10 @@
       "id": "channel-discord",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.1",
+      "version": "2.1.0",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.2",
       "name": "Discord",
       "description": "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
       "author": "DejavuMoe",
@@ -37,18 +37,18 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
-      "sha256": "8197c5f70e01ae439ad105f227bb8ae55b090cf936a79845f42fecd881d9acc4",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/e05cfc49e6c75fb437409d82603c6bb80dafefffbc7236f7c08c8f7f80ade4fb.mjs",
-      "bundleSha256": "e05cfc49e6c75fb437409d82603c6bb80dafefffbc7236f7c08c8f7f80ade4fb"
+      "sha256": "1ca340520848a056381e58d9f9eda941c3139d78883b5ddffe8571e11a64ae9b",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/b8dbbae16fea492ae036290024f7e142b4fa3edb6d9948b1beea9f5ae4f547fb.mjs",
+      "bundleSha256": "b8dbbae16fea492ae036290024f7e142b4fa3edb6d9948b1beea9f5ae4f547fb"
     },
     {
       "id": "channel-feishu",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.1",
+      "version": "2.1.0",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.2",
       "name": "Feishu / Lark",
       "description": "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
       "author": "DejavuMoe",
@@ -79,9 +79,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
-      "sha256": "c30df7a64267736c9cc68817c0392471706f323a8f03e8af8cefa501c6a493ce",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/c581c5fa1f8ac141c9e2c3c42c80fc579636110577a4da328e6bc32fce7d5af3.mjs",
-      "bundleSha256": "c581c5fa1f8ac141c9e2c3c42c80fc579636110577a4da328e6bc32fce7d5af3"
+      "sha256": "28d4b0f0bc93aca48a3decb241210c9282f1d0ee9326c0e2c6f2aa485befd1bd",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/8a3246febcf2a08fea9efac472736b597891cea5e0cca9d1525dd09f1d55139a.mjs",
+      "bundleSha256": "8a3246febcf2a08fea9efac472736b597891cea5e0cca9d1525dd09f1d55139a"
     },
     {
       "id": "channel-onebot",
@@ -124,10 +124,10 @@
       "id": "channel-slack",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.1",
+      "version": "2.1.0",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.2",
       "name": "Slack",
       "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
       "author": "DejavuMoe",
@@ -153,18 +153,18 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "abfb21bc6ec0e428dbefbc1afeb2937f9ab3858981522ab1fba9e384924eee0f",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/c2241cf835579076646bf5a5a073ee76115a9b20adf17337be04248421f89c3a.mjs",
-      "bundleSha256": "c2241cf835579076646bf5a5a073ee76115a9b20adf17337be04248421f89c3a"
+      "sha256": "6ce5ddb48c8c24c8cb7e11f994e2b99fd92eb0e08a7de664a1ed46c74c210352",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/d97bd59c9be5360f76a272cb1a37a9a511add9107f02f4ef658ff41792491639.mjs",
+      "bundleSha256": "d97bd59c9be5360f76a272cb1a37a9a511add9107f02f4ef658ff41792491639"
     },
     {
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.1",
+      "version": "2.1.0",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.2",
       "name": "Telegram",
       "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
       "author": "DejavuMoe",
@@ -197,9 +197,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "6e5468572ae54bb4c2a7bdd02944587c28f14fedb0b21fb84d59a498588423c0",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c8c2a2f6d1d6c4252723ee3bfbe366f215fdab089b66fdbac933d47d4bae5be0.mjs",
-      "bundleSha256": "c8c2a2f6d1d6c4252723ee3bfbe366f215fdab089b66fdbac933d47d4bae5be0"
+      "sha256": "17d3f09d73736d5eb6df50a97fd6635f03fece13a339a680beadbfeff31e4de9",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/142c4de943d0bacb8eee9342e7a269b05bfdf4d21a28585530b3c113449b1285.mjs",
+      "bundleSha256": "142c4de943d0bacb8eee9342e7a269b05bfdf4d21a28585530b3c113449b1285"
     },
     {
       "id": "channel-wecom",

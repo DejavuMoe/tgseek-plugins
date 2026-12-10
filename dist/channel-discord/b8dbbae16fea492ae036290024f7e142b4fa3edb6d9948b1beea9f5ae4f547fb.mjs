@@ -210,6 +210,19 @@ class Inbound {
     }
   }
 }
+var MAX_REACTIONS = 20;
+var MAX_REACTION_CHARS = 64;
+function reactionList(names) {
+  const out = [];
+  for (const name of names) {
+    if (typeof name !== "string" || !name || name.length > MAX_REACTION_CHARS || out.includes(name))
+      continue;
+    out.push(name);
+    if (out.length === MAX_REACTIONS)
+      break;
+  }
+  return out;
+}
 class DraftPreviews {
   minIntervalMs;
   onOrphan;
@@ -455,7 +468,7 @@ class DiscordGateway {
 
 // plugins/channel-discord/src/rest.ts
 var DISCORD_API = "https://discord.com/api/v10";
-var USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 2.0.0)";
+var USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 2.1.0)";
 
 class DiscordApiError extends Error {
   route;
@@ -579,7 +592,9 @@ var INTENT = {
   GUILD_MEMBERS: 1 << 1,
   GUILD_MODERATION: 1 << 2,
   GUILD_MESSAGES: 1 << 9,
+  GUILD_MESSAGE_REACTIONS: 1 << 10,
   DIRECT_MESSAGES: 1 << 12,
+  DIRECT_MESSAGE_REACTIONS: 1 << 13,
   MESSAGE_CONTENT: 1 << 15
 };
 
@@ -713,6 +728,28 @@ function normalizeMessage(msg, ctx, edit) {
     ...attachments.length ? { attachments } : {},
     timestampMs: Date.parse(edit && msg.edited_timestamp || msg.timestamp) || Date.now(),
     raw: msg
+  };
+}
+function normalizeReaction(event, add, ctx) {
+  const name = event.emoji?.name;
+  if (!event.user_id || !event.channel_id || !event.message_id || event.user_id === ctx.selfId || !name)
+    return null;
+  const dm = !event.guild_id && ctx.channel(event.channel_id)?.type !== 3;
+  const place = dm ? { chatId: event.user_id, chatType: "private" } : placeOf(event.channel_id, ctx, event.guild_id);
+  const user = event.member?.user;
+  const emoji = reactionList([name]);
+  if (!emoji.length)
+    return null;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "discord",
+    chatId: place.chatId,
+    chatType: place.chatType,
+    messageId: event.message_id,
+    user: user?.id === event.user_id ? senderOf(user, event.member?.nick) : { id: event.user_id, name: event.user_id, isBot: false, kind: "user" },
+    added: add ? emoji : [],
+    removed: add ? [] : emoji,
+    timestampMs: Date.now()
   };
 }
 function normalizeInteraction(interaction, ctx) {
@@ -991,7 +1028,7 @@ function createDiscordInstance(ctx, deps = {}) {
   let stopper;
   let loop;
   let aliasSeq = 0;
-  const intents = INTENT.GUILDS | INTENT.GUILD_MESSAGES | INTENT.DIRECT_MESSAGES | INTENT.GUILD_MODERATION | (config.memberIntent ? INTENT.GUILD_MEMBERS : 0) | (config.messageContentIntent ? INTENT.MESSAGE_CONTENT : 0);
+  const intents = INTENT.GUILDS | INTENT.GUILD_MESSAGES | INTENT.DIRECT_MESSAGES | INTENT.GUILD_MODERATION | INTENT.GUILD_MESSAGE_REACTIONS | INTENT.DIRECT_MESSAGE_REACTIONS | (config.memberIntent ? INTENT.GUILD_MEMBERS : 0) | (config.messageContentIntent ? INTENT.MESSAGE_CONTENT : 0);
   const previews = new DraftPreviews(DRAFT_INTERVAL_MS, async (_chatId, preview) => {
     const channelId = messageChannel.get(preview.messageId);
     if (channelId)
@@ -1219,6 +1256,18 @@ function createDiscordInstance(ctx, deps = {}) {
         const message = normalizeMessage(msg, normalizeCtx(), type === "MESSAGE_UPDATE");
         if (message)
           await inbound.emit({ type: "message", message });
+        return;
+      }
+      case "MESSAGE_REACTION_ADD":
+      case "MESSAGE_REACTION_REMOVE": {
+        const d = data;
+        if (d.guild_id && d.channel_id && !channels.has(d.channel_id))
+          await resolveChannel(d.channel_id).catch(() => {
+            return;
+          });
+        const reaction = normalizeReaction(d, type === "MESSAGE_REACTION_ADD", normalizeCtx());
+        if (reaction)
+          await inbound.emit({ type: "reaction", reaction });
         return;
       }
       case "GUILD_MEMBER_ADD": {
@@ -1666,7 +1715,7 @@ var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -245,6 +245,26 @@ export interface TgForumTopic {
   icon_custom_emoji_id?: string;
 }
 
+/** `ReactionTypeEmoji` (`emoji`), `ReactionTypeCustomEmoji` (`custom_emoji_id`) or `ReactionTypePaid`. */
+export interface TgReactionType {
+  type: string;
+  emoji?: string;
+  custom_emoji_id?: string;
+}
+
+/** A user changed their reactions on a message (`message_reaction`; in groups only when the bot is an administrator). */
+export interface TgMessageReactionUpdated {
+  chat: TgChat;
+  message_id: number;
+  /** Absent when the user is anonymous. */
+  user?: TgUser;
+  /** The chat on whose behalf an anonymous user reacted. */
+  actor_chat?: TgChat;
+  date: number;
+  old_reaction: TgReactionType[];
+  new_reaction: TgReactionType[];
+}
+
 export interface TgUpdate {
   update_id: number;
   message?: TgMessage;
@@ -255,6 +275,7 @@ export interface TgUpdate {
   chat_member?: TgChatMemberUpdated;
   my_chat_member?: TgChatMemberUpdated;
   chat_join_request?: TgChatJoinRequest;
+  message_reaction?: TgMessageReactionUpdated;
   stopped_message_generation?: TgMessageGenerationStopped;
 }
 
@@ -267,9 +288,10 @@ export const PERMISSION_KEYS = [
   "can_add_web_page_previews", "can_change_info", "can_invite_users", "can_pin_messages", "can_manage_topics",
 ] as const;
 
+/** `chat_member` and `message_reaction` arrive only when listed here (Telegram leaves them out by default). */
 export const UPDATE_TYPES = [
   "message", "edited_message", "channel_post", "edited_channel_post",
-  "callback_query", "chat_member", "my_chat_member", "chat_join_request", "stopped_message_generation",
+  "callback_query", "chat_member", "my_chat_member", "chat_join_request", "message_reaction", "stopped_message_generation",
 ] as const;
 
 /** Upload method and form field of each outbound media kind. */

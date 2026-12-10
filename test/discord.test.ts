@@ -172,6 +172,43 @@ describe("gateway", () => {
     ws.close(4004, "Authentication failed");
     await expect(started).rejects.toThrow(/token/i);
   });
+
+  test("reactions: intents, add and remove on the bot's message ids, threads, DMs; own and nameless ones dropped", async () => {
+    const { h, adapter, sockets } = setup();
+    const started = adapter.start(async (e) => void h.events.push(e));
+    const ws = await connect(sockets);
+    await started;
+    const identify = ws.sentJson().find((p) => p.op === 2);
+    expect(identify.d.intents & (1 << 10)).toBeTruthy(); // GUILD_MESSAGE_REACTIONS
+    expect(identify.d.intents & (1 << 13)).toBeTruthy(); // DIRECT_MESSAGE_REACTIONS
+
+    // The id a reaction names is the id `send` returned for the bot's reply.
+    const sent = await adapter.port.send(CHANNEL, { text: "answer", format: "markdown" });
+    const reaction = (t: string, d: Record<string, unknown>, s: number) => ws.receive(JSON.stringify({ op: 0, s, t, d }));
+    reaction("MESSAGE_REACTION_ADD", {
+      user_id: ANN.id, channel_id: CHANNEL, message_id: sent, guild_id: GUILD, member: { user: ANN, nick: "Annie", roles: [] },
+      emoji: { id: null, name: "👍" }, burst: false, type: 0,
+    }, 3);
+    reaction("MESSAGE_REACTION_REMOVE", { user_id: ANN.id, channel_id: THREAD, message_id: "m20", guild_id: GUILD, emoji: { id: "800000000000000008", name: "party_parrot" }, burst: false, type: 0 }, 4);
+    reaction("MESSAGE_REACTION_ADD", { user_id: ANN.id, channel_id: "600000000000000006", message_id: "m21", emoji: { id: null, name: "👎" }, burst: false, type: 0 }, 5);
+    // The bot's own reaction and a custom emoji whose name is gone are not delivered.
+    reaction("MESSAGE_REACTION_ADD", { user_id: ME.id, channel_id: CHANNEL, message_id: sent, guild_id: GUILD, member: { user: ME, roles: [] }, emoji: { id: null, name: "✅" } }, 6);
+    reaction("MESSAGE_REACTION_ADD", { user_id: ANN.id, channel_id: CHANNEL, message_id: sent, guild_id: GUILD, emoji: { id: "800000000000000009", name: null } }, 7);
+    await until(() => h.events.length >= 3);
+    await Bun.sleep(20);
+    expect(h.events).toHaveLength(3);
+    const [add, remove, dm] = h.events;
+    expect(add).toEqual({ type: "reaction", reaction: {
+      instanceId: "inst1", platform: "discord", chatId: CHANNEL, chatType: "group", messageId: sent,
+      user: { id: ANN.id, name: "Annie", username: "ann", isBot: false, kind: "user" }, added: ["👍"], removed: [], timestampMs: expect.any(Number),
+    } });
+    expect(add.reaction.current).toBeUndefined();
+    // A reaction inside a thread belongs to the parent channel, like messages there.
+    expect(remove).toMatchObject({ type: "reaction", reaction: { chatId: CHANNEL, chatType: "group", messageId: "m20", user: { id: ANN.id, name: ANN.id }, added: [], removed: ["party_parrot"] } });
+    // A DM's chat id is the peer's user id.
+    expect(dm).toMatchObject({ type: "reaction", reaction: { chatId: ANN.id, chatType: "private", messageId: "m21", added: ["👎"] } });
+    await adapter.stop();
+  });
 });
 
 describe("outbound", () => {

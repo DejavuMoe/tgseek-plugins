@@ -225,6 +225,19 @@ class Inbound {
     }
   }
 }
+var MAX_REACTIONS = 20;
+var MAX_REACTION_CHARS = 64;
+function reactionList(names) {
+  const out = [];
+  for (const name of names) {
+    if (typeof name !== "string" || !name || name.length > MAX_REACTION_CHARS || out.includes(name))
+      continue;
+    out.push(name);
+    if (out.length === MAX_REACTIONS)
+      break;
+  }
+  return out;
+}
 class DraftPreviews {
   minIntervalMs;
   onOrphan;
@@ -537,6 +550,9 @@ function slackReactionName(emoji) {
     return name;
   throw new Error(`Slack has no reaction name for ${emoji}; pass a Slack emoji name such as :thumbsup:`);
 }
+function slackReactionBase(name) {
+  return name.replace(/::skin-tone-\d+$/, "");
+}
 function fileKind(file) {
   const type = file.mimetype ?? "";
   if (file.subtype === "slack_audio")
@@ -740,6 +756,30 @@ function createSlackInstance(ctx, deps = {}) {
       timestampMs: Date.now()
     } });
   }
+  async function onReaction(event) {
+    const item = event.item;
+    if (item?.type !== "message" || !item.channel || !item.ts || !event.user || !event.reaction || event.user === me?.userId)
+      return;
+    const emoji = reactionList([slackReactionBase(event.reaction)]);
+    if (!emoji.length)
+      return;
+    const im = item.channel_type === "im" || isDmChannel(item.channel);
+    if (im)
+      dmChannels.set(event.user, item.channel);
+    const author = await user(event.user);
+    const added = event.type === "reaction_added";
+    await inbound.emit({ type: "reaction", reaction: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: im ? event.user : item.channel,
+      chatType: im ? "private" : "group",
+      messageId: item.ts,
+      user: { id: event.user, name: userDisplayName(author, event.user), ...author?.name ? { username: author.name } : {}, isBot: Boolean(author?.is_bot), kind: "user" },
+      added: added ? emoji : [],
+      removed: added ? [] : emoji,
+      timestampMs: Math.round(Number(event.event_ts) * 1000) || Date.now()
+    } });
+  }
   async function onEventCallback(body) {
     if (body.event_id) {
       if (seenEvents.has(body.event_id))
@@ -758,6 +798,8 @@ function createSlackInstance(ctx, deps = {}) {
         await inbound.emit({ type: "message", message });
     } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
       await onMember(event);
+    } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
+      await onReaction(event);
     }
   }
   async function onBlockActions(payload) {
@@ -1208,7 +1250,7 @@ var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -1234,6 +1276,7 @@ export {
   decodeSlackText,
   src_default as default,
   slackDriver,
+  slackReactionBase,
   slackReactionName,
   verifySlackSignature
 };

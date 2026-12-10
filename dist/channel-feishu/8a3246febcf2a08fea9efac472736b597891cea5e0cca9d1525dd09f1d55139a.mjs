@@ -224,6 +224,19 @@ class Inbound {
     }
   }
 }
+var MAX_REACTIONS = 20;
+var MAX_REACTION_CHARS = 64;
+function reactionList(names) {
+  const out = [];
+  for (const name of names) {
+    if (typeof name !== "string" || !name || name.length > MAX_REACTION_CHARS || out.includes(name))
+      continue;
+    out.push(name);
+    if (out.length === MAX_REACTIONS)
+      break;
+  }
+  return out;
+}
 
 // lib/markdown.ts
 function splitCode(md) {
@@ -605,6 +618,7 @@ var PLATFORM = "feishu";
 var MAX_MESSAGE = 6000;
 var MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 var MAX_FILE_BYTES = 20 * 1024 * 1024;
+var MAX_SENT_CHATS = 5000;
 var MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
 var DRAFT_INTERVAL_MS = 300;
 var EDIT_DRAFT_INTERVAL_MS = 1000;
@@ -779,6 +793,30 @@ function feishuEmojiType(emoji) {
     return emoji;
   throw new Error(`Feishu has no reaction for ${emoji}; use one of ${Object.keys(FEISHU_EMOJI).slice(0, 12).join(" ")} or a Feishu emoji_type such as THUMBSUP`);
 }
+var REACTION_EMOJI = {
+  thumbsup: "\uD83D\uDC4D",
+  thumbsdown: "\uD83D\uDC4E",
+  ok: "\uD83D\uDC4C",
+  done: "\u2705",
+  heart: "\u2764\uFE0F",
+  applause: "\uD83D\uDC4F",
+  muscle: "\uD83D\uDCAA",
+  jiayi: "\uD83D\uDC4D",
+  lgtm: "\uD83D\uDC4D",
+  checkmark: "\u2705",
+  crossmark: "\u274C",
+  yes: "\u2705",
+  no: "\u274C",
+  minusone: "\uD83D\uDC4E"
+};
+var FROM_FEISHU = new Map;
+for (const [emoji, type] of Object.entries(FEISHU_EMOJI))
+  if (!FROM_FEISHU.has(type.toLowerCase()))
+    FROM_FEISHU.set(type.toLowerCase(), emoji);
+function feishuReactionEmoji(emojiType) {
+  const key = emojiType.toLowerCase();
+  return REACTION_EMOJI[key] ?? FROM_FEISHU.get(key) ?? key;
+}
 function fileType(filename) {
   const ext = /\.([A-Za-z0-9]+)$/.exec(filename)?.[1]?.toLowerCase() ?? "";
   if (ext === "pdf")
@@ -804,6 +842,7 @@ function createFeishuInstance(ctx, deps = {}) {
   const names = new TtlMap(3600000, 5000);
   const chats = new TtlMap(3600000, 2000);
   const sent = new TtlMap(7 * 86400000, 20000);
+  const sentChats = new TtlMap(7 * 86400000, MAX_SENT_CHATS);
   const seen = new TtlMap(30 * 60000, 20000);
   const softMuted = new Map;
   const answers = new Map;
@@ -974,6 +1013,29 @@ function createFeishuInstance(ctx, deps = {}) {
     answers.delete(eventId);
     return toast ? { toast: { type: "info", content: toast.slice(0, 100) } } : {};
   }
+  async function onReaction(event, added) {
+    const userId = event.user_id?.open_id;
+    if (event.operator_type !== "user" || !userId || userId === me?.openId || !event.message_id)
+      return;
+    const target = sentChats.get(event.message_id);
+    const type = event.reaction_type?.emoji_type;
+    if (!target || !type)
+      return;
+    const emoji = reactionList([feishuReactionEmoji(type)]);
+    if (!emoji.length)
+      return;
+    await inbound.emit({ type: "reaction", reaction: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: target.chatId,
+      chatType: target.chatType,
+      messageId: event.message_id,
+      user: { id: userId, name: await userName(userId), isBot: false, kind: "user" },
+      added: added ? emoji : [],
+      removed: added ? [] : emoji,
+      timestampMs: Number(event.action_time) || Date.now()
+    } });
+  }
   const p2pChats = new TtlMap(86400000);
   async function isP2p(chatId) {
     const cached = p2pChats.get(chatId);
@@ -1015,6 +1077,12 @@ function createFeishuInstance(ctx, deps = {}) {
       case "im.chat.member.bot.deleted_v1":
         await onBotMembership("self_removed", event);
         return {};
+      case "im.message.reaction.created_v1":
+        await onReaction(event, true);
+        return {};
+      case "im.message.reaction.deleted_v1":
+        await onReaction(event, false);
+        return {};
       case "card.action.trigger":
         return onCardAction(event, header.event_id);
       default:
@@ -1022,6 +1090,11 @@ function createFeishuInstance(ctx, deps = {}) {
     }
   }
   async function deliver(chatId, msgType, content, opts = {}) {
+    const id = await postMessage(chatId, msgType, content, opts);
+    sentChats.set(id, { chatId, chatType: chatId.startsWith("oc_") ? "group" : "private" });
+    return id;
+  }
+  async function postMessage(chatId, msgType, content, opts) {
     const payload = { msg_type: msgType, content: JSON.stringify(content) };
     const replyTarget = opts.replyTo ?? opts.threadId;
     if (replyTarget) {
@@ -1597,7 +1670,7 @@ var src_default = definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -1624,5 +1697,6 @@ export {
   src_default as default,
   feishuDriver,
   feishuEmojiType,
+  feishuReactionEmoji,
   parseContent
 };

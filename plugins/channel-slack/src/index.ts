@@ -31,12 +31,13 @@ import {
 } from "@tgseek/sdk";
 import {
   backoffMs, DraftPreviews, errorMessage, hmacHex, Inbound, json, openSocket, readCapped, safeEqual, sleep, type ChannelWebSocketLike,
-  socketClosed, socketOpened, socketText, text, TtlMap,
+  reactionList, socketClosed, socketOpened, socketText, text, TtlMap,
 } from "../../../lib/common.ts";
 import { slackPlain, toSlackMrkdwn } from "../../../lib/markdown.ts";
 import {
   SlackApi, SlackApiError, userDisplayName,
-  type SlackBlockActions, type SlackConversation, type SlackEventCallback, type SlackFile, type SlackMemberEvent, type SlackMessageEvent, type SlackUser,
+  type SlackBlockActions, type SlackConversation, type SlackEventCallback, type SlackFile, type SlackMemberEvent, type SlackMessageEvent,
+  type SlackReactionEvent, type SlackUser,
 } from "./api.ts";
 import { createSlackTools, SLACK_TOOL_NAMES } from "./tools.ts";
 
@@ -112,6 +113,11 @@ export function slackReactionName(emoji: string): string {
   const name = /^:?([a-z0-9_+'-]{1,100}):?$/.exec(emoji)?.[1];
   if (name) return name;
   throw new Error(`Slack has no reaction name for ${emoji}; pass a Slack emoji name such as :thumbsup:`);
+}
+
+/** A reaction name without its skin tone: `+1::skin-tone-3` → `+1`. */
+export function slackReactionBase(name: string): string {
+  return name.replace(/::skin-tone-\d+$/, "");
 }
 
 function fileKind(file: SlackFile): InboundAttachmentKind {
@@ -305,6 +311,29 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     } });
   }
 
+  /** A reaction on a message (not on a file); its id is the message `ts`, as for messages the bot sends. */
+  async function onReaction(event: SlackReactionEvent): Promise<void> {
+    const item = event.item;
+    if (item?.type !== "message" || !item.channel || !item.ts || !event.user || !event.reaction || event.user === me?.userId) return;
+    const emoji = reactionList([slackReactionBase(event.reaction)]);
+    if (!emoji.length) return;
+    const im = item.channel_type === "im" || isDmChannel(item.channel);
+    if (im) dmChannels.set(event.user, item.channel);
+    const author = await user(event.user);
+    const added = event.type === "reaction_added";
+    await inbound.emit({ type: "reaction", reaction: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: im ? event.user : item.channel,
+      chatType: im ? "private" : "group",
+      messageId: item.ts,
+      user: { id: event.user, name: userDisplayName(author, event.user), ...(author?.name ? { username: author.name } : {}), isBot: Boolean(author?.is_bot), kind: "user" },
+      added: added ? emoji : [],
+      removed: added ? [] : emoji,
+      timestampMs: Math.round(Number(event.event_ts) * 1000) || Date.now(),
+    } });
+  }
+
   async function onEventCallback(body: SlackEventCallback): Promise<void> {
     if (body.event_id) {
       if (seenEvents.has(body.event_id)) return;
@@ -321,6 +350,8 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       if (message) await inbound.emit({ type: "message", message });
     } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
       await onMember(event as SlackMemberEvent);
+    } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
+      await onReaction(event as SlackReactionEvent);
     }
   }
 
@@ -735,7 +766,7 @@ export default definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

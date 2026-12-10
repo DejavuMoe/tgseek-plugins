@@ -37,9 +37,9 @@ const ALLOWED_IMPORTS = new Set(["@tgseek/sdk", "cordis", "zod", "assert", "asyn
 const RISK_ORDER = ["safe", "standard", "elevated"];
 /** Plugins that need a newer core than the 0.4.0 baseline. */
 const MIN_CORE: Record<string, string> = {
-  ...Object.fromEntries(
-    ["channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"]),
-  ),
+  ...Object.fromEntries(["channel-onebot", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"])),
+  // Inbound reaction events (`type: "reaction"`) need core 0.6.2.
+  ...Object.fromEntries(["channel-discord", "channel-feishu", "channel-slack", "channel-telegram"].map((id) => [id, "0.6.2"])),
   "webhook-ingress": "0.5.3",
 };
 

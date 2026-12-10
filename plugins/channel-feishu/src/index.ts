@@ -20,6 +20,7 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type ChatType,
   type InboundAttachment,
   type InboundAttachmentKind,
   type InboundImage,
@@ -29,12 +30,13 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, errorMessage, Inbound, json, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8, type ChannelWebSocketLike,
+  backoffMs, errorMessage, Inbound, json, openSocket, reactionList, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8,
+  type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { toFeishuMarkdown } from "../../../lib/markdown.ts";
 import {
   decryptEvent, DOMAINS, FeishuApi, FeishuApiError, verifyLarkSignature,
-  type FeishuCardAction, type FeishuEventEnvelope, type FeishuMembersEvent, type FeishuMention, type FeishuReceiveEvent,
+  type FeishuCardAction, type FeishuEventEnvelope, type FeishuMembersEvent, type FeishuMention, type FeishuReactionEvent, type FeishuReceiveEvent,
 } from "./api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf, type Frame } from "./frame.ts";
 import { createFeishuTools, FEISHU_TOOL_NAMES } from "./tools.ts";
@@ -46,6 +48,8 @@ export const MAX_MESSAGE = 6000;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Cap of one inbound file download (Feishu allows uploads up to 30 MB; tgseek reads at most 20 MiB). */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** Sent messages whose chat a reaction event can be traced back to (reaction events name no chat). */
+const MAX_SENT_CHATS = 5000;
 /** Feishu refuses file uploads over 30 MB. */
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
 const DRAFT_INTERVAL_MS = 300;
@@ -180,6 +184,21 @@ export function feishuEmojiType(emoji: string): string {
   throw new Error(`Feishu has no reaction for ${emoji}; use one of ${Object.keys(FEISHU_EMOJI).slice(0, 12).join(" ")} or a Feishu emoji_type such as THUMBSUP`);
 }
 
+/** Inbound `emoji_type`s whose meaning matters (approval or refusal), by lowercase name. */
+const REACTION_EMOJI: Record<string, string> = {
+  thumbsup: "👍", thumbsdown: "👎", ok: "👌", done: "✅", heart: "❤️", applause: "👏", muscle: "💪",
+  jiayi: "👍", lgtm: "👍", checkmark: "✅", crossmark: "❌", yes: "✅", no: "❌", minusone: "👎",
+};
+/** The rest of the outbound table read backwards, so the bot's own vocabulary round-trips. */
+const FROM_FEISHU = new Map<string, string>();
+for (const [emoji, type] of Object.entries(FEISHU_EMOJI)) if (!FROM_FEISHU.has(type.toLowerCase())) FROM_FEISHU.set(type.toLowerCase(), emoji);
+
+/** A Feishu `emoji_type` as an inbound reaction (case-insensitive): Unicode where known, else the name in lowercase. */
+export function feishuReactionEmoji(emojiType: string): string {
+  const key = emojiType.toLowerCase();
+  return REACTION_EMOJI[key] ?? FROM_FEISHU.get(key) ?? key;
+}
+
 /** Upload `file_type` of a document by its extension. */
 function fileType(filename: string): string {
   const ext = /\.([A-Za-z0-9]+)$/.exec(filename)?.[1]?.toLowerCase() ?? "";
@@ -202,6 +221,8 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   const names = new TtlMap<string, string>(3_600_000, 5000);
   const chats = new TtlMap<string, { name: string; ownerId?: string }>(3_600_000, 2000);
   const sent = new TtlMap<string, SentKind>(7 * 86_400_000, 20_000);
+  /** Message id → tgseek chat of every message this instance sent (oldest dropped first; memory only). */
+  const sentChats = new TtlMap<string, { chatId: string; chatType: ChatType }>(7 * 86_400_000, MAX_SENT_CHATS);
   const seen = new TtlMap<string, true>(30 * 60_000, 20_000);
   const softMuted = new Map<string, number>();
   const answers = new Map<string, (text: string | undefined) => void>();
@@ -371,6 +392,32 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     return toast ? { toast: { type: "info", content: toast.slice(0, 100) } } : {};
   }
 
+  /**
+   * A reaction on a message this instance sent. The event names no chat, so
+   * the chat comes from `sentChats`; reactions on other messages (or on replies
+   * sent before the instance started) are dropped, as are those of apps.
+   */
+  async function onReaction(event: FeishuReactionEvent, added: boolean): Promise<void> {
+    const userId = event.user_id?.open_id;
+    if (event.operator_type !== "user" || !userId || userId === me?.openId || !event.message_id) return;
+    const target = sentChats.get(event.message_id);
+    const type = event.reaction_type?.emoji_type;
+    if (!target || !type) return;
+    const emoji = reactionList([feishuReactionEmoji(type)]);
+    if (!emoji.length) return;
+    await inbound.emit({ type: "reaction", reaction: {
+      instanceId: ctx.instanceId,
+      platform: PLATFORM,
+      chatId: target.chatId,
+      chatType: target.chatType,
+      messageId: event.message_id,
+      user: { id: userId, name: await userName(userId), isBot: false, kind: "user" },
+      added: added ? emoji : [],
+      removed: added ? [] : emoji,
+      timestampMs: Number(event.action_time) || Date.now(),
+    } });
+  }
+
   const p2pChats = new TtlMap<string, boolean>(86_400_000);
   async function isP2p(chatId: string): Promise<boolean> {
     const cached = p2pChats.get(chatId);
@@ -411,6 +458,12 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       case "im.chat.member.bot.deleted_v1":
         await onBotMembership("self_removed", event as FeishuMembersEvent);
         return {};
+      case "im.message.reaction.created_v1":
+        await onReaction(event as FeishuReactionEvent, true);
+        return {};
+      case "im.message.reaction.deleted_v1":
+        await onReaction(event as FeishuReactionEvent, false);
+        return {};
       case "card.action.trigger":
         return onCardAction(event as FeishuCardAction, header.event_id);
       default:
@@ -420,8 +473,15 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 
   // ------------------------------------------------------------ outbound
 
-  /** Sends one message (or reply) and returns its id. */
+  /** Sends one message (or reply), remembers its chat for reaction events and returns its id. */
   async function deliver(chatId: string, msgType: string, content: unknown, opts: OutboundOptions = {}): Promise<string> {
+    const id = await postMessage(chatId, msgType, content, opts);
+    // tgseek addresses a group by its `oc_` chat id and a direct chat by the user's id.
+    sentChats.set(id, { chatId, chatType: chatId.startsWith("oc_") ? "group" : "private" });
+    return id;
+  }
+
+  async function postMessage(chatId: string, msgType: string, content: unknown, opts: OutboundOptions): Promise<string> {
     const payload = { msg_type: msgType, content: JSON.stringify(content) };
     const replyTarget = opts.replyTo ?? opts.threadId;
     if (replyTarget) {
@@ -973,7 +1033,7 @@ export default definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

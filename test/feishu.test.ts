@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
-import { buildCard, createFeishuInstance, FeishuConfig, parseContent, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
+import { buildCard, createFeishuInstance, FeishuConfig, feishuReactionEmoji, parseContent, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
 import { decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf } from "../plugins/channel-feishu/src/frame.ts";
 import { fromBase64, sha256Hex, toBase64 } from "../lib/common.ts";
@@ -147,6 +147,42 @@ describe("events webhook", () => {
     expect(await res.json()).toEqual({ toast: { type: "info", content: "验证通过" } });
     expect(h.events[0]).toMatchObject({ type: "action", action: { actionId: "card1", chatId: "oc_group", data: "vf:oc_group:ou_ann:1", messageId: "om_q" } });
   });
+
+  test("reactions: only on messages this instance sent, with their chat; emoji types mapped; apps and unknown messages dropped", async () => {
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    await adapter.start(async (e) => void h.events.push(e));
+    // The ids a reaction names are those `send` returned: a group reply and a direct chat.
+    const group = await adapter.port.send("oc_group", { text: "answer", format: "markdown" }, { replyTo: "om_in" });
+    const direct = await adapter.port.send("ou_ann", { text: "answer", format: "plain" });
+    const reaction = (eventType: string, event: Record<string, unknown>, id: string) => post(adapter, {
+      schema: "2.0", header: { event_id: id, event_type: `im.message.reaction.${eventType}_v1`, token: VERIFY_TOKEN, app_id: "cli_test" },
+      event: { operator_type: "user", user_id: { open_id: "ou_ann", union_id: "on_ann" }, action_time: "1700000000123", ...event },
+    });
+    await reaction("created", { message_id: group, reaction_type: { emoji_type: "THUMBSUP" } }, "r1");
+    await reaction("deleted", { message_id: direct, reaction_type: { emoji_type: "thumbsdown" } }, "r2");
+    await reaction("created", { message_id: direct, reaction_type: { emoji_type: "JIAYI" } }, "r3");
+    await reaction("created", { message_id: group, reaction_type: { emoji_type: "Coffee" } }, "r4");
+    await reaction("created", { message_id: group, reaction_type: { emoji_type: "EatingFood" } }, "r5");
+    // An app's reaction (the bot's own `react`) and a message this instance did not send are not delivered.
+    await reaction("created", { message_id: group, operator_type: "app", user_id: undefined, app_id: "cli_test", reaction_type: { emoji_type: "DONE" } }, "r6");
+    await reaction("created", { message_id: "om_someone_else", reaction_type: { emoji_type: "THUMBSUP" } }, "r7");
+    await until(() => h.events.length >= 5);
+    await Bun.sleep(20);
+    expect(h.events).toHaveLength(5);
+    // Webhook events are handled concurrently: look them up by message and emoji.
+    const find = (messageId: string, emoji: string) => h.events.find((e) => e.reaction.messageId === messageId && [...e.reaction.added, ...e.reaction.removed].includes(emoji));
+    expect(find(group, "👍")).toEqual({ type: "reaction", reaction: {
+      instanceId: "inst1", platform: "feishu", chatId: "oc_group", chatType: "group", messageId: group,
+      user: { id: "ou_ann", name: "Ann", isBot: false, kind: "user" }, added: ["👍"], removed: [], timestampMs: 1_700_000_000_123,
+    } });
+    // A direct chat is addressed by the user's open_id, as for inbound messages.
+    expect(find(direct, "👎")).toMatchObject({ reaction: { chatId: "ou_ann", chatType: "private", added: [], removed: ["👎"] } });
+    // JIAYI ("+1") counts as 👍; a type from the outbound table maps back; an unknown one passes through in lowercase.
+    expect(find(direct, "👍")).toMatchObject({ reaction: { chatId: "ou_ann", added: ["👍"] } });
+    expect(find(group, "☕")).toBeDefined();
+    expect(find(group, "eatingfood")).toBeDefined();
+    await adapter.stop();
+  });
 });
 
 describe("long connection (protobuf frames)", () => {
@@ -262,6 +298,15 @@ describe("outbound", () => {
       .toEqual({ text: "T\na l (https://x)\n[图片]", imageKeys: ["k"], files: [] });
     expect(toFeishuMarkdown("`_x_` _y_")).toBe("`_x_` *y*");
     expect((buildCard("x", undefined, true).config as Record<string, unknown>).streaming_mode).toBe(true);
+  });
+
+  test("inbound reaction emoji types: well-known ones as Unicode, case-insensitive; others in lowercase", () => {
+    const pairs: Array<[string, string]> = [
+      ["THUMBSUP", "👍"], ["ThumbsDown", "👎"], ["OK", "👌"], ["DONE", "✅"], ["HEART", "❤️"], ["APPLAUSE", "👏"], ["MUSCLE", "💪"],
+      ["JIAYI", "👍"], ["LGTM", "👍"], ["CheckMark", "✅"], ["CrossMark", "❌"], ["Yes", "✅"], ["No", "❌"], ["MinusOne", "👎"],
+      ["thumbsup", "👍"], ["checkmark", "✅"], ["Fire", "🔥"], ["OnIt", "onit"],
+    ];
+    for (const [type, emoji] of pairs) expect(feishuReactionEmoji(type)).toBe(emoji);
   });
 });
 

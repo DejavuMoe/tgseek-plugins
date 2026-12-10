@@ -163,6 +163,18 @@ export interface FeishuMembersEvent {
   users?: Array<{ name?: string; user_id: FeishuUserId }>;
 }
 
+/** `im.message.reaction.created_v1` / `deleted_v1`: names the message, not its chat. */
+export interface FeishuReactionEvent {
+  message_id: string;
+  reaction_type?: { emoji_type?: string };
+  /** `user` (then `user_id` is set) or `app`. */
+  operator_type?: string;
+  user_id?: FeishuUserId;
+  app_id?: string;
+  /** Epoch milliseconds, as a string. */
+  action_time?: string;
+}
+
 export interface FeishuCardAction {
   operator: { open_id?: string; user_id?: string; union_id?: string };
   token?: string;

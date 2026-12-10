@@ -23,10 +23,10 @@
 
 | 插件 | 类型 | 功能 |
 | --- | --- | --- |
-| `channel-telegram` | 频道 | 需要核心 ≥ 0.5.0。长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”；可用 `draftStopButton` 开启停止按钮，即 `can_stop`/`keep_on_stop`）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；富媒体发送（图片、语音、音频、视频、动图、文件、贴纸）、表情回应与投票；入站图片以及语音/音频/视频/文件/贴纸附件（仅在内存中按需下载，上限 20 MiB）；论坛话题；原生工具 `tg_send_location`、`tg_send_dice`、`tg_delete_messages`、`tg_ban_sender_chat`、`tg_set_chat_info`、`tg_set_chat_permissions`、`tg_manage_invite_link`、`tg_manage_admin`、`tg_manage_topic`、`tg_send_checklist`。 |
-| `channel-discord` | 频道 | Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；子区与论坛。 |
-| `channel-feishu` | 频道 | 长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；话题。 |
-| `channel-slack` | 频道 | Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；`thread_ts` 线程。 |
+| `channel-telegram` | 频道 | 需要核心 ≥ 0.6.2。长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”；可用 `draftStopButton` 开启停止按钮，即 `can_stop`/`keep_on_stop`）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；富媒体发送（图片、语音、音频、视频、动图、文件、贴纸）、表情回应与投票；接收表情回应（`message_reaction`，见[表情回应作为反馈](#表情回应作为反馈)）；入站图片以及语音/音频/视频/文件/贴纸附件（仅在内存中按需下载，上限 20 MiB）；论坛话题；原生工具 `tg_send_location`、`tg_send_dice`、`tg_delete_messages`、`tg_ban_sender_chat`、`tg_set_chat_info`、`tg_set_chat_permissions`、`tg_manage_invite_link`、`tg_manage_admin`、`tg_manage_topic`、`tg_send_checklist`。 |
+| `channel-discord` | 频道 | 需要核心 ≥ 0.6.2。Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；接收表情回应（`MESSAGE_REACTION_ADD` / `_REMOVE`）；子区与论坛。 |
+| `channel-feishu` | 频道 | 需要核心 ≥ 0.6.2。长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；接收机器人自己消息上的表情回应（`im.message.reaction.created_v1` / `deleted_v1`）；话题。 |
+| `channel-slack` | 频道 | 需要核心 ≥ 0.6.2。Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；接收表情回应（`reaction_added` / `reaction_removed`）；`thread_ts` 线程。 |
 | `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
 | `channel-wecom` | 频道 | 企业微信（WeCom）：智能机器人长连接（`wss://openws.work.weixin.qq.com`，`aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送、AES-256-CBC 图片解密）或自建应用加密 XML 回调 + REST API（`qyapi.weixin.qq.com`）。 |
 | `channel-weixin` | 频道 | 个人微信（微信 ClawBot，基于腾讯官方 iLink Bot API `ilinkai.weixin.qq.com`）：管理后台内联二维码扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。 |
@@ -42,6 +42,19 @@
 - **企业微信（WeCom）** 机器人没有群管或编辑/撤回消息接口。`aibot` 长连接模式支持流式输出与模板卡片按钮；`app` 自建应用模式为加密 XML 回调 + REST Markdown 回复，不支持流式与按钮。
 - **QQ（OneBot）** 不能编辑消息、没有按钮：回复分段发送、不做流式；选项以 `1. …` 列出，用户回复数字即可（也可私聊机器人回复）。被禁言的 QQ 成员无法作答，所以入群验证默认使用“软禁言”（撤回其其他消息）；`verifyMuteMode: hard` 则调用 `set_group_ban`。QQ 没有限时封禁：封禁即踢出、拒绝再次申请，并在期限内再次入群时自动踢出。
 - **Slack 与飞书** 不允许机器人禁言成员：禁言期间隐藏（Slack）或撤回（飞书）该成员的消息。封禁为踢出加名单，名单内成员再次入群会被移出。Discord 封禁没有期限。
+
+## 表情回应作为反馈
+
+从 `2.1.0` 版起（需要 tgseek `v0.6.2+`），`channel-telegram`、`channel-discord`、`channel-slack` 和 `channel-feishu` 会把消息上的表情回应交给 tgseek。tgseek 只把它们当作反馈：在机器人的某条回复上点 👍 或 👎，而且点的人是这条回复所针对的人或者主人，就算作学习用的反馈。其他表情回应一律忽略，也不会保存。
+
+各平台需要做的事：
+
+| 插件 | 平台侧要做什么 |
+| --- | --- |
+| `channel-telegram` | 群聊：把机器人设为管理员（Telegram 只把群里的表情回应发给身为管理员的机器人）。私聊：无需操作。插件在长轮询和 Webhook 模式下都会自己向 Telegram 订阅 `message_reaction` 更新。匿名管理员的回应、自定义表情和付费回应不会转交。 |
+| `channel-discord` | 无需操作。两个表情回应 Intent（`GUILD_MESSAGE_REACTIONS`、`DIRECT_MESSAGE_REACTIONS`）不是特权 Intent，机器人连接时会自动申请，所以 Developer Portal 里没有要打开的开关，也不用重新邀请机器人。机器人能看到的频道里的表情回应都会收到。 |
+| `channel-slack` | 给 Bot Token 加上权限范围 `reactions:read`，在 **Event Subscriptions** 里订阅机器人事件 `reaction_added` 和 `reaction_removed`（Socket Mode 同样需要），然后把应用重新安装到工作区。肤色会被去掉（`+1::skin-tone-2` 按 `+1` 处理）。 |
+| `channel-feishu` | 订阅事件 `im.message.reaction.created_v1`（后台显示为“消息被reaction”）和 `im.message.reaction.deleted_v1`（“消息被取消reaction”），开通权限 `im:message.reactions:read`（查看消息表情回复）或 `im:message:readonly`（获取单聊、群组消息）中的任意一项，然后创建并发布新的应用版本。飞书的表情回应事件只给出消息、不给出所在会话，所以插件会在内存里记住自己最近发出的 5 000 条消息各自所在的会话：其他消息上的回应，以及实例上次启动之前发出的回复上的回应，都不会转交。 |
 
 ## 已停止维护的项目
 
