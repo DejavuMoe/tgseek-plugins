@@ -9,11 +9,14 @@
  * - v1 declarative manifests (`plugins/*` and `templates/*`) are indexed by the SHA-256 of
  *   their manifest bytes, exactly as before.
  * - Skills (`skills/<id>/SKILL.md`) are indexed by the SHA-256 of their Markdown bytes.
+ * - `retired.json` lists items that are no longer maintained. It is copied into the index as
+ *   `retired`, so a core that knows the field (tgseek v0.6.1+) can tell operators who still have
+ *   one installed. A retired item must not be in the catalog any more.
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertManifestV2, ID_RE, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
+import { assertManifestV2, ID_RE, parseRetired, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
 
 const root = new URL("../", import.meta.url);
 const rootDir = fileURLToPath(root);
@@ -145,7 +148,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     }
   }
 
-  const index = JSON.stringify({ schemaVersion: INDEX_SCHEMA_VERSION, id: "official", name: "tgseek Official", items }, null, 2) + "\n";
+  const retiredFile = Bun.file(new URL("retired.json", root));
+  const retired = (await retiredFile.exists()) ? parseRetired(JSON.parse(await retiredFile.text())) : [];
+  for (const entry of retired) {
+    if (items.some((item) => item.id === entry.id && item.kind === entry.kind)) {
+      throw new Error(`retired.json: "${entry.id}" is still in the catalog; remove its directory or its retired entry`);
+    }
+  }
+
+  const index = JSON.stringify({ schemaVersion: INDEX_SCHEMA_VERSION, id: "official", name: "tgseek Official", items, retired }, null, 2) + "\n";
   const target = Bun.file(new URL("marketplace.json", root));
   const stale = staleFiles(bundles);
 
@@ -170,7 +181,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     }
     await Bun.write(target, index);
   }
-  console.log(`Verified index for ${items.length} items (${bundles.length} bundled plugins, ${skillPaths.length} skills)`);
+  console.log(`Verified index for ${items.length} items (${bundles.length} bundled plugins, ${skillPaths.length} skills, ${retired.length} retired)`);
 }
 
 if (import.meta.main) await main();

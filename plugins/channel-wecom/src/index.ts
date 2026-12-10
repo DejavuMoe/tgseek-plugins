@@ -80,7 +80,7 @@ export default definePlugin({
   id: "channel-wecom",
   name: "WeCom (企业微信)",
   description: "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

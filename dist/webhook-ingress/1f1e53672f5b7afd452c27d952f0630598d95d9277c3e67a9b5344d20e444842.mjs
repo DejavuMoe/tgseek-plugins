@@ -92,10 +92,10 @@ function formatWebhookPayload(rawBody, contentType, endpointTitle) {
   const markdown = lines.join(`
 `);
   const ctxLines = [
-    `\u6807\u9898: ${title}`,
-    ...status ? [`\u72B6\u6001: ${status}`] : [],
-    ...url ? [`\u94FE\u63A5: ${url}`] : [],
-    `\u5185\u5BB9:
+    `Title: ${title}`,
+    ...status ? [`Status: ${status}`] : [],
+    ...url ? [`Link: ${url}`] : [],
+    `Body:
 ${clippedBody}`
   ];
   const goalContext = ctxLines.join(`
@@ -117,7 +117,7 @@ var configSchema = z.object({
 });
 function requireOwner(ctx) {
   if (!ctx.caller.isOwner) {
-    throw new PluginToolError("\u53EA\u6709\u673A\u5668\u4EBA\u6240\u6709\u8005\u53EF\u4EE5\u7BA1\u7406\u5165\u7AD9 Webhook\u3002");
+    throw new PluginToolError("Only the bot owner can manage inbound webhooks.");
   }
 }
 function safeEqualText(a, b) {
@@ -159,7 +159,7 @@ var src_default = definePlugin({
   id: "webhook-ingress",
   name: "Webhook Ingress",
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
-  version: "1.0.0",
+  version: "1.0.1",
   risk: "standard",
   category: "utility",
   permissions: {
@@ -272,7 +272,7 @@ var src_default = definePlugin({
         const endpoints = loadEndpoints();
         const existing = endpoints[args.id];
         if (!existing && Object.keys(endpoints).length >= MAX_ENDPOINTS) {
-          throw new PluginToolError(`\u6700\u591A\u53EA\u80FD\u521B\u5EFA ${MAX_ENDPOINTS} \u4E2A\u5165\u7AD9 Webhook \u7AEF\u70B9\u3002`);
+          throw new PluginToolError(`At most ${MAX_ENDPOINTS} inbound webhook endpoints can be created.`);
         }
         const mode = args.mode;
         const scopeKey = mode === "goal" ? undefined : args.scopeKey ?? existing?.scopeKey ?? ctx.chat.scopeKey;
@@ -303,7 +303,7 @@ var src_default = definePlugin({
           authMode: next.authMode,
           dedupWindowSec: next.dedupWindowSec,
           secret: !existing || args.rotateSecret ? secret : maskSecret(secret),
-          note: !existing || args.rotateSecret ? "\u8BF7\u59A5\u5584\u4FDD\u5B58\u8BE5\u5BC6\u94A5\uFF0C\u540E\u7EED webhook_list \u4EC5\u663E\u793A\u8131\u654F\u524D\u7F00\u3002" : "\u6CBF\u7528\u5DF2\u6709\u5BC6\u94A5\uFF08\u5982\u9700\u8F6E\u6362\u8BF7\u4F20 rotateSecret: true\uFF09\u3002"
+          note: !existing || args.rotateSecret ? "Store this secret safely; webhook_list will only show a masked prefix from now on." : "The existing secret is kept (pass rotateSecret: true to rotate it)."
         };
       }
     }));

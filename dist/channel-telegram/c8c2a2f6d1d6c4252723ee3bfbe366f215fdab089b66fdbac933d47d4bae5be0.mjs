@@ -567,13 +567,13 @@ function threadOf(ctx) {
 function createTelegramTools(api, instanceId) {
   async function call(ctx, method, params) {
     if (ctx.chat.instanceId !== instanceId) {
-      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 Telegram \u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+      throw new PluginToolError("This tool only works in conversations of the Telegram bot it belongs to.");
     }
     try {
       return await api.call(method, { chat_id: chatIdOf(ctx), ...params }, { signal: ctx.signal });
     } catch (err) {
       if (err instanceof TelegramApiError)
-        throw new PluginToolError(`Telegram \u62D2\u7EDD\u4E86 ${method}\uFF1A${err.description}`);
+        throw new PluginToolError(`Telegram refused ${method}: ${err.description}`);
       throw err;
     }
   }
@@ -635,9 +635,9 @@ function createTelegramTools(api, instanceId) {
     scopes: ["chat"],
     async execute(args, ctx) {
       if (args.sender_chat_id >= 0)
-        throw new PluginToolError("sender_chat_id \u5FC5\u987B\u662F\u9891\u9053\u6216\u7FA4\u7EC4\u7684 id\uFF08\u8D1F\u6570\uFF09\u3002");
+        throw new PluginToolError("sender_chat_id must be the id of a channel or group (a negative number).");
       if (String(args.sender_chat_id) === ctx.chat.chatId)
-        throw new PluginToolError("\u4E0D\u80FD\u5C01\u7981\u5F53\u524D\u7FA4\u7EC4\u81EA\u5DF1\u7684\u8EAB\u4EFD\uFF08\u533F\u540D\u7BA1\u7406\u5458\uFF09\u3002");
+        throw new PluginToolError("Cannot ban the current group's own identity (anonymous admin).");
       await call(ctx, args.action === "ban" ? "banChatSenderChat" : "unbanChatSenderChat", { sender_chat_id: args.sender_chat_id });
       return { ok: true, action: args.action, senderChatId: String(args.sender_chat_id) };
     }
@@ -654,7 +654,7 @@ function createTelegramTools(api, instanceId) {
     scopes: ["chat", "channel"],
     async execute(args, ctx) {
       if (args.title === undefined && args.description === undefined && !args.delete_photo) {
-        throw new PluginToolError("\u8BF7\u81F3\u5C11\u63D0\u4F9B title\u3001description \u6216 delete_photo \u4E4B\u4E00\u3002");
+        throw new PluginToolError("Provide at least one of title, description or delete_photo.");
       }
       const changed = [];
       if (args.title !== undefined) {
@@ -682,7 +682,7 @@ function createTelegramTools(api, instanceId) {
     async execute(args, ctx) {
       const changes = Object.fromEntries(Object.entries(args).filter(([, v]) => typeof v === "boolean"));
       if (!Object.keys(changes).length)
-        throw new PluginToolError("\u8BF7\u81F3\u5C11\u6307\u5B9A\u4E00\u9879\u8981\u4FEE\u6539\u7684\u6743\u9650\u3002");
+        throw new PluginToolError("Specify at least one permission to change.");
       const chat = await call(ctx, "getChat", {});
       const current = chat.permissions ?? Object.fromEntries(PERMISSION_KEYS.map((key) => [key, key.startsWith("can_send") || key === "can_add_web_page_previews"]));
       const permissions = { ...current, ...changes };
@@ -707,9 +707,9 @@ function createTelegramTools(api, instanceId) {
       switch (args.action) {
         case "create": {
           if (args.creates_join_request && args.member_limit !== undefined)
-            throw new PluginToolError("\u9700\u8981\u5BA1\u6279\u7684\u9080\u8BF7\u94FE\u63A5\u4E0D\u80FD\u8BBE\u7F6E member_limit\u3002");
+            throw new PluginToolError("An invite link that requires approval cannot have member_limit.");
           if (args.expire_date !== undefined && args.expire_date * 1000 <= Date.now())
-            throw new PluginToolError("expire_date \u5FC5\u987B\u662F\u5C06\u6765\u7684\u65F6\u95F4\uFF08Unix \u79D2\uFF09\u3002");
+            throw new PluginToolError("expire_date must be a time in the future (Unix seconds).");
           const link = await call(ctx, "createChatInviteLink", {
             ...args.name ? { name: args.name } : {},
             ...args.expire_date !== undefined ? { expire_date: args.expire_date } : {},
@@ -720,7 +720,7 @@ function createTelegramTools(api, instanceId) {
         }
         case "revoke": {
           if (!args.invite_link || !/^https:\/\/(?:t|telegram)\.me\/\S+$/.test(args.invite_link)) {
-            throw new PluginToolError("revoke \u9700\u8981 invite_link\uFF08https://t.me/\u2026 \u5F62\u5F0F\u7684\u9080\u8BF7\u94FE\u63A5\uFF09\u3002");
+            throw new PluginToolError("revoke requires invite_link (an invite link of the form https://t.me/\u2026).");
           }
           const link = await call(ctx, "revokeChatInviteLink", { invite_link: args.invite_link });
           return { ok: true, action: "revoke", inviteLink: link.invite_link, revoked: link.is_revoked ?? true };
@@ -745,9 +745,9 @@ function createTelegramTools(api, instanceId) {
         return { ok: true, memberCount: await call(ctx, "getChatMemberCount", {}) };
       const target = args.user_id ?? (ctx.turn?.replyToUserId && /^\d{1,20}$/.test(ctx.turn.replyToUserId) ? Number(ctx.turn.replyToUserId) : undefined);
       if (target === undefined)
-        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u90A3\u4F4D\u7BA1\u7406\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+        throw new PluginToolError("Provide user_id, or reply to that admin's message and ask again.");
       if (args.custom_title === undefined)
-        throw new PluginToolError("set_title \u9700\u8981 custom_title\uFF08\u7A7A\u5B57\u7B26\u4E32\u8868\u793A\u6E05\u9664\u5934\u8854\uFF09\u3002");
+        throw new PluginToolError("set_title requires custom_title (an empty string clears the title).");
       await call(ctx, "setChatAdministratorCustomTitle", { user_id: target, custom_title: args.custom_title });
       return { ok: true, action: "set_title", userId: String(target), customTitle: args.custom_title };
     }
@@ -767,7 +767,7 @@ function createTelegramTools(api, instanceId) {
     async execute(args, ctx) {
       if (args.action === "create") {
         if (!args.name)
-          throw new PluginToolError("create \u9700\u8981 name\u3002");
+          throw new PluginToolError("create requires name.");
         const topic = await call(ctx, "createForumTopic", {
           name: args.name,
           ...args.icon_color !== undefined ? { icon_color: args.icon_color } : {},
@@ -777,11 +777,11 @@ function createTelegramTools(api, instanceId) {
       }
       const topicId = args.topic_id ?? (ctx.turn?.threadId && /^\d{1,20}$/.test(ctx.turn.threadId) ? Number(ctx.turn.threadId) : undefined);
       if (topicId === undefined)
-        throw new PluginToolError(`${args.action} \u9700\u8981 topic_id\uFF0C\u6216\u5728\u8BE5\u8BDD\u9898\u91CC\u4E0B\u8FBE\u6307\u4EE4\u3002`);
+        throw new PluginToolError(`${args.action} requires topic_id, or run the command inside that topic.`);
       switch (args.action) {
         case "edit":
           if (args.name === undefined && args.icon_custom_emoji_id === undefined)
-            throw new PluginToolError("edit \u9700\u8981 name \u6216 icon_custom_emoji_id\u3002");
+            throw new PluginToolError("edit requires name or icon_custom_emoji_id.");
           await call(ctx, "editForumTopic", {
             message_thread_id: topicId,
             ...args.name !== undefined ? { name: args.name } : {},
@@ -815,7 +815,7 @@ function createTelegramTools(api, instanceId) {
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
       if (!args.business_connection_id) {
-        throw new PluginToolError("Telegram \u53EA\u5141\u8BB8\u901A\u8FC7\u5DF2\u8FDE\u63A5\u7684 Business \u8D26\u53F7\u53D1\u9001\u6E05\u5355\uFF0C\u8BF7\u63D0\u4F9B business_connection_id\u3002");
+        throw new PluginToolError("Telegram only allows sending a checklist through a connected Business account. Provide business_connection_id.");
       }
       const sent = await call(ctx, "sendChecklist", {
         business_connection_id: args.business_connection_id,
@@ -1471,7 +1471,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

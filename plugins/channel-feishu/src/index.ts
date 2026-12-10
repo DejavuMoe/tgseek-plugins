@@ -973,7 +973,7 @@ export default definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

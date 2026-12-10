@@ -123,3 +123,44 @@ export function parseSkillFrontmatter(markdown: string): { name: string; descrip
   if (triggers.length > 32) throw new Error("triggers must have at most 32 values");
   return { name, description, triggers };
 }
+
+/** Why an item left the catalog; mirrors `RETIREMENT_REASONS` of the tgseek core (`src/plugins/retired.ts`). */
+export const RETIREMENT_REASONS = ["discontinued", "merged", "builtin"] as const;
+/** The core's plugin id rule (`PLUGIN_ID_RE`); a skill id follows `ID_RE`. */
+const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
+
+export interface RetiredItem {
+  id: string;
+  kind: "plugin" | "skill";
+  reason: (typeof RETIREMENT_REASONS)[number];
+  /** Id of the item to install instead. */
+  replacedBy?: string;
+}
+
+/** Validates `retired.json`: a list of `{ id, kind, reason, replacedBy? }`, each item at most once. */
+export function parseRetired(input: unknown): RetiredItem[] {
+  if (!Array.isArray(input)) throw new Error("retired.json must be a JSON array");
+  const seen = new Set<string>();
+  return input.map((raw, i) => {
+    const where = `retired.json[${i}]`;
+    if (!isRecord(raw)) throw new Error(`${where} must be an object`);
+    for (const key of Object.keys(raw)) {
+      if (!["id", "kind", "reason", "replacedBy"].includes(key)) throw new Error(`${where}: unknown field "${key}"`);
+    }
+    const { id, kind, reason, replacedBy } = raw;
+    if (kind !== "plugin" && kind !== "skill") throw new Error(`${where}: kind must be "plugin" or "skill"`);
+    const rule = kind === "plugin" ? PLUGIN_ID_RE : ID_RE;
+    if (typeof id !== "string" || !rule.test(id)) throw new Error(`${where}: id is not a valid ${kind} id`);
+    if (typeof reason !== "string" || !(RETIREMENT_REASONS as readonly string[]).includes(reason)) {
+      throw new Error(`${where}: reason must be one of: ${RETIREMENT_REASONS.join(", ")}`);
+    }
+    if (replacedBy !== undefined && (typeof replacedBy !== "string" || !rule.test(replacedBy))) {
+      throw new Error(`${where}: replacedBy is not a valid ${kind} id`);
+    }
+    if (reason === "merged" && replacedBy === undefined) throw new Error(`${where}: a merged item names what replaced it (replacedBy)`);
+    const key = `${kind}:${id}`;
+    if (seen.has(key)) throw new Error(`${where}: "${id}" is listed twice`);
+    seen.add(key);
+    return { id, kind, reason: reason as RetiredItem["reason"], ...(replacedBy === undefined ? {} : { replacedBy }) };
+  });
+}

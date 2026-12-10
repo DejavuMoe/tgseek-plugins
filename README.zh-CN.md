@@ -11,7 +11,8 @@
 
 - `plugins/<id>/plugin.json` — 插件清单。`schemaVersion: 2` 表示 v0.4.0 的 TypeScript ESM 插件；`schemaVersion: 1` 为旧版声明式清单（过渡期仍会被索引）。
 - `plugins/<id>/src/index.ts` — v2 插件源码（清单中的 `entry`）。只能导入 `@tgseek/sdk`、`cordis`、`zod` 及自身文件；原生 `.node` 扩展会被拒绝。
-- `skills/<id>/SKILL.md` — 官方精选 `SKILL.md` 技能包（`kind: "skill"`、`schemaVersion: 2`），带 SHA-256 索引进 `marketplace.json`，可在 tgseek `v0.4.2+` 的插件市场一键安装。
+- `skills/<id>/SKILL.md` — `SKILL.md` 技能包（`kind: "skill"`、`schemaVersion: 2`），带 SHA-256 索引进 `marketplace.json`，可在 tgseek `v0.4.2+` 的插件市场一键安装。目前目录里没有技能包（见[已停止维护的项目](#已停止维护的项目)）。
+- `retired.json` — 已停止维护的项目。构建时会把这份列表写进 `marketplace.json` 的 `retired` 字段。
 - `dist/<id>/<sha256>.mjs` — 由 v2 插件构建、按内容哈希命名的 ESM 产物。需提交，请勿手动编辑。
 - `marketplace.json` — 自动生成的目录（索引 `schemaVersion: 2`）。每项记录清单的 SHA-256；v2 项另含 `bundleUrl` / `bundleSha256`。
 - `scripts/schema.ts` — v2 `plugin.json` 契约；`scripts/build-plugins.ts` — 构建与索引流水线。
@@ -29,16 +30,11 @@
 | `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
 | `channel-wecom` | 频道 | 企业微信（WeCom）：智能机器人长连接（`wss://openws.work.weixin.qq.com`，`aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送、AES-256-CBC 图片解密）或自建应用加密 XML 回调 + REST API（`qyapi.weixin.qq.com`）。 |
 | `channel-weixin` | 频道 | 个人微信（微信 ClawBot，基于腾讯官方 iLink Bot API `ilinkai.weixin.qq.com`）：管理后台内联二维码扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。 |
-| `chat-notes` | 工具 | 按会话保存笔记（`notes_add`、`notes_list`、`notes_clear`）。 |
-| `web-toolkit` | 工具 | `json_extract` 与 `timezone_format`。 |
 | `github-watch` | 任务 | GitHub 安全告警，可选 AI 研判。 |
 | `http-json-watch` | 任务 | 监视任意 HTTP API 的 JSON 字段。 |
 | `release-watch` | 任务 | GitHub 仓库的新版本发布。 |
 | `rss-watch` | 任务 | RSS / Atom 订阅的新条目。 |
-| `code-review` | 技能 | 按严重程度分级的代码审查清单（`SKILL.md`）。 |
-| `daily-briefing` | 技能 | 群聊/频道每日简报与待办事项提炼（`SKILL.md`）。 |
-| `log-triage` | 技能 | 日志与堆栈报错的系统化排障流程（`SKILL.md`）。 |
-| `tech-translator` | 技能 | 保留术语与格式的准确中英技术翻译（`SKILL.md`）。 |
+| `webhook-ingress` | 工具 | 需要核心 ≥ 0.5.3。接收外部监控（Uptime Kuma、Changedetection、Grafana、脚本）发来的带鉴权 Webhook，用来唤醒长期目标或推送通知（`webhook_create`、`webhook_list`、`webhook_recent`、`webhook_delete`）。 |
 
 平台限制如实处理，不做掩饰：
 
@@ -47,18 +43,30 @@
 - **QQ（OneBot）** 不能编辑消息、没有按钮：回复分段发送、不做流式；选项以 `1. …` 列出，用户回复数字即可（也可私聊机器人回复）。被禁言的 QQ 成员无法作答，所以入群验证默认使用“软禁言”（撤回其其他消息）；`verifyMuteMode: hard` 则调用 `set_group_ban`。QQ 没有限时封禁：封禁即踢出、拒绝再次申请，并在期限内再次入群时自动踢出。
 - **Slack 与飞书** 不允许机器人禁言成员：禁言期间隐藏（Slack）或撤回（飞书）该成员的消息。封禁为踢出加名单，名单内成员再次入群会被移出。Discord 封禁没有期限。
 
+## 已停止维护的项目
+
+下面这些项目不再维护，已从目录中移除。已经安装的副本可以继续使用；tgseek `v0.6.1+` 会在**扩展**页面把它标记为已停止维护，并建议卸载。更早的版本只是不再在市场里列出它。
+
+| 项目 | 类型 | 替代方式 |
+| --- | --- | --- |
+| `chat-notes` | 插件 | 核心自带的记忆和知识库（`memory_save`、`kb_write`）。 |
+| `web-toolkit` | 插件 | 无：模型自己就能处理 JSON 路径和时区，其余可以用沙箱。 |
+| `code-review`、`daily-briefing`、`log-triage`、`tech-translator` | 技能 | 在**智能体与权限 → 技能**里自己编写，或者让机器人根据自己的工作提出技能。 |
+
+停用一个项目的做法：删除它的目录，在 `retired.json` 里加上 `{ "id", "kind", "reason" }`（`reason` 为 `discontinued`、带 `replacedBy` 的 `merged`，或 `builtin`），然后重新构建。
+
 ## 通道实例与凭据配置
 
 通道实例配置里**不直接存放明文 Token**。所有密钥都保存在 **系统与安全 → 凭据保险箱** 中，实例表单只引用凭据**名称**。通道插件读取凭据时，核心会同时校验两项：
 
-1. **授权使用方**：凭据必须授权给 `channel:<实例编号>`（在「通道 → 新建通道实例」表单中直接新建或选择凭据时，保存会自动完成授权）。
-2. **凭据类型（`kind`）**：必须与该通道插件清单 `permissions.secrets` 声明的类型完全一致（见下表；在新建通道实例时直接点「新建凭据…」会自动预填对应类型）。
+1. **授权使用方**：凭据必须授权给 `channel:<实例编号>`（在「通道 → 新建实例」表单中选择凭据或点「新建凭据…」时，保存会自动完成授权）。
+2. **凭据类型（`kind`）**：必须与该通道插件清单 `permissions.secrets` 声明的类型完全一致（见下表；新建实例时点「新建凭据…」会自动预填对应类型）。
 
 | 插件 | 默认接入模式 | 凭据字段 | 对应的保险箱 `kind` | 配置要点 |
 | --- | --- | --- | --- | --- |
 | `channel-telegram` | `polling` 长轮询（无需公网地址） | `tokenSecret`（必填）<br>`webhookSecret`（可选，Webhook 模式） | `telegram_bot_token`<br>`telegram_webhook_secret` | 从 `@BotFather` 获取 Bot Token；使用 `webhook` 模式时需填 `publicUrl`（管理后台的 `https://` 公网域名）。 |
 | `channel-discord` | `gateway`（无需公网地址） | `tokenSecret`（必填） | `discord_bot_token` | 在 Discord Developer Portal 开启 **Message Content Intent**（如需入群验证，再开启 **Server Members Intent**）。 |
-| `channel-feishu` | `ws` 长连接（无需公网地址） | `appSecretSecret`（必填）<br>`verificationTokenSecret`（Webhook）<br>`encryptKeySecret`（Webhook） | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | 另需填写 `appId` 与 `domain`（`feishu` 或 `lark`）。Webhook 模式至少配置 Verification Token 或 Encrypt Key 之一。 |
+| `channel-feishu` | `websocket` 长连接（无需公网地址） | `appSecretSecret`（必填）<br>`verificationTokenSecret`（Webhook）<br>`encryptKeySecret`（Webhook） | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | 另需填写 `appId` 与 `domain`（`feishu` 或 `lark`）。Webhook 模式至少配置 Verification Token 或 Encrypt Key 之一。 |
 | `channel-slack` | `socket` Socket Mode（无需公网地址） | `botTokenSecret`（`xoxb-`，必填）<br>`appTokenSecret`（`xapp-`，Socket Mode）<br>`signingSecret`（Events API 模式） | `slack_bot_token`<br>`slack_app_token`<br>`slack_signing_secret` | Socket Mode 需要同时配置 `botTokenSecret` 与 `appTokenSecret`；`events` 模式需要 `botTokenSecret` 与 `signingSecret`。 |
 | `channel-onebot` | `reverse` 反向 WebSocket（`/ws/channel/<id>`） | `accessTokenSecret`（`reverse` 必填；`forward`/`http` 可选）<br>`signatureSecret`（`http` 必填） | `onebot_access_token`<br>`onebot_secret` | `reverse` 模式下，在 NapCat / Lagrange / LLOneBot 中把反向 WS 地址指向 `ws(s)://<域名>/ws/channel/<实例编号>` 并填好 Access Token。 |
 | `channel-wecom` | `aibot` 智能机器人长连接（无需公网地址） | `botSecretSecret`（`aibot` 必填）<br>`corpSecretSecret`、`callbackTokenSecret`、`encodingAesKeySecret`（`app` 必填） | `wecom_bot_secret`<br>`wecom_corp_secret`、`wecom_callback_token`、`wecom_encoding_aes_key` | 默认 `aibot` 模式在企业微信后台开启「智能机器人 → API 模式 → 使用长连接」，填写 `botId` 和 `botSecretSecret` 即可。`app` 自建应用模式需填 `corpId`、`agentId` 并将接收消息 URL 设为 `https://<域名>/webhooks/channel/<实例编号>`。 |
@@ -96,7 +104,7 @@ bun run scripts/build-plugins.ts --check   # 校验产物与 marketplace.json �
 bun run scripts/build-index.ts [--check]   # 上述命令的别名
 ```
 
-产物使用 `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod` 构建，以 SHA-256 命名，同一插件的旧产物会被清理。CI 运行 `--check` 与测试。请将源码、`dist/` 与 `marketplace.json` 一起提交并推送，随后更新 tgseek 的子模块指针。
+产物使用 `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod` 构建，以 SHA-256 命名，同一插件的旧产物会被清理。CI 运行 `--check` 与测试。请将源码、`dist/`、`retired.json` 与 `marketplace.json` 一起提交并推送，随后更新 tgseek 的子模块指针。
 
 ## 开发
 

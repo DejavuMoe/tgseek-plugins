@@ -50,14 +50,14 @@ export function buildRichCard(input: { title: string; markdown: string; template
 
 export function createFeishuTools(deps: FeishuToolDeps): ChannelToolSpec[] {
   function ownInstance(ctx: ToolContext): void {
-    if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("这个工具只能在它所属的飞书机器人的会话里使用。");
+    if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("This tool only works in conversations of the Feishu bot it belongs to.");
   }
 
   async function call<T>(label: string, work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } catch (err) {
-      if (err instanceof FeishuApiError) throw new PluginToolError(`飞书拒绝了${label}：${err.msg}（${err.code}）`);
+      if (err instanceof FeishuApiError) throw new PluginToolError(`Feishu refused to ${label}: ${err.msg} (${err.code})`);
       throw err;
     }
   }
@@ -81,7 +81,7 @@ export function createFeishuTools(deps: FeishuToolDeps): ChannelToolSpec[] {
       ownInstance(ctx);
       const card = buildRichCard({ title: args.title, markdown: args.markdown, ...(args.template ? { template: args.template } : {}), ...(args.buttons ? { buttons: args.buttons } : {}) });
       const thread = ctx.turn?.threadId;
-      const messageId = await call("发送卡片", () => deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {}));
+      const messageId = await call("send the card", () => deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {}));
       return { ok: true, messageId };
     },
   });
@@ -97,10 +97,10 @@ export function createFeishuTools(deps: FeishuToolDeps): ChannelToolSpec[] {
     scopes: ["chat"],
     async execute(args, ctx) {
       ownInstance(ctx);
-      if (args.name === undefined && args.description === undefined) throw new PluginToolError("请至少提供 name 或 description。");
+      if (args.name === undefined && args.description === undefined) throw new PluginToolError("Provide at least name or description.");
       const chatId = ctx.chat.chatId;
-      if (!chatId.startsWith("oc_")) throw new PluginToolError("只能修改群聊的信息。");
-      await call("修改群信息", () => deps.api.request("PUT", `/open-apis/im/v1/chats/${chatId}`, {
+      if (!chatId.startsWith("oc_")) throw new PluginToolError("Only the info of a group chat can be changed.");
+      await call("update the chat info", () => deps.api.request("PUT", `/open-apis/im/v1/chats/${chatId}`, {
         body: { ...(args.name !== undefined ? { name: args.name } : {}), ...(args.description !== undefined ? { description: args.description } : {}) },
       }));
       deps.forgetChat(chatId);

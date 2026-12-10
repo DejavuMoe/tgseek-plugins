@@ -394,9 +394,9 @@ describe("native tools", () => {
     expect(h.calls.at(-1)).toMatchObject({ method: "PATCH", body: { name: "Renamed" } });
     await run("discord_manage_thread", { action: "archive", thread_id: THREAD, lock: true });
     expect(h.calls.at(-1)!.body).toEqual({ archived: true, locked: true });
-    await expect(run("discord_manage_thread", { action: "archive", thread_id: "200000000000000020" })).rejects.toThrow(/当前频道/);
+    await expect(run("discord_manage_thread", { action: "archive", thread_id: "200000000000000020" })).rejects.toThrow(/current channel/);
     await expect(run("discord_manage_thread", { action: "archive" })).rejects.toThrow(/thread_id/);
-    await expect(run("discord_manage_thread", { action: "archive", thread_id: THREAD }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+    await expect(run("discord_manage_thread", { action: "archive", thread_id: THREAD }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/it belongs to/);
   });
 
   test("discord_manage_thread opens a forum post with a first message", async () => {
@@ -415,12 +415,12 @@ describe("native tools", () => {
     expect(h.callsTo(`/guilds/${GUILD}/members/${ANN.id}/roles/${ROLE_PLAIN}`)[0]!.method).toBe("PUT");
     await run("discord_manage_role", { action: "remove", role: `<@&${ROLE_PLAIN}>`, user_id: ANN.id });
     expect(h.callsTo(`/roles/${ROLE_PLAIN}`)[1]!.method).toBe("DELETE");
-    await expect(run("discord_manage_role", { action: "add", role: "Staff", user_id: ANN.id })).rejects.toThrow(/主人/);
+    await expect(run("discord_manage_role", { action: "add", role: "Staff", user_id: ANN.id })).rejects.toThrow(/bot owner/);
     await run("discord_manage_role", { action: "add", role: ROLE_ADMIN, user_id: ANN.id }, toolCtx({ isOwner: true }));
     expect(h.callsTo(`/roles/${ROLE_ADMIN}`)).toHaveLength(1);
-    await expect(run("discord_manage_role", { action: "add", role: "Bot", user_id: ANN.id })).rejects.toThrow(/集成/);
+    await expect(run("discord_manage_role", { action: "add", role: "Bot", user_id: ANN.id })).rejects.toThrow(/integration/);
     await expect(run("discord_manage_role", { action: "add", role: GUILD, user_id: ANN.id })).rejects.toThrow(/everyone/);
-    await expect(run("discord_manage_role", { action: "add", role: "Nope", user_id: ANN.id })).rejects.toThrow(/没有/);
+    await expect(run("discord_manage_role", { action: "add", role: "Nope", user_id: ANN.id })).rejects.toThrow(/no role/);
     await expect(run("discord_manage_role", { action: "add", role: "Helper" })).rejects.toThrow(/user_id/);
   });
 
@@ -435,7 +435,7 @@ describe("native tools", () => {
     expect(body.allowed_mentions).toEqual({ parse: [] });
     await run("discord_send_embed", { description: "hi" }, toolCtx({ chatId: ANN.id, type: "dm" }));
     expect(h.callsTo("/users/@me/channels")).toHaveLength(1);
-    await expect(run("discord_send_embed", { footer: "only" })).rejects.toThrow(/至少/);
+    await expect(run("discord_send_embed", { footer: "only" })).rejects.toThrow(/at least/);
     await expect(run("discord_send_embed", { title: "x", color: "blue" })).rejects.toThrow(/RRGGBB/);
   });
 });

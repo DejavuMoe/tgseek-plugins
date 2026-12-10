@@ -379,18 +379,18 @@ var messageId = z.union([z.number().int(), z.string().trim().regex(/^-?\d{1,20}$
 function createOneBotTools(deps) {
   function ownInstance(ctx) {
     if (ctx.chat.instanceId !== deps.instanceId)
-      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 QQ \u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+      throw new PluginToolError("This tool only works in conversations of the QQ bot it belongs to.");
   }
   function groupOf(ctx) {
     if (ctx.chat.type !== "chat" || !/^\d{5,12}$/.test(ctx.chat.chatId))
-      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728 QQ \u7FA4\u91CC\u4F7F\u7528\u3002");
+      throw new PluginToolError("This tool only works in QQ groups.");
     return Number(ctx.chat.chatId);
   }
   async function act(label, action, params) {
     try {
       return await deps.call(action, params);
     } catch (err) {
-      throw new PluginToolError(`QQ \u62D2\u7EDD\u4E86${label}\uFF08${action}\uFF09\uFF1A${err instanceof Error ? err.message : String(err)}`);
+      throw new PluginToolError(`QQ refused to ${label} (${action}): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   const setEssence = defineChannelTool({
@@ -407,15 +407,15 @@ function createOneBotTools(deps) {
       const groupId = groupOf(ctx);
       const id = args.message_id ?? ctx.turn?.replyToMessageId;
       if (!id)
-        throw new PluginToolError("\u8BF7\u63D0\u4F9B message_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u8981\u8BBE\u4E3A\u7CBE\u534E\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
-      const original = await act("\u8BFB\u53D6\u6D88\u606F", "get_msg", { message_id: Number(id) });
+        throw new PluginToolError("Provide message_id, or reply to the message to set as essence and ask again.");
+      const original = await act("read the message", "get_msg", { message_id: Number(id) });
       if (!original || original.group_id !== undefined && String(original.group_id) !== String(groupId) || original.message_type !== undefined && original.message_type !== "group") {
-        throw new PluginToolError("\u53EA\u80FD\u5904\u7406\u5F53\u524D\u7FA4\u91CC\u7684\u6D88\u606F\u3002");
+        throw new PluginToolError("Only messages of the current group can be handled.");
       }
       if (args.action === "set")
-        await act("\u8BBE\u4E3A\u7CBE\u534E", "set_essence_msg", { message_id: Number(id) });
+        await act("set the essence message", "set_essence_msg", { message_id: Number(id) });
       else
-        await act("\u79FB\u51FA\u7CBE\u534E", "delete_essence_msg", { message_id: Number(id) });
+        await act("remove the essence message", "delete_essence_msg", { message_id: Number(id) });
       return { ok: true, action: args.action === "set" ? "set" : "deleted", messageId: id };
     }
   });
@@ -434,15 +434,15 @@ function createOneBotTools(deps) {
       const groupId = groupOf(ctx);
       if (args.target === "group_name") {
         if (!args.value)
-          throw new PluginToolError("\u7FA4\u540D\u4E0D\u80FD\u4E3A\u7A7A\u3002");
-        await act("\u4FEE\u6539\u7FA4\u540D", "set_group_name", { group_id: groupId, group_name: args.value });
+          throw new PluginToolError("The group name cannot be empty.");
+        await act("rename the group", "set_group_name", { group_id: groupId, group_name: args.value });
         deps.rememberGroup(String(groupId), args.value);
         return { ok: true, target: "group_name", name: args.value };
       }
       const userId = args.user_id ?? ctx.turn?.replyToUserId;
       if (!userId)
-        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u76EE\u6807\u6210\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
-      await act("\u4FEE\u6539\u7FA4\u540D\u7247", "set_group_card", { group_id: groupId, user_id: Number(userId), card: args.value });
+        throw new PluginToolError("Provide user_id, or reply to the member's message and ask again.");
+      await act("set the group card", "set_group_card", { group_id: groupId, user_id: Number(userId), card: args.value });
       return { ok: true, target: "card", userId, card: args.value };
     }
   });
@@ -460,14 +460,14 @@ function createOneBotTools(deps) {
         const peer = ctx.chat.chatId;
         const target = args.user_id ?? peer;
         if (target !== peer && target !== deps.selfId())
-          throw new PluginToolError("\u79C1\u804A\u91CC\u53EA\u80FD\u6233\u5F53\u524D\u804A\u5929\u5BF9\u8C61\u3002");
+          throw new PluginToolError("In a private chat, only the chat partner can be poked.");
         await pokeWith([["friend_poke", { user_id: Number(target) }], ["send_poke", { user_id: Number(target) }]]);
         return { ok: true, userId: target };
       }
       const groupId = groupOf(ctx);
       const target = args.user_id ?? ctx.turn?.replyToUserId;
       if (!target)
-        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u8981\u6233\u7684\u6210\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
+        throw new PluginToolError("Provide user_id, or reply to the member's message to poke and ask again.");
       await pokeWith([["group_poke", { group_id: groupId, user_id: Number(target) }], ["send_poke", { group_id: groupId, user_id: Number(target) }]]);
       return { ok: true, userId: target };
     }
@@ -482,7 +482,7 @@ function createOneBotTools(deps) {
         last = err;
       }
     }
-    throw new PluginToolError(`QQ \u62D2\u7EDD\u4E86\u6233\u4E00\u6233\uFF1A${last instanceof Error ? last.message : String(last)}`);
+    throw new PluginToolError(`QQ refused the poke: ${last instanceof Error ? last.message : String(last)}`);
   }
   return [sendPoke, setEssence, setGroupCard];
 }
@@ -1318,7 +1318,7 @@ var src_default = definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -43,7 +43,7 @@ export function createWeComTools(deps: WeComToolDeps): ChannelToolSpec[] {
     anyOf: ["chat"],
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
-      if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("这个工具只能在它所属的企业微信机器人的会话里使用。");
+      if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("This tool only works in conversations of the WeCom bot it belongs to.");
       try {
         const messageId = await deps.sendCard(ctx.chat.chatId, {
           title: args.title,
@@ -54,7 +54,7 @@ export function createWeComTools(deps: WeComToolDeps): ChannelToolSpec[] {
         });
         return { ok: true, messageId };
       } catch (err) {
-        throw new PluginToolError(`企业微信拒绝了卡片消息：${err instanceof Error ? err.message : String(err)}`);
+        throw new PluginToolError(`WeCom refused the card message: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   });

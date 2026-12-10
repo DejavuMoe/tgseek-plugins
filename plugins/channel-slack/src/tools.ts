@@ -21,14 +21,14 @@ export interface SlackToolDeps {
 
 export function createSlackTools(deps: SlackToolDeps): ChannelToolSpec[] {
   function ownInstance(ctx: ToolContext): void {
-    if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("这个工具只能在它所属的 Slack 应用的会话里使用。");
+    if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("This tool only works in conversations of the Slack app it belongs to.");
   }
 
   async function call(method: string, params: Record<string, string>, signal: AbortSignal): Promise<void> {
     try {
       await deps.api.call(method, params, signal);
     } catch (err) {
-      if (err instanceof SlackApiError) throw new PluginToolError(`Slack 拒绝了 ${method}：${err.error}`);
+      if (err instanceof SlackApiError) throw new PluginToolError(`Slack refused ${method}: ${err.error}`);
       throw err;
     }
   }
@@ -44,9 +44,9 @@ export function createSlackTools(deps: SlackToolDeps): ChannelToolSpec[] {
     scopes: ["chat"],
     async execute(args, ctx) {
       ownInstance(ctx);
-      if (args.topic === undefined && args.purpose === undefined) throw new PluginToolError("请至少提供 topic 或 purpose。");
+      if (args.topic === undefined && args.purpose === undefined) throw new PluginToolError("Provide at least topic or purpose.");
       const channel = ctx.chat.chatId;
-      if (!/^[CG][A-Z0-9]+$/.test(channel)) throw new PluginToolError("只能修改频道的话题和用途。");
+      if (!/^[CG][A-Z0-9]+$/.test(channel)) throw new PluginToolError("Only the topic and purpose of a channel can be changed.");
       if (args.topic !== undefined) await call("conversations.setTopic", { channel, topic: args.topic }, ctx.signal);
       if (args.purpose !== undefined) await call("conversations.setPurpose", { channel, purpose: args.purpose }, ctx.signal);
       deps.forgetConversation(channel);

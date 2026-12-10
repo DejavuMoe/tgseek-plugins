@@ -432,7 +432,7 @@ describe("native tools", () => {
     expect(card.body.elements[1].columns[0].elements[0].behaviors).toEqual([{ type: "open_url", default_url: "https://example.com" }]);
     await run("feishu_send_card", { title: "Hi", markdown: "x" }, toolCtx({ chatId: "ou_ann", type: "dm" }));
     expect(h.calls.at(-1)!.url.searchParams.get("receive_id_type")).toBe("open_id");
-    await expect(run("feishu_send_card", { title: "Hi", markdown: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+    await expect(run("feishu_send_card", { title: "Hi", markdown: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/it belongs to/);
   });
 
   test("feishu_set_chat_info updates the group's name and description", async () => {
@@ -440,7 +440,7 @@ describe("native tools", () => {
     expect(await run("feishu_set_chat_info", { name: "Lab 2", description: "" })).toEqual({ ok: true, name: "Lab 2", description: "" });
     expect(h.calls.at(-1)).toMatchObject({ method: "PUT", body: { name: "Lab 2", description: "" } });
     expect(h.calls.at(-1)!.url.pathname).toBe("/open-apis/im/v1/chats/oc_group");
-    await expect(run("feishu_set_chat_info", {})).rejects.toThrow(/至少/);
-    await expect(run("feishu_set_chat_info", { name: "x" }, toolCtx({ chatId: "oc_bad" }))).rejects.toThrow(/飞书拒绝了修改群信息/);
+    await expect(run("feishu_set_chat_info", {})).rejects.toThrow(/at least/);
+    await expect(run("feishu_set_chat_info", { name: "x" }, toolCtx({ chatId: "oc_bad" }))).rejects.toThrow(/Feishu refused to update the chat info/);
   });
 });

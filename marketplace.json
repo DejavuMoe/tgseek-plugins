@@ -7,7 +7,7 @@
       "id": "channel-discord",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -37,15 +37,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
-      "sha256": "c9c737238d676a1c33d5af7d7c688a5e2191f3ced11ea2661d7a5546e03eaa3b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/c89bd616ef3a0e5983652121638448dd9a09a75dd55696641d15342fc00b36d1.mjs",
-      "bundleSha256": "c89bd616ef3a0e5983652121638448dd9a09a75dd55696641d15342fc00b36d1"
+      "sha256": "8197c5f70e01ae439ad105f227bb8ae55b090cf936a79845f42fecd881d9acc4",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/e05cfc49e6c75fb437409d82603c6bb80dafefffbc7236f7c08c8f7f80ade4fb.mjs",
+      "bundleSha256": "e05cfc49e6c75fb437409d82603c6bb80dafefffbc7236f7c08c8f7f80ade4fb"
     },
     {
       "id": "channel-feishu",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -79,15 +79,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
-      "sha256": "975f64e660c54e4dfc3f18e006efc0da80b70511fc796ecef8b2c12902469262",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/1a02b5ab510f4d6623a1b4e0b73c18d1d5587147c4d3072cc816ef25c6f3886d.mjs",
-      "bundleSha256": "1a02b5ab510f4d6623a1b4e0b73c18d1d5587147c4d3072cc816ef25c6f3886d"
+      "sha256": "c30df7a64267736c9cc68817c0392471706f323a8f03e8af8cefa501c6a493ce",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/c581c5fa1f8ac141c9e2c3c42c80fc579636110577a4da328e6bc32fce7d5af3.mjs",
+      "bundleSha256": "c581c5fa1f8ac141c9e2c3c42c80fc579636110577a4da328e6bc32fce7d5af3"
     },
     {
       "id": "channel-onebot",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -116,15 +116,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
-      "sha256": "50e50006d7c0e94bb6230a147416b3839a47dc5a7db929d750d5d4300fc5a2f2",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/2de956ee55f02e3235dac8e2f526d92b2d7deb8bd852ec6950dcd358f71d2356.mjs",
-      "bundleSha256": "2de956ee55f02e3235dac8e2f526d92b2d7deb8bd852ec6950dcd358f71d2356"
+      "sha256": "0a9af847745daedfcba8a933af85a9dfc32fc67b2f732fdd068e06029a8527c2",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/321b63dcdf4b926bce630c65b27877e9f4f25968e796b42cd36ec30ba9845db1.mjs",
+      "bundleSha256": "321b63dcdf4b926bce630c65b27877e9f4f25968e796b42cd36ec30ba9845db1"
     },
     {
       "id": "channel-slack",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -153,15 +153,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "0fff0b997a55a354c911b74e3f55d0cdbe4f7f27c5921571f802827173c1ebbb",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/e3c02178f581ea922c38cd4d041d1dc5f8155d3dcfd5ba4ca8fa0f84309c68ba.mjs",
-      "bundleSha256": "e3c02178f581ea922c38cd4d041d1dc5f8155d3dcfd5ba4ca8fa0f84309c68ba"
+      "sha256": "abfb21bc6ec0e428dbefbc1afeb2937f9ab3858981522ab1fba9e384924eee0f",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/c2241cf835579076646bf5a5a073ee76115a9b20adf17337be04248421f89c3a.mjs",
+      "bundleSha256": "c2241cf835579076646bf5a5a073ee76115a9b20adf17337be04248421f89c3a"
     },
     {
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -197,15 +197,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "fdf617e28df1aa60c2f562c00ce26cfd19596e45b3824fc25e74e82e86a09fcd",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/d5f58460f6748942809b5087dd706e059eada1a8a6220cfa8aa9e744c3549669.mjs",
-      "bundleSha256": "d5f58460f6748942809b5087dd706e059eada1a8a6220cfa8aa9e744c3549669"
+      "sha256": "6e5468572ae54bb4c2a7bdd02944587c28f14fedb0b21fb84d59a498588423c0",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c8c2a2f6d1d6c4252723ee3bfbe366f215fdab089b66fdbac933d47d4bae5be0.mjs",
+      "bundleSha256": "c8c2a2f6d1d6c4252723ee3bfbe366f215fdab089b66fdbac933d47d4bae5be0"
     },
     {
       "id": "channel-wecom",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -237,9 +237,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-wecom/plugin.json",
-      "sha256": "92c527834828f9a6b83cdcd7aba745dc1adbf947eeb1228a9a987e1f0007f4fb",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/4e103aa5c48619d85142bd8a3b2eeff6635bcb98800e83602b3adf5f93815990.mjs",
-      "bundleSha256": "4e103aa5c48619d85142bd8a3b2eeff6635bcb98800e83602b3adf5f93815990"
+      "sha256": "8c57f25704a47bd5702f2890d3126108995e14bba2dd8e54624682dad3fc1498",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/8459e8e8e2bbb0c0cd67b767733de22629bf97b2092e80c9cbddc467accd717b.mjs",
+      "bundleSha256": "8459e8e8e2bbb0c0cd67b767733de22629bf97b2092e80c9cbddc467accd717b"
     },
     {
       "id": "channel-weixin",
@@ -273,36 +273,6 @@
       "sha256": "e6def6303beb908b25e94cf2cc94c13e51d18ff37e6e8b9de3f7c0b82bfe4c89",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/67e149b80ccae7e9eb3f4d4ef2fc35bf844ebb5919e949edf69c20345bcfeeef.mjs",
       "bundleSha256": "67e149b80ccae7e9eb3f4d4ef2fc35bf844ebb5919e949edf69c20345bcfeeef"
-    },
-    {
-      "id": "chat-notes",
-      "kind": "plugin",
-      "schemaVersion": 2,
-      "version": "2.0.0",
-      "risk": "safe",
-      "category": "productivity",
-      "minCoreVersion": "0.4.0",
-      "name": "Chat Notes",
-      "description": "Add, list and clear short notes scoped to the current conversation.",
-      "author": "DejavuMoe",
-      "permissions": {
-        "channel": [],
-        "tools": [
-          "notes_add",
-          "notes_clear",
-          "notes_list"
-        ],
-        "storage": [
-          "chat"
-        ],
-        "network": [],
-        "secrets": [],
-        "automation": []
-      },
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/chat-notes/plugin.json",
-      "sha256": "7094c2364472ca6122ea362d0845c3e4d4235b3d6e017a015954156a77eb6f89",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/chat-notes/45cb9f10811d38dcf3972a79ad859d1de2bb479f5b4e7619e2671d65f322e4f1.mjs",
-      "bundleSha256": "45cb9f10811d38dcf3972a79ad859d1de2bb479f5b4e7619e2671d65f322e4f1"
     },
     {
       "id": "github-watch",
@@ -421,37 +391,10 @@
       "bundleSha256": "0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88"
     },
     {
-      "id": "web-toolkit",
-      "kind": "plugin",
-      "schemaVersion": 2,
-      "version": "2.0.0",
-      "risk": "safe",
-      "category": "utility",
-      "minCoreVersion": "0.4.0",
-      "name": "Web Toolkit",
-      "description": "Extract JSON fields and format timestamps in an IANA time zone.",
-      "author": "DejavuMoe",
-      "permissions": {
-        "channel": [],
-        "tools": [
-          "json_extract",
-          "timezone_format"
-        ],
-        "storage": [],
-        "network": [],
-        "secrets": [],
-        "automation": []
-      },
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/web-toolkit/plugin.json",
-      "sha256": "f251cf43c74869e177cbe965df04d9ab637746248e97e792c9314a3309153b33",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/web-toolkit/a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074.mjs",
-      "bundleSha256": "a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074"
-    },
-    {
       "id": "webhook-ingress",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.0.0",
+      "version": "1.0.1",
       "risk": "standard",
       "category": "utility",
       "minCoreVersion": "0.5.3",
@@ -477,65 +420,41 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/webhook-ingress/plugin.json",
-      "sha256": "6272124bc86f89d59cebd3af0b96206e3b0e1efbf9b1b20f31425e19e2b07c5a",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/8a0868e3f72eab6206ccfbb63ec143b881966e7d1303f2b53aaac9f15d3b861b.mjs",
-      "bundleSha256": "8a0868e3f72eab6206ccfbb63ec143b881966e7d1303f2b53aaac9f15d3b861b"
+      "sha256": "2ca6d70bf668db4b1b63882eb7d64df852b10e6462cb3e93e36597395590f716",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/1f1e53672f5b7afd452c27d952f0630598d95d9277c3e67a9b5344d20e444842.mjs",
+      "bundleSha256": "1f1e53672f5b7afd452c27d952f0630598d95d9277c3e67a9b5344d20e444842"
+    }
+  ],
+  "retired": [
+    {
+      "id": "chat-notes",
+      "kind": "plugin",
+      "reason": "discontinued"
+    },
+    {
+      "id": "web-toolkit",
+      "kind": "plugin",
+      "reason": "discontinued"
     },
     {
       "id": "code-review",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Code Review",
-      "description": "Review a code change for correctness, security, edge cases, and maintainability. Return actionable findings ranked by severity.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/code-review/SKILL.md",
-      "skillSha256": "e42dae82c276c239b355d8f8127ab7afc8b95965492c538beda79d12a583e69f"
+      "reason": "discontinued"
     },
     {
       "id": "daily-briefing",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Daily Briefing",
-      "description": "Turn the available group or channel conversation into a concise daily briefing with decisions, blockers, and action items.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/daily-briefing/SKILL.md",
-      "skillSha256": "7d8f820e9acb54bcee3244003950783c87df57d4e627f0998298ba7cb90eac8b"
+      "reason": "discontinued"
     },
     {
       "id": "log-triage",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Log Triage",
-      "description": "Triage incidents from logs and stack traces. Establish the likely cause, scope of impact, and the lowest-risk recovery step.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/log-triage/SKILL.md",
-      "skillSha256": "2ffd27ef42e304401da5fe954fcd06898f80e81f24e41e0c1dc9fdf08859205a"
+      "reason": "discontinued"
     },
     {
       "id": "tech-translator",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Tech Translator",
-      "description": "Translate technical text between English and Simplified Chinese while preserving identifiers, CLI flags, formatting, and terminology.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/tech-translator/SKILL.md",
-      "skillSha256": "6e7889952819f0ca21f9a9aefb1ebbb84c682bb4decd61ab2ecf9caaa93e56f8"
+      "reason": "discontinued"
     }
   ]
 }

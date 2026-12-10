@@ -5,16 +5,19 @@
  * bundle that disagrees with its manifest).
  */
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseSkillFrontmatter, PERMISSION_DOMAINS, validateManifestV2, type PluginManifestV2 } from "../scripts/schema.ts";
+import { parseRetired, parseSkillFrontmatter, PERMISSION_DOMAINS, validateManifestV2, type PluginManifestV2 } from "../scripts/schema.ts";
 
 const root = join(import.meta.dir, "..");
 const ids = readdirSync(join(root, "plugins"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
 const manifests = new Map<string, PluginManifestV2>(ids.map((id) => [id, JSON.parse(readFileSync(join(root, "plugins", id, "plugin.json"), "utf8"))]));
-const index = JSON.parse(readFileSync(join(root, "marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
-const skillIds = readdirSync(join(root, "skills"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+const index = JSON.parse(readFileSync(join(root, "marketplace.json"), "utf8")) as { items: Array<Record<string, any>>; retired: Array<Record<string, any>> };
+/** The catalog holds no skill packs at the moment; the directory comes back with the first one. */
+const skillIds = existsSync(join(root, "skills"))
+  ? readdirSync(join(root, "skills"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()
+  : [];
 
 /** Mirrors the core's permission entry rules (src/plugins/permissions.ts). */
 const PLATFORM_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
@@ -73,12 +76,39 @@ function registrations(plugin: any) {
 test("there are the official plugins", () => {
   expect(ids).toEqual([
     "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin",
-    "chat-notes", "github-watch", "http-json-watch", "release-watch", "rss-watch", "web-toolkit", "webhook-ingress",
+    "github-watch", "http-json-watch", "release-watch", "rss-watch", "webhook-ingress",
   ]);
 });
 
+test("retired items are listed in the index and are no longer in the catalog", () => {
+  const retired = parseRetired(JSON.parse(readFileSync(join(root, "retired.json"), "utf8")));
+  expect(index.retired).toEqual(retired);
+  expect(retired.map((r) => `${r.kind}:${r.id}`).sort()).toEqual([
+    "plugin:chat-notes", "plugin:web-toolkit", "skill:code-review", "skill:daily-briefing", "skill:log-triage", "skill:tech-translator",
+  ]);
+  for (const entry of retired) {
+    expect(index.items.some((item) => item.id === entry.id)).toBe(false);
+    expect(existsSync(join(root, entry.kind === "plugin" ? "plugins" : "skills", entry.id))).toBe(false);
+    expect(existsSync(join(root, "dist", entry.id))).toBe(false);
+  }
+});
+
+test("retired.json is validated entry by entry", () => {
+  expect(parseRetired([{ id: "old-tool", kind: "plugin", reason: "merged", replacedBy: "new-tool" }])).toEqual([
+    { id: "old-tool", kind: "plugin", reason: "merged", replacedBy: "new-tool" },
+  ]);
+  expect(() => parseRetired({})).toThrow("JSON array");
+  expect(() => parseRetired([{ id: "x", kind: "template", reason: "discontinued" }])).toThrow("kind must be");
+  expect(() => parseRetired([{ id: "Bad_Id", kind: "plugin", reason: "discontinued" }])).toThrow("not a valid plugin id");
+  expect(() => parseRetired([{ id: "old-tool", kind: "plugin", reason: "bored" }])).toThrow("reason must be one of");
+  expect(() => parseRetired([{ id: "old-tool", kind: "plugin", reason: "merged" }])).toThrow("replacedBy");
+  expect(() => parseRetired([{ id: "old-tool", kind: "plugin", reason: "discontinued", note: "x" }])).toThrow("unknown field");
+  const twice = { id: "old-tool", kind: "plugin", reason: "discontinued" };
+  expect(() => parseRetired([twice, twice])).toThrow("listed twice");
+});
+
 test("the marketplace lists each official skill once", () => {
-  expect(skillIds).toEqual(["code-review", "daily-briefing", "log-triage", "tech-translator"]);
+  expect(skillIds).toEqual([]);
   expect(index.items.filter((item) => item.kind === "skill").map((item) => item.id).sort()).toEqual(skillIds);
 });
 

@@ -516,10 +516,10 @@ describe("native tools", () => {
     expect(impl.sent.find((r) => r.action === "set_essence_msg").params).toEqual({ message_id: 55 });
     await run("onebot_set_essence", { action: "delete", message_id: 56 });
     expect(impl.sent.find((r) => r.action === "delete_essence_msg").params).toEqual({ message_id: 56 });
-    await expect(run("onebot_set_essence", { action: "set", message_id: 99 })).rejects.toThrow(/当前群/);
+    await expect(run("onebot_set_essence", { action: "set", message_id: 99 })).rejects.toThrow(/current group/);
     await expect(run("onebot_set_essence", { action: "set" })).rejects.toThrow(/message_id/);
-    await expect(run("onebot_set_essence", { action: "set", message_id: 1 }, toolCtx({ chatId: "42", type: "dm" }))).rejects.toThrow(/群里/);
-    await expect(run("onebot_set_essence", { action: "set", message_id: 1 }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+    await expect(run("onebot_set_essence", { action: "set", message_id: 1 }, toolCtx({ chatId: "42", type: "dm" }))).rejects.toThrow(/QQ groups/);
+    await expect(run("onebot_set_essence", { action: "set", message_id: 1 }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/it belongs to/);
   });
 
   test("onebot_set_group_card sets a member card or the group name", async () => {
@@ -529,7 +529,7 @@ describe("native tools", () => {
     await run("onebot_set_group_card", { target: "group_name", value: "Lab 2" });
     expect(impl.sent.find((r) => r.action === "set_group_name").params).toEqual({ group_id: GROUP, group_name: "Lab 2" });
     await expect(run("onebot_set_group_card", { target: "card", value: "x" })).rejects.toThrow(/user_id/);
-    await expect(run("onebot_set_group_card", { target: "group_name", value: "" })).rejects.toThrow(/不能为空/);
+    await expect(run("onebot_set_group_card", { target: "group_name", value: "" })).rejects.toThrow(/cannot be empty/);
   });
 
   test("onebot_send_poke pokes in groups and the private chat partner, falling back to send_poke", async () => {
@@ -544,7 +544,7 @@ describe("native tools", () => {
       ["friend_poke", { user_id: 42424 }],
       ["send_poke", { user_id: 42424 }],
     ]);
-    await expect(run("onebot_send_poke", { user_id: "99999" }, toolCtx({ chatId: "42424", type: "dm" }))).rejects.toThrow(/当前聊天对象/);
+    await expect(run("onebot_send_poke", { user_id: "99999" }, toolCtx({ chatId: "42424", type: "dm" }))).rejects.toThrow(/chat partner/);
     await expect(run("onebot_send_poke", {})).rejects.toThrow(/user_id/);
   });
 });

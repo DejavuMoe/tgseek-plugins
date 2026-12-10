@@ -749,31 +749,31 @@ function parseColor(value) {
     return value;
   const hex = /^(?:#|0x)?([0-9a-f]{6})$/i.exec(value.trim())?.[1];
   if (!hex)
-    throw new PluginToolError("color \u9700\u8981\u662F #RRGGBB \u5F62\u5F0F\u7684\u5341\u516D\u8FDB\u5236\u989C\u8272\u3002");
+    throw new PluginToolError("color must be a hex color of the form #RRGGBB.");
   return Number.parseInt(hex, 16);
 }
 function createDiscordTools(deps) {
   const { rest } = deps;
   function ownInstance(ctx) {
     if (ctx.chat.instanceId !== deps.instanceId)
-      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 Discord \u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+      throw new PluginToolError("This tool only works in conversations of the Discord bot it belongs to.");
   }
   async function call(label, work) {
     try {
       return await work();
     } catch (err) {
       if (err instanceof DiscordApiError)
-        throw new PluginToolError(`Discord \u62D2\u7EDD\u4E86 ${label}\uFF1A${err.description}`);
+        throw new PluginToolError(`Discord refused to ${label}: ${err.description}`);
       throw err;
     }
   }
   async function threadOf(ctx, id) {
     const threadId = id ?? ctx.turn?.threadId;
     if (!threadId)
-      throw new PluginToolError("\u8BF7\u63D0\u4F9B thread_id\uFF0C\u6216\u5728\u8981\u64CD\u4F5C\u7684\u5E16\u5B50 / \u7EBF\u7A0B\u91CC\u4E0B\u8FBE\u6307\u4EE4\u3002");
+      throw new PluginToolError("Provide thread_id, or run the command inside the post / thread to act on.");
     const thread = await deps.resolveChannel(threadId);
     if (!thread || !isThread(thread.type) || thread.parent_id !== ctx.chat.chatId) {
-      throw new PluginToolError("\u53EA\u80FD\u64CD\u4F5C\u5F53\u524D\u9891\u9053\u91CC\u7684\u7EBF\u7A0B\u3002");
+      throw new PluginToolError("Only threads of the current channel can be acted on.");
     }
     return thread;
   }
@@ -797,22 +797,22 @@ function createDiscordTools(deps) {
       const chatId = ctx.chat.chatId;
       if (args.action === "create") {
         if (!args.name)
-          throw new PluginToolError("\u521B\u5EFA\u7EBF\u7A0B\u9700\u8981\u63D0\u4F9B name\u3002");
+          throw new PluginToolError("Creating a thread requires name.");
         const parent = await deps.resolveChannel(chatId);
         if (!parent?.guild_id)
-          throw new PluginToolError("\u53EA\u80FD\u5728\u670D\u52A1\u5668\u9891\u9053\u91CC\u521B\u5EFA\u7EBF\u7A0B\u3002");
+          throw new PluginToolError("Threads can only be created in a server channel.");
         const archive = args.auto_archive_minutes ? { auto_archive_duration: args.auto_archive_minutes } : {};
         let thread;
         if (parent.type === CHANNEL.GUILD_FORUM || parent.type === CHANNEL.GUILD_MEDIA) {
-          thread = await call("\u521B\u5EFA\u5E16\u5B50", () => rest.post(`/channels/${chatId}/threads`, {
+          thread = await call("create the post", () => rest.post(`/channels/${chatId}/threads`, {
             name: args.name,
             ...archive,
             message: { content: args.initial_message ?? args.name, allowed_mentions: { parse: [] } }
           }, { reason: "tgseek: create thread" }));
         } else if (args.message_id) {
-          thread = await call("\u521B\u5EFA\u7EBF\u7A0B", () => rest.post(`/channels/${chatId}/messages/${args.message_id}/threads`, { name: args.name, ...archive }, { reason: "tgseek: create thread" }));
+          thread = await call("create the thread", () => rest.post(`/channels/${chatId}/messages/${args.message_id}/threads`, { name: args.name, ...archive }, { reason: "tgseek: create thread" }));
         } else {
-          thread = await call("\u521B\u5EFA\u7EBF\u7A0B", () => rest.post(`/channels/${chatId}/threads`, {
+          thread = await call("create the thread", () => rest.post(`/channels/${chatId}/threads`, {
             name: args.name,
             ...archive,
             type: args.private ? CHANNEL.PRIVATE_THREAD : CHANNEL.PUBLIC_THREAD
@@ -823,12 +823,12 @@ function createDiscordTools(deps) {
       const thread = await threadOf(ctx, args.thread_id);
       if (args.action === "rename") {
         if (!args.name)
-          throw new PluginToolError("\u91CD\u547D\u540D\u9700\u8981\u63D0\u4F9B name\u3002");
-        await call("\u91CD\u547D\u540D\u7EBF\u7A0B", () => rest.patch(`/channels/${thread.id}`, { name: args.name }, { reason: "tgseek: rename thread" }));
+          throw new PluginToolError("Renaming requires name.");
+        await call("rename the thread", () => rest.patch(`/channels/${thread.id}`, { name: args.name }, { reason: "tgseek: rename thread" }));
         return { ok: true, action: "renamed", threadId: thread.id, name: args.name };
       }
       const archived = args.action === "archive";
-      await call(archived ? "\u5F52\u6863\u7EBF\u7A0B" : "\u53D6\u6D88\u5F52\u6863", () => rest.patch(`/channels/${thread.id}`, {
+      await call(archived ? "archive the thread" : "unarchive the thread", () => rest.patch(`/channels/${thread.id}`, {
         archived,
         ...archived && args.lock !== undefined ? { locked: args.lock } : {},
         ...!archived ? { locked: false } : {},
@@ -852,26 +852,26 @@ function createDiscordTools(deps) {
       ownInstance(ctx);
       const userId = args.user_id ?? ctx.turn?.replyToUserId;
       if (!userId)
-        throw new PluginToolError("\u8BF7\u63D0\u4F9B user_id\uFF0C\u6216\u300C\u56DE\u590D\u300D\u76EE\u6807\u6210\u5458\u7684\u6D88\u606F\u540E\u518D\u4E0B\u8FBE\u6307\u4EE4\u3002");
-      const guild = await call("\u8BFB\u53D6\u670D\u52A1\u5668", () => deps.guildOf(ctx.chat.chatId));
+        throw new PluginToolError("Provide user_id, or reply to the member's message and ask again.");
+      const guild = await call("read the server", () => deps.guildOf(ctx.chat.chatId));
       const roles = guild.roles ?? [];
       const wanted = args.role.replace(/^<@&(\d+)>$/, "$1");
       const role = roles.find((r) => r.id === wanted) ?? roles.filter((r) => r.name === wanted).at(0);
       if (!role)
-        throw new PluginToolError(`\u8FD9\u4E2A\u670D\u52A1\u5668\u6CA1\u6709\u540D\u4E3A\u300C${args.role}\u300D\u7684\u8EAB\u4EFD\u7EC4\u3002`);
+        throw new PluginToolError(`This server has no role named "${args.role}".`);
       if (role.id === guild.id)
-        throw new PluginToolError("@everyone \u4E0D\u80FD\u88AB\u6DFB\u52A0\u6216\u79FB\u9664\u3002");
+        throw new PluginToolError("@everyone cannot be added or removed.");
       if (role.managed)
-        throw new PluginToolError("\u8FD9\u4E2A\u8EAB\u4EFD\u7EC4\u7531\u96C6\u6210\uFF08\u673A\u5668\u4EBA / \u8BA2\u9605\uFF09\u7BA1\u7406\uFF0C\u4E0D\u80FD\u624B\u52A8\u5206\u914D\u3002");
+        throw new PluginToolError("This role is managed by an integration (bot / subscription) and cannot be assigned manually.");
       if ((BigInt(role.permissions) & PRIVILEGED) !== 0n && !ctx.caller.isOwner) {
-        throw new PluginToolError("\u8FD9\u4E2A\u8EAB\u4EFD\u7EC4\u5E26\u6709\u7BA1\u7406\u6743\u9650\uFF0C\u53EA\u6709\u673A\u5668\u4EBA\u4E3B\u4EBA\u53EF\u4EE5\u5206\u914D\u6216\u79FB\u9664\u3002");
+        throw new PluginToolError("This role has administrative permissions; only the bot owner can assign or remove it.");
       }
       const path = `/guilds/${guild.id}/members/${userId}/roles/${role.id}`;
       const reason = `tgseek: ${args.reason ?? `${args.action} role`}`;
       if (args.action === "add")
-        await call("\u6DFB\u52A0\u8EAB\u4EFD\u7EC4", () => rest.put(path, undefined, { reason }));
+        await call("add the role", () => rest.put(path, undefined, { reason }));
       else
-        await call("\u79FB\u9664\u8EAB\u4EFD\u7EC4", () => rest.delete(path, { reason }));
+        await call("remove the role", () => rest.delete(path, { reason }));
       return { ok: true, action: args.action === "add" ? "added" : "removed", userId, roleId: role.id, role: role.name };
     }
   });
@@ -895,10 +895,10 @@ function createDiscordTools(deps) {
     async execute(args, ctx) {
       ownInstance(ctx);
       if (!args.title && !args.description && !args.fields?.length)
-        throw new PluginToolError("embed \u81F3\u5C11\u9700\u8981 title\u3001description \u6216 fields \u4E4B\u4E00\u3002");
+        throw new PluginToolError("An embed needs at least one of title, description or fields.");
       const total = (args.title?.length ?? 0) + (args.description?.length ?? 0) + (args.footer?.length ?? 0) + (args.fields ?? []).reduce((n, f) => n + f.name.length + f.value.length, 0);
       if (total > 6000)
-        throw new PluginToolError("embed \u7684\u6587\u5B57\u603B\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 6000 \u4E2A\u5B57\u7B26\u3002");
+        throw new PluginToolError("The total text length of an embed cannot exceed 6000 characters.");
       const embed = {
         ...args.title ? { title: args.title } : {},
         ...args.description ? { description: args.description } : {},
@@ -907,8 +907,8 @@ function createDiscordTools(deps) {
         ...args.fields?.length ? { fields: args.fields.map((f) => ({ name: f.name, value: f.value, inline: f.inline ?? false })) } : {},
         ...args.footer ? { footer: { text: args.footer } } : {}
       };
-      const channelId = await call("\u53D1\u9001 embed", () => deps.targetChannel(ctx.chat.chatId, ctx.turn?.threadId));
-      const sent = await call("\u53D1\u9001 embed", () => rest.post(`/channels/${channelId}/messages`, { embeds: [embed], allowed_mentions: { parse: [] } }));
+      const channelId = await call("send the embed", () => deps.targetChannel(ctx.chat.chatId, ctx.turn?.threadId));
+      const sent = await call("send the embed", () => rest.post(`/channels/${channelId}/messages`, { embeds: [embed], allowed_mentions: { parse: [] } }));
       deps.remember(sent.id, channelId);
       return { ok: true, messageId: sent.id };
     }
@@ -1666,7 +1666,7 @@ var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

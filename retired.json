@@ -1,0 +1,8 @@
+[
+  { "id": "chat-notes", "kind": "plugin", "reason": "discontinued" },
+  { "id": "web-toolkit", "kind": "plugin", "reason": "discontinued" },
+  { "id": "code-review", "kind": "skill", "reason": "discontinued" },
+  { "id": "daily-briefing", "kind": "skill", "reason": "discontinued" },
+  { "id": "log-triage", "kind": "skill", "reason": "discontinued" },
+  { "id": "tech-translator", "kind": "skill", "reason": "discontinued" }
+]
