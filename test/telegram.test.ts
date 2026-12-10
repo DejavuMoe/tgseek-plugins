@@ -638,7 +638,8 @@ describe("streaming drafts (Bot API 10.x)", () => {
     expect(res.status).toBe(200);
     await until(() => h.logs.some((l) => l.msg === "telegram draft stopped by the user"));
     await Bun.sleep(260);
-    expect(await adapter.streamPort!.sendDraft("5", 7, { text: "partial more", format: "plain" })).toBe(true);
+    // The core is told, so it can stop generating and keep the partial text (v0.6.3+).
+    expect(await adapter.streamPort!.sendDraft("5", 7, { text: "partial more", format: "plain" })).toBe("stopped");
     expect(h.callsTo("/sendMessageDraft")).toHaveLength(1);
     expect(h.events).toHaveLength(0);
     // Other drafts in the same chat still stream.
@@ -648,14 +649,34 @@ describe("streaming drafts (Bot API 10.x)", () => {
     await adapter.stop();
   });
 
+  test("group privacy mode is reported as a set-up problem while getMe says so", async () => {
+    const privacy = setup({}, { getMe: () => ({ ok: true, result: { ...ME, can_read_all_group_messages: false } }) });
+    await privacy.adapter.start(async () => {});
+    const status = privacy.h.statuses.at(-1)!;
+    expect(status).toMatchObject({ state: "connected", account: "@seek_bot" });
+    const problems = status.problems as Array<{ code: string; message: string }>;
+    expect(problems.map((p) => p.code)).toEqual(["group_privacy"]);
+    expect(problems[0]!.message).toContain("/setprivacy");
+    expect(problems[0]!.message.length).toBeLessThanOrEqual(300);
+    await privacy.adapter.stop();
+
+    // Privacy off, and a server that does not say: no problem is reported.
+    for (const me of [{ ...ME, can_read_all_group_messages: true }, ME]) {
+      const fine = setup({}, { getMe: () => ({ ok: true, result: me }) });
+      await fine.adapter.start(async () => {});
+      expect(fine.h.statuses.at(-1)).toEqual({ state: "connected", mode: "polling", account: "@seek_bot" });
+      await fine.adapter.stop();
+    }
+  });
+
   test("a 'generation stopped' refusal is not mistaken for missing draft support", async () => {
     let stopped = true;
     const { h, adapter } = setup({}, {
       sendMessageDraft: () => (stopped ? { ok: false, error_code: 400, description: "Bad Request: MESSAGE_GENERATION_STOPPED" } : { ok: true, result: true }),
     });
-    expect(await adapter.streamPort!.sendDraft("5", 1, { text: "a", format: "plain" })).toBe(true);
+    expect(await adapter.streamPort!.sendDraft("5", 1, { text: "a", format: "plain" })).toBe("stopped");
     await Bun.sleep(260);
-    expect(await adapter.streamPort!.sendDraft("5", 1, { text: "ab", format: "plain" })).toBe(true);
+    expect(await adapter.streamPort!.sendDraft("5", 1, { text: "ab", format: "plain" })).toBe("stopped");
     expect(h.callsTo("/sendMessageDraft")).toHaveLength(1);
     stopped = false;
     expect(await adapter.streamPort!.sendDraft("5", 2, { text: "b", format: "plain" })).toBe(true);
@@ -694,13 +715,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.1.0");
+    expect(manifest.version).toBe("2.2.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.1.0");
+    expect(item.version).toBe("2.2.0");
     expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];

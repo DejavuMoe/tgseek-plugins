@@ -112,6 +112,8 @@ export interface TgUser {
   first_name: string;
   last_name?: string;
   username?: string;
+  /** Only in `getMe`: false while group privacy mode is on. */
+  can_read_all_group_messages?: boolean;
 }
 
 export interface TgChat {

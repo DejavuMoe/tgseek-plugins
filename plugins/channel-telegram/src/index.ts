@@ -56,6 +56,12 @@ const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 const MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_CAPTION = 1024;
 const DRAFT_INTERVAL_MS = 250;
+/** Reported with the status while `getMe` says the bot cannot read all group messages. */
+const GROUP_PRIVACY_PROBLEM = {
+  code: "group_privacy",
+  message:
+    "Group privacy mode is on: in groups the bot only gets messages that mention it, reply to it or are commands, so follow-ups, wake keywords and digests miss the rest. Turn it off in @BotFather (/setprivacy, Disable) and add the bot to its groups again, or make it an admin there.",
+};
 /** Avatars above this size fall back to a smaller variant. */
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
@@ -593,13 +599,16 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         /**
          * `sendMessageDraft` streams a partial message in private chats. Where
          * Telegram refuses it (groups, older servers) the chat falls back to
-         * "typing…" by resolving false.
+         * "typing…" by resolving false. Once the reader pressed the stop
+         * button it resolves "stopped": tgseek v0.6.3+ then stops generating
+         * and keeps what was written as the reply (an older core reads it as
+         * "shown" and finishes the answer as before).
          */
         async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
           if (draftsDisabled || draftUnsupported.has(chatId) || !/^\d+$/.test(chatId)) return false;
           const key = `${chatId}:${draftId}`;
           // The user pressed stop: further previews are dropped, the final reply still arrives.
-          if (stoppedDrafts.has(key)) return true;
+          if (stoppedDrafts.has(key)) return "stopped" as const;
           const last = lastDraftAt.get(key) ?? 0;
           if (Date.now() - last < DRAFT_INTERVAL_MS) return true;
           lastDraftAt.set(key, Date.now());
@@ -619,7 +628,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
             if (opts.signal?.aborted) throw err;
             if (err instanceof TelegramApiError && err.isGenerationStopped) {
               stoppedDrafts.set(key, true);
-              return true;
+              return "stopped" as const;
             }
             if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain") throw new ChannelFormatError(err.description);
             if (err instanceof TelegramApiError && err.code === 404) draftsDisabled = true;
@@ -657,7 +666,11 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         running = true;
         loop = pollLoop(signal);
       }
-      ctx.reportStatus({ state: "connected", mode: config.mode, account: me.username ? `@${me.username}` : String(me.id) });
+      ctx.reportStatus({
+        state: "connected", mode: config.mode, account: me.username ? `@${me.username}` : String(me.id),
+        // Shown as a health hint by tgseek v0.6.3+; older versions ignore it.
+        ...(me.can_read_all_group_messages === false ? { problems: [GROUP_PRIVACY_PROBLEM] } : {}),
+      });
     },
 
     async stop() {
@@ -728,7 +741,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.1.0",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {
