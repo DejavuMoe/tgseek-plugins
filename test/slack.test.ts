@@ -307,9 +307,9 @@ describe("native tools", () => {
     expect(await run({ topic: "Release day", purpose: "Ship it" })).toEqual({ ok: true, topic: "Release day", purpose: "Ship it" });
     expect(h.callsTo("conversations.setTopic")[0]!.body).toEqual({ channel: "C1", topic: "Release day" });
     expect(h.callsTo("conversations.setPurpose")[0]!.body).toEqual({ channel: "C1", purpose: "Ship it" });
-    await expect(run({})).rejects.toThrow(/至少/);
-    await expect(run({ topic: "x" }, toolCtx({ chatId: "U1", type: "dm" }))).rejects.toThrow(/频道/);
+    await expect(run({})).rejects.toThrow(/at least/);
+    await expect(run({ topic: "x" }, toolCtx({ chatId: "U1", type: "dm" }))).rejects.toThrow(/purpose of a channel/);
     await expect(run({ purpose: "x" }, toolCtx({ chatId: "C2" }))).rejects.toThrow(/not_in_channel/);
-    await expect(run({ topic: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/所属/);
+    await expect(run({ topic: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/it belongs to/);
   });
 });

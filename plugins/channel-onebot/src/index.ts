@@ -903,7 +903,7 @@ export default definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

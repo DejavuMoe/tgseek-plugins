@@ -93,7 +93,7 @@ describe("webhook-ingress plugin", () => {
         tools.get("webhook_create").schema.parse({ id: "dmit-stock", mode: "both" }),
         { ...ownerCtx, caller: { ...ownerCtx.caller, isOwner: false } },
       ),
-    ).rejects.toThrow("只有机器人所有者");
+    ).rejects.toThrow("Only the bot owner");
 
     // Owner creates endpoint
     const created = await tools.get("webhook_create").execute(

@@ -428,7 +428,7 @@ function createWeComTools(deps) {
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
       if (ctx.chat.instanceId !== deps.instanceId)
-        throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684\u4F01\u4E1A\u5FAE\u4FE1\u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+        throw new PluginToolError("This tool only works in conversations of the WeCom bot it belongs to.");
       try {
         const messageId = await deps.sendCard(ctx.chat.chatId, {
           title: args.title,
@@ -439,7 +439,7 @@ function createWeComTools(deps) {
         });
         return { ok: true, messageId };
       } catch (err) {
-        throw new PluginToolError(`\u4F01\u4E1A\u5FAE\u4FE1\u62D2\u7EDD\u4E86\u5361\u7247\u6D88\u606F\uFF1A${err instanceof Error ? err.message : String(err)}`);
+        throw new PluginToolError(`WeCom refused the card message: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   });
@@ -1376,7 +1376,7 @@ var src_default = definePlugin({
   id: "channel-wecom",
   name: "WeCom (\u4F01\u4E1A\u5FAE\u4FE1)",
   description: "Connect WeCom (\u4F01\u4E1A\u5FAE\u4FE1) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -541,14 +541,14 @@ function buildRichCard(input) {
 function createFeishuTools(deps) {
   function ownInstance(ctx) {
     if (ctx.chat.instanceId !== deps.instanceId)
-      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684\u98DE\u4E66\u673A\u5668\u4EBA\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+      throw new PluginToolError("This tool only works in conversations of the Feishu bot it belongs to.");
   }
   async function call(label, work) {
     try {
       return await work();
     } catch (err) {
       if (err instanceof FeishuApiError)
-        throw new PluginToolError(`\u98DE\u4E66\u62D2\u7EDD\u4E86${label}\uFF1A${err.msg}\uFF08${err.code}\uFF09`);
+        throw new PluginToolError(`Feishu refused to ${label}: ${err.msg} (${err.code})`);
       throw err;
     }
   }
@@ -570,7 +570,7 @@ function createFeishuTools(deps) {
       ownInstance(ctx);
       const card = buildRichCard({ title: args.title, markdown: args.markdown, ...args.template ? { template: args.template } : {}, ...args.buttons ? { buttons: args.buttons } : {} });
       const thread = ctx.turn?.threadId;
-      const messageId = await call("\u53D1\u9001\u5361\u7247", () => deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {}));
+      const messageId = await call("send the card", () => deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {}));
       return { ok: true, messageId };
     }
   });
@@ -586,11 +586,11 @@ function createFeishuTools(deps) {
     async execute(args, ctx) {
       ownInstance(ctx);
       if (args.name === undefined && args.description === undefined)
-        throw new PluginToolError("\u8BF7\u81F3\u5C11\u63D0\u4F9B name \u6216 description\u3002");
+        throw new PluginToolError("Provide at least name or description.");
       const chatId = ctx.chat.chatId;
       if (!chatId.startsWith("oc_"))
-        throw new PluginToolError("\u53EA\u80FD\u4FEE\u6539\u7FA4\u804A\u7684\u4FE1\u606F\u3002");
-      await call("\u4FEE\u6539\u7FA4\u4FE1\u606F", () => deps.api.request("PUT", `/open-apis/im/v1/chats/${chatId}`, {
+        throw new PluginToolError("Only the info of a group chat can be changed.");
+      await call("update the chat info", () => deps.api.request("PUT", `/open-apis/im/v1/chats/${chatId}`, {
         body: { ...args.name !== undefined ? { name: args.name } : {}, ...args.description !== undefined ? { description: args.description } : {} }
       }));
       deps.forgetChat(chatId);
@@ -1597,7 +1597,7 @@ var src_default = definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

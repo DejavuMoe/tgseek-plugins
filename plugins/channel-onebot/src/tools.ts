@@ -25,12 +25,12 @@ export interface OneBotToolDeps {
 
 export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
   function ownInstance(ctx: ToolContext): void {
-    if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("这个工具只能在它所属的 QQ 机器人的会话里使用。");
+    if (ctx.chat.instanceId !== deps.instanceId) throw new PluginToolError("This tool only works in conversations of the QQ bot it belongs to.");
   }
 
   /** The current QQ group (scope `chat`). */
   function groupOf(ctx: ToolContext): number {
-    if (ctx.chat.type !== "chat" || !/^\d{5,12}$/.test(ctx.chat.chatId)) throw new PluginToolError("这个工具只能在 QQ 群里使用。");
+    if (ctx.chat.type !== "chat" || !/^\d{5,12}$/.test(ctx.chat.chatId)) throw new PluginToolError("This tool only works in QQ groups.");
     return Number(ctx.chat.chatId);
   }
 
@@ -38,7 +38,7 @@ export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
     try {
       return await deps.call<T>(action, params);
     } catch (err) {
-      throw new PluginToolError(`QQ 拒绝了${label}（${action}）：${err instanceof Error ? err.message : String(err)}`);
+      throw new PluginToolError(`QQ refused to ${label} (${action}): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -55,14 +55,14 @@ export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
       ownInstance(ctx);
       const groupId = groupOf(ctx);
       const id = args.message_id ?? ctx.turn?.replyToMessageId;
-      if (!id) throw new PluginToolError("请提供 message_id，或「回复」要设为精华的消息后再下达指令。");
+      if (!id) throw new PluginToolError("Provide message_id, or reply to the message to set as essence and ask again.");
       // Message ids are global to the account: make sure this one belongs to the current group.
-      const original = await act<{ group_id?: number | string; message_type?: string } | null>("读取消息", "get_msg", { message_id: Number(id) });
+      const original = await act<{ group_id?: number | string; message_type?: string } | null>("read the message", "get_msg", { message_id: Number(id) });
       if (!original || (original.group_id !== undefined && String(original.group_id) !== String(groupId)) || (original.message_type !== undefined && original.message_type !== "group")) {
-        throw new PluginToolError("只能处理当前群里的消息。");
+        throw new PluginToolError("Only messages of the current group can be handled.");
       }
-      if (args.action === "set") await act("设为精华", "set_essence_msg", { message_id: Number(id) });
-      else await act("移出精华", "delete_essence_msg", { message_id: Number(id) });
+      if (args.action === "set") await act("set the essence message", "set_essence_msg", { message_id: Number(id) });
+      else await act("remove the essence message", "delete_essence_msg", { message_id: Number(id) });
       return { ok: true, action: args.action === "set" ? "set" : "deleted", messageId: id };
     },
   });
@@ -82,14 +82,14 @@ export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
       ownInstance(ctx);
       const groupId = groupOf(ctx);
       if (args.target === "group_name") {
-        if (!args.value) throw new PluginToolError("群名不能为空。");
-        await act("修改群名", "set_group_name", { group_id: groupId, group_name: args.value });
+        if (!args.value) throw new PluginToolError("The group name cannot be empty.");
+        await act("rename the group", "set_group_name", { group_id: groupId, group_name: args.value });
         deps.rememberGroup(String(groupId), args.value);
         return { ok: true, target: "group_name", name: args.value };
       }
       const userId = args.user_id ?? ctx.turn?.replyToUserId;
-      if (!userId) throw new PluginToolError("请提供 user_id，或「回复」目标成员的消息后再下达指令。");
-      await act("修改群名片", "set_group_card", { group_id: groupId, user_id: Number(userId), card: args.value });
+      if (!userId) throw new PluginToolError("Provide user_id, or reply to the member's message and ask again.");
+      await act("set the group card", "set_group_card", { group_id: groupId, user_id: Number(userId), card: args.value });
       return { ok: true, target: "card", userId, card: args.value };
     },
   });
@@ -107,13 +107,13 @@ export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
       if (ctx.chat.type === "dm") {
         const peer = ctx.chat.chatId;
         const target = args.user_id ?? peer;
-        if (target !== peer && target !== deps.selfId()) throw new PluginToolError("私聊里只能戳当前聊天对象。");
+        if (target !== peer && target !== deps.selfId()) throw new PluginToolError("In a private chat, only the chat partner can be poked.");
         await pokeWith([["friend_poke", { user_id: Number(target) }], ["send_poke", { user_id: Number(target) }]]);
         return { ok: true, userId: target };
       }
       const groupId = groupOf(ctx);
       const target = args.user_id ?? ctx.turn?.replyToUserId;
-      if (!target) throw new PluginToolError("请提供 user_id，或「回复」要戳的成员的消息后再下达指令。");
+      if (!target) throw new PluginToolError("Provide user_id, or reply to the member's message to poke and ask again.");
       await pokeWith([["group_poke", { group_id: groupId, user_id: Number(target) }], ["send_poke", { group_id: groupId, user_id: Number(target) }]]);
       return { ok: true, userId: target };
     },
@@ -130,7 +130,7 @@ export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
         last = err;
       }
     }
-    throw new PluginToolError(`QQ 拒绝了戳一戳：${last instanceof Error ? last.message : String(last)}`);
+    throw new PluginToolError(`QQ refused the poke: ${last instanceof Error ? last.message : String(last)}`);
   }
 
   return [sendPoke, setEssence, setGroupCard];

@@ -59,12 +59,12 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
   /** Calls the instance's API for the conversation's own chat; platform refusals become tool errors. */
   async function call<T>(ctx: PluginToolContext, method: string, params: Record<string, unknown>): Promise<T> {
     if (ctx.chat.instanceId !== instanceId) {
-      throw new PluginToolError("这个工具只能在它所属的 Telegram 机器人的会话里使用。");
+      throw new PluginToolError("This tool only works in conversations of the Telegram bot it belongs to.");
     }
     try {
       return await api.call<T>(method, { chat_id: chatIdOf(ctx), ...params }, { signal: ctx.signal });
     } catch (err) {
-      if (err instanceof TelegramApiError) throw new PluginToolError(`Telegram 拒绝了 ${method}：${err.description}`);
+      if (err instanceof TelegramApiError) throw new PluginToolError(`Telegram refused ${method}: ${err.description}`);
       throw err;
     }
   }
@@ -131,8 +131,8 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     anyOf: ["mod"],
     scopes: ["chat"],
     async execute(args, ctx) {
-      if (args.sender_chat_id >= 0) throw new PluginToolError("sender_chat_id 必须是频道或群组的 id（负数）。");
-      if (String(args.sender_chat_id) === ctx.chat.chatId) throw new PluginToolError("不能封禁当前群组自己的身份（匿名管理员）。");
+      if (args.sender_chat_id >= 0) throw new PluginToolError("sender_chat_id must be the id of a channel or group (a negative number).");
+      if (String(args.sender_chat_id) === ctx.chat.chatId) throw new PluginToolError("Cannot ban the current group's own identity (anonymous admin).");
       await call<boolean>(ctx, args.action === "ban" ? "banChatSenderChat" : "unbanChatSenderChat", { sender_chat_id: args.sender_chat_id });
       return { ok: true, action: args.action, senderChatId: String(args.sender_chat_id) };
     },
@@ -150,7 +150,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     scopes: ["chat", "channel"],
     async execute(args, ctx) {
       if (args.title === undefined && args.description === undefined && !args.delete_photo) {
-        throw new PluginToolError("请至少提供 title、description 或 delete_photo 之一。");
+        throw new PluginToolError("Provide at least one of title, description or delete_photo.");
       }
       const changed: string[] = [];
       if (args.title !== undefined) {
@@ -183,7 +183,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     scopes: ["chat"],
     async execute(args, ctx) {
       const changes = Object.fromEntries(Object.entries(args).filter(([, v]) => typeof v === "boolean")) as TgChatPermissions;
-      if (!Object.keys(changes).length) throw new PluginToolError("请至少指定一项要修改的权限。");
+      if (!Object.keys(changes).length) throw new PluginToolError("Specify at least one permission to change.");
       const chat = await call<TgChatFull>(ctx, "getChat", {});
       const current: TgChatPermissions = chat.permissions
         ?? Object.fromEntries(PERMISSION_KEYS.map((key) => [key, key.startsWith("can_send") || key === "can_add_web_page_previews"]));
@@ -211,8 +211,8 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     async execute(args, ctx) {
       switch (args.action) {
         case "create": {
-          if (args.creates_join_request && args.member_limit !== undefined) throw new PluginToolError("需要审批的邀请链接不能设置 member_limit。");
-          if (args.expire_date !== undefined && args.expire_date * 1000 <= Date.now()) throw new PluginToolError("expire_date 必须是将来的时间（Unix 秒）。");
+          if (args.creates_join_request && args.member_limit !== undefined) throw new PluginToolError("An invite link that requires approval cannot have member_limit.");
+          if (args.expire_date !== undefined && args.expire_date * 1000 <= Date.now()) throw new PluginToolError("expire_date must be a time in the future (Unix seconds).");
           const link = await call<TgChatInviteLink>(ctx, "createChatInviteLink", {
             ...(args.name ? { name: args.name } : {}),
             ...(args.expire_date !== undefined ? { expire_date: args.expire_date } : {}),
@@ -223,7 +223,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
         }
         case "revoke": {
           if (!args.invite_link || !/^https:\/\/(?:t|telegram)\.me\/\S+$/.test(args.invite_link)) {
-            throw new PluginToolError("revoke 需要 invite_link（https://t.me/… 形式的邀请链接）。");
+            throw new PluginToolError("revoke requires invite_link (an invite link of the form https://t.me/…).");
           }
           const link = await call<TgChatInviteLink>(ctx, "revokeChatInviteLink", { invite_link: args.invite_link });
           return { ok: true, action: "revoke", inviteLink: link.invite_link, revoked: link.is_revoked ?? true };
@@ -249,8 +249,8 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     async execute(args, ctx) {
       if (args.action === "get_member_count") return { ok: true, memberCount: await call<number>(ctx, "getChatMemberCount", {}) };
       const target = args.user_id ?? (ctx.turn?.replyToUserId && /^\d{1,20}$/.test(ctx.turn.replyToUserId) ? Number(ctx.turn.replyToUserId) : undefined);
-      if (target === undefined) throw new PluginToolError("请提供 user_id，或「回复」那位管理员的消息后再下达指令。");
-      if (args.custom_title === undefined) throw new PluginToolError("set_title 需要 custom_title（空字符串表示清除头衔）。");
+      if (target === undefined) throw new PluginToolError("Provide user_id, or reply to that admin's message and ask again.");
+      if (args.custom_title === undefined) throw new PluginToolError("set_title requires custom_title (an empty string clears the title).");
       await call<boolean>(ctx, "setChatAdministratorCustomTitle", { user_id: target, custom_title: args.custom_title });
       return { ok: true, action: "set_title", userId: String(target), customTitle: args.custom_title };
     },
@@ -273,7 +273,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     scopes: ["chat"],
     async execute(args, ctx) {
       if (args.action === "create") {
-        if (!args.name) throw new PluginToolError("create 需要 name。");
+        if (!args.name) throw new PluginToolError("create requires name.");
         const topic = await call<TgForumTopic>(ctx, "createForumTopic", {
           name: args.name,
           ...(args.icon_color !== undefined ? { icon_color: args.icon_color } : {}),
@@ -282,10 +282,10 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
         return { ok: true, action: "create", topicId: String(topic.message_thread_id), name: topic.name };
       }
       const topicId = args.topic_id ?? (ctx.turn?.threadId && /^\d{1,20}$/.test(ctx.turn.threadId) ? Number(ctx.turn.threadId) : undefined);
-      if (topicId === undefined) throw new PluginToolError(`${args.action} 需要 topic_id，或在该话题里下达指令。`);
+      if (topicId === undefined) throw new PluginToolError(`${args.action} requires topic_id, or run the command inside that topic.`);
       switch (args.action) {
         case "edit":
-          if (args.name === undefined && args.icon_custom_emoji_id === undefined) throw new PluginToolError("edit 需要 name 或 icon_custom_emoji_id。");
+          if (args.name === undefined && args.icon_custom_emoji_id === undefined) throw new PluginToolError("edit requires name or icon_custom_emoji_id.");
           await call<boolean>(ctx, "editForumTopic", {
             message_thread_id: topicId,
             ...(args.name !== undefined ? { name: args.name } : {}),
@@ -322,7 +322,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
       if (!args.business_connection_id) {
-        throw new PluginToolError("Telegram 只允许通过已连接的 Business 账号发送清单，请提供 business_connection_id。");
+        throw new PluginToolError("Telegram only allows sending a checklist through a connected Business account. Provide business_connection_id.");
       }
       const sent = await call<TgMessage>(ctx, "sendChecklist", {
         business_connection_id: args.business_connection_id,

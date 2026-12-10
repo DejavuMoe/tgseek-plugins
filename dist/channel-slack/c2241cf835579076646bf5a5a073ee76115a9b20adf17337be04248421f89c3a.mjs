@@ -407,14 +407,14 @@ var SLACK_TOOL_NAMES = ["slack_set_channel_info"];
 function createSlackTools(deps) {
   function ownInstance(ctx) {
     if (ctx.chat.instanceId !== deps.instanceId)
-      throw new PluginToolError("\u8FD9\u4E2A\u5DE5\u5177\u53EA\u80FD\u5728\u5B83\u6240\u5C5E\u7684 Slack \u5E94\u7528\u7684\u4F1A\u8BDD\u91CC\u4F7F\u7528\u3002");
+      throw new PluginToolError("This tool only works in conversations of the Slack app it belongs to.");
   }
   async function call(method, params, signal) {
     try {
       await deps.api.call(method, params, signal);
     } catch (err) {
       if (err instanceof SlackApiError)
-        throw new PluginToolError(`Slack \u62D2\u7EDD\u4E86 ${method}\uFF1A${err.error}`);
+        throw new PluginToolError(`Slack refused ${method}: ${err.error}`);
       throw err;
     }
   }
@@ -430,10 +430,10 @@ function createSlackTools(deps) {
     async execute(args, ctx) {
       ownInstance(ctx);
       if (args.topic === undefined && args.purpose === undefined)
-        throw new PluginToolError("\u8BF7\u81F3\u5C11\u63D0\u4F9B topic \u6216 purpose\u3002");
+        throw new PluginToolError("Provide at least topic or purpose.");
       const channel = ctx.chat.chatId;
       if (!/^[CG][A-Z0-9]+$/.test(channel))
-        throw new PluginToolError("\u53EA\u80FD\u4FEE\u6539\u9891\u9053\u7684\u8BDD\u9898\u548C\u7528\u9014\u3002");
+        throw new PluginToolError("Only the topic and purpose of a channel can be changed.");
       if (args.topic !== undefined)
         await call("conversations.setTopic", { channel, topic: args.topic }, ctx.signal);
       if (args.purpose !== undefined)
@@ -1208,7 +1208,7 @@ var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.0.0",
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

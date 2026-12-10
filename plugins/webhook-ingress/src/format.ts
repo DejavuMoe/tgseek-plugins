@@ -113,10 +113,10 @@ export function formatWebhookPayload(
   const markdown = lines.join("\n");
 
   const ctxLines = [
-    `标题: ${title}`,
-    ...(status ? [`状态: ${status}`] : []),
-    ...(url ? [`链接: ${url}`] : []),
-    `内容:\n${clippedBody}`,
+    `Title: ${title}`,
+    ...(status ? [`Status: ${status}`] : []),
+    ...(url ? [`Link: ${url}`] : []),
+    `Body:\n${clippedBody}`,
   ];
   const goalContext = ctxLines.join("\n").slice(0, 3800);
   const preview = `${title}${status ? ` [${status}]` : ""}: ${clippedBody.replace(/\s+/g, " ").slice(0, 140)}`;

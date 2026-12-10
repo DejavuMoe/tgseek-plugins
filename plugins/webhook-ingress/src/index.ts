@@ -41,7 +41,7 @@ const configSchema = z.object({
 
 function requireOwner(ctx: ToolContext): void {
   if (!ctx.caller.isOwner) {
-    throw new PluginToolError("只有机器人所有者可以管理入站 Webhook。");
+    throw new PluginToolError("Only the bot owner can manage inbound webhooks.");
   }
 }
 
@@ -85,7 +85,7 @@ export default definePlugin({
   id: "webhook-ingress",
   name: "Webhook Ingress",
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
-  version: "1.0.0",
+  version: "1.0.1",
   risk: "standard",
   category: "utility",
   permissions: {
@@ -212,7 +212,7 @@ export default definePlugin({
         const endpoints = loadEndpoints();
         const existing = endpoints[args.id];
         if (!existing && Object.keys(endpoints).length >= MAX_ENDPOINTS) {
-          throw new PluginToolError(`最多只能创建 ${MAX_ENDPOINTS} 个入站 Webhook 端点。`);
+          throw new PluginToolError(`At most ${MAX_ENDPOINTS} inbound webhook endpoints can be created.`);
         }
 
         const mode = args.mode;
@@ -247,8 +247,8 @@ export default definePlugin({
           dedupWindowSec: next.dedupWindowSec,
           secret: (!existing || args.rotateSecret) ? secret : maskSecret(secret),
           note: (!existing || args.rotateSecret)
-            ? "请妥善保存该密钥，后续 webhook_list 仅显示脱敏前缀。"
-            : "沿用已有密钥（如需轮换请传 rotateSecret: true）。",
+            ? "Store this secret safely; webhook_list will only show a masked prefix from now on."
+            : "The existing secret is kept (pass rotateSecret: true to rotate it).",
         };
       },
     }));

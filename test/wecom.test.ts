@@ -392,7 +392,7 @@ describe("SDK v2.1: files, media and native tools", () => {
     });
     await run({ title: "提醒" }, toolCtx("ann"));
     expect(frames("aibot_send_msg")[0].body).toMatchObject({ chatid: "ann", chat_type: 1, msgtype: "template_card", template_card: { card_type: "text_notice", card_action: { type: 0 } } });
-    await expect(run({ title: "x" }, toolCtx("ann", { instanceId: "other" }))).rejects.toThrow(/所属/);
+    await expect(run({ title: "x" }, toolCtx("ann", { instanceId: "other" }))).rejects.toThrow(/it belongs to/);
   });
 
   test("app: inbound voice and video media download through media/get", async () => {
