@@ -139,6 +139,19 @@ class Inbound {
     }
   }
 }
+var MAX_REACTIONS = 20;
+var MAX_REACTION_CHARS = 64;
+function reactionList(names) {
+  const out = [];
+  for (const name of names) {
+    if (typeof name !== "string" || !name || name.length > MAX_REACTION_CHARS || out.includes(name))
+      continue;
+    out.push(name);
+    if (out.length === MAX_REACTIONS)
+      break;
+  }
+  return out;
+}
 
 // plugins/channel-telegram/src/api.ts
 var TELEGRAM_API = "https://api.telegram.org";
@@ -243,6 +256,7 @@ var UPDATE_TYPES = [
   "chat_member",
   "my_chat_member",
   "chat_join_request",
+  "message_reaction",
   "stopped_message_generation"
 ];
 var MEDIA_METHODS = {
@@ -488,6 +502,32 @@ function actionEvent(query, ctx) {
     timestampMs: Date.now()
   };
 }
+function reactionEmoji(list) {
+  return reactionList((list ?? []).flatMap((r) => r.type === "emoji" && typeof r.emoji === "string" ? [r.emoji] : []));
+}
+function reactionEvent(update, ctx) {
+  const user = update.user;
+  if (!user || update.actor_chat || user.id === ctx.me.id)
+    return null;
+  const before = reactionEmoji(update.old_reaction);
+  const current = reactionEmoji(update.new_reaction);
+  const added = current.filter((e) => !before.includes(e));
+  const removed = before.filter((e) => !current.includes(e));
+  if (!added.length && !removed.length)
+    return null;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "telegram",
+    chatId: String(update.chat.id),
+    chatType: chatTypeOf(update.chat),
+    messageId: String(update.message_id),
+    user: senderOf(user),
+    current,
+    added,
+    removed,
+    timestampMs: update.date * 1000
+  };
+}
 function normalizeUpdate(update, ctx) {
   if (update.stopped_message_generation)
     return [];
@@ -502,6 +542,10 @@ function normalizeUpdate(update, ctx) {
   if (update.callback_query) {
     const action = actionEvent(update.callback_query, ctx);
     return action ? [{ type: "action", action }] : [];
+  }
+  if (update.message_reaction) {
+    const reaction = reactionEvent(update.message_reaction, ctx);
+    return reaction ? [{ type: "reaction", reaction }] : [];
   }
   if (update.chat_member)
     return [{ type: "member", event: memberEvent(update.chat_member, ctx, false) }];
@@ -1471,7 +1515,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -112,12 +112,24 @@ export interface SlackMemberEvent {
   event_ts?: string;
 }
 
+/** `reaction_added` / `reaction_removed` (scope `reactions:read`). */
+export interface SlackReactionEvent {
+  type: "reaction_added" | "reaction_removed";
+  user: string;
+  /** The emoji name without colons (`+1`, `thumbsup`), with `::skin-tone-N` for a skin tone. */
+  reaction: string;
+  item_user?: string;
+  /** A `message` item names its channel and ts; `file` and `file_comment` items are not messages. */
+  item: { type: string; channel?: string; ts?: string; channel_type?: string };
+  event_ts?: string;
+}
+
 export interface SlackEventCallback {
   type: "event_callback";
   team_id?: string;
   event_id?: string;
   event_time?: number;
-  event: SlackMessageEvent | SlackMemberEvent | { type: string };
+  event: SlackMessageEvent | SlackMemberEvent | SlackReactionEvent | { type: string };
 }
 
 export interface SlackBlockActions {

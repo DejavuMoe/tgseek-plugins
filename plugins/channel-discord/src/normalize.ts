@@ -3,8 +3,11 @@
  * a thread (or forum post) is a `threadId` inside its parent channel; a DM's
  * chat id is the peer's user id (tgseek's DM rule).
  */
-import type { ChatType, InboundAction, InboundAttachment, InboundAttachmentKind, InboundImage, InboundMessage, InboundReplyTarget, InboundSender } from "@tgseek/sdk";
-import { isThread, type DAttachment, type DChannel, type DInteraction, type DMessage, type DUser } from "./rest.ts";
+import type {
+  ChatType, InboundAction, InboundAttachment, InboundAttachmentKind, InboundImage, InboundMessage, InboundReaction, InboundReplyTarget, InboundSender,
+} from "@tgseek/sdk";
+import { reactionList } from "../../../lib/common.ts";
+import { isThread, type DAttachment, type DChannel, type DInteraction, type DMessage, type DReactionEvent, type DUser } from "./rest.ts";
 
 export interface DiscordNormalizeContext {
   instanceId: string;
@@ -153,6 +156,33 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
     ...(attachments.length ? { attachments } : {}),
     timestampMs: Date.parse((edit && msg.edited_timestamp) || msg.timestamp) || Date.now(),
     raw: msg,
+  };
+}
+
+/**
+ * A reaction added or removed: a unicode emoji as its character, a custom one
+ * by its name. Null for the bot's own reactions and for custom emoji whose
+ * name Discord no longer knows. The place follows `normalizeMessage`.
+ */
+export function normalizeReaction(event: DReactionEvent, add: boolean, ctx: DiscordNormalizeContext): InboundReaction | null {
+  const name = event.emoji?.name;
+  if (!event.user_id || !event.channel_id || !event.message_id || event.user_id === ctx.selfId || !name) return null;
+  const dm = !event.guild_id && ctx.channel(event.channel_id)?.type !== 3;
+  const place = dm ? { chatId: event.user_id, chatType: "private" as const } : placeOf(event.channel_id, ctx, event.guild_id);
+  // Only an add inside a server says who the user is; otherwise the id stands in for the name.
+  const user = event.member?.user;
+  const emoji = reactionList([name]);
+  if (!emoji.length) return null;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "discord",
+    chatId: place.chatId,
+    chatType: place.chatType,
+    messageId: event.message_id,
+    user: user?.id === event.user_id ? senderOf(user, event.member?.nick) : { id: event.user_id, name: event.user_id, isBot: false, kind: "user" },
+    added: add ? emoji : [],
+    removed: add ? [] : emoji,
+    timestampMs: Date.now(),
   };
 }
 

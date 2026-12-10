@@ -129,6 +129,56 @@ describe("normalization", () => {
   });
 });
 
+describe("message reactions", () => {
+  const ann = { id: 5, is_bot: false, first_name: "Ann", username: "ann" };
+  const group = { id: -1001234, type: "supergroup", title: "Lab" };
+  const emoji = (e: string) => ({ type: "emoji", emoji: e });
+  const reaction = (over: Record<string, unknown>) =>
+    normalizeUpdate({ update_id: 50, message_reaction: { chat: group, message_id: 77, user: ann, date: 1_700_000_000, old_reaction: [], new_reaction: [], ...over } } as any, ctx);
+
+  test("an added reaction: ids as for messages, current, added and removed", () => {
+    const [event] = reaction({ old_reaction: [emoji("🔥")], new_reaction: [emoji("🔥"), emoji("👍"), { type: "custom_emoji", custom_emoji_id: "5368" }, { type: "paid" }] });
+    expect(event).toEqual({
+      type: "reaction",
+      reaction: {
+        instanceId: "inst1", platform: "telegram", chatId: "-1001234", chatType: "group", messageId: "77",
+        user: { id: "5", name: "Ann", username: "ann", isBot: false, kind: "user" },
+        current: ["🔥", "👍"], added: ["👍"], removed: [], timestampMs: 1_700_000_000_000,
+      },
+    });
+  });
+
+  test("a removed or replaced reaction in a private chat", () => {
+    const [event] = reaction({ chat: { id: 5, type: "private", first_name: "Ann" }, old_reaction: [emoji("👍")], new_reaction: [emoji("👎")] });
+    expect(event).toMatchObject({ type: "reaction", reaction: { chatId: "5", chatType: "private", user: { id: "5" }, current: ["👎"], added: ["👎"], removed: ["👍"] } });
+    const [cleared] = reaction({ old_reaction: [emoji("👍")], new_reaction: [] });
+    expect(cleared).toMatchObject({ reaction: { current: [], added: [], removed: ["👍"] } });
+  });
+
+  test("anonymous administrators, missing users, the bot itself and custom-only changes are not delivered", () => {
+    expect(reaction({ user: undefined, actor_chat: group, new_reaction: [emoji("👍")] })).toEqual([]);
+    expect(reaction({ user: undefined, new_reaction: [emoji("👍")] })).toEqual([]);
+    expect(reaction({ user: ME, new_reaction: [emoji("👍")] })).toEqual([]);
+    expect(reaction({ new_reaction: [{ type: "custom_emoji", custom_emoji_id: "5368" }] })).toEqual([]);
+    // `message_reaction_count` (anonymous counts) carries no user and is ignored.
+    expect(normalizeUpdate({ update_id: 51, message_reaction_count: { chat: group, message_id: 77, date: 1, reactions: [] } } as any, ctx)).toEqual([]);
+  });
+
+  test("polling and webhook both ask Telegram for message_reaction updates", async () => {
+    const polling = setup({}, { getUpdates: async () => { await Bun.sleep(20); return { ok: true, result: [] }; } });
+    await polling.adapter.start(() => undefined);
+    const poll = await until(() => polling.h.callsTo("/getUpdates")[0]);
+    expect(poll.body.allowed_updates).toContain("message_reaction");
+    expect(poll.body.allowed_updates).not.toContain("message_reaction_count");
+    await polling.adapter.stop();
+
+    const hook = setup({ mode: "webhook", publicUrl: "https://bot.example.com" });
+    await hook.adapter.start(() => undefined);
+    expect(hook.h.callsTo("/setWebhook")[0]!.body.allowed_updates).toContain("message_reaction");
+    await hook.adapter.stop();
+  });
+});
+
 describe("webhook", () => {
   test("setWebhook uses the configured secret and the header is enforced", async () => {
     const { h, adapter } = setup({ mode: "webhook", publicUrl: "https://bot.example.com", webhookSecret: "hook" });
@@ -644,14 +694,14 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.0.1");
+    expect(manifest.version).toBe("2.1.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.0.1");
-    expect(item.minCoreVersion).toBe("0.5.0");
+    expect(item.version).toBe("2.1.0");
+    expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
     mod.default.setup({ channel: (d: unknown) => drivers.push(d) });

@@ -294,6 +294,21 @@ export class Inbound {
   }
 }
 
+/** Most reactions one inbound reaction event carries, and the longest one (the core's limits). */
+export const MAX_REACTIONS = 20;
+export const MAX_REACTION_CHARS = 64;
+
+/** Reactions as an inbound event lists them: deduplicated, without empty or over-long names, at most `MAX_REACTIONS`. */
+export function reactionList(names: Iterable<string>): string[] {
+  const out: string[] = [];
+  for (const name of names) {
+    if (typeof name !== "string" || !name || name.length > MAX_REACTION_CHARS || out.includes(name)) continue;
+    out.push(name);
+    if (out.length === MAX_REACTIONS) break;
+  }
+  return out;
+}
+
 /** Counts button rows/columns the way every platform limits them. */
 export function flatButtons(rows: ButtonRows | undefined): Array<{ text: string; data?: string; url?: string; row: number }> {
   const out: Array<{ text: string; data?: string; url?: string; row: number }> = [];

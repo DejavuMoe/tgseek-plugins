@@ -119,6 +119,29 @@ describe("events and interactivity webhook", () => {
     expect(h.callsTo("chat.postEphemeral")[0]!.body).toMatchObject({ channel: "C1", user: "U1", text: "通过 &lt;ok&gt;", thread_ts: "1.1" });
   });
 
+  test("reaction_added / reaction_removed on messages: ts ids, DMs, skin tones; files and the bot's own are ignored", async () => {
+    const { h, adapter } = setup({ mode: "events", signingSecret: "sign" });
+    await adapter.start(async (e) => void h.events.push(e));
+    // The id a reaction names is the ts `send` returned for the bot's reply.
+    const sent = await adapter.port.send("C1", { text: "answer", format: "markdown" }, { threadId: "1699999999.000001" });
+    const post = async (event: Record<string, unknown>, id: string) =>
+      adapter.handleWebhook!(await signed(JSON.stringify({ type: "event_callback", event_id: id, event: { event_ts: "1700000100.000200", ...event } })));
+    await post({ type: "reaction_added", user: "U1", reaction: "+1::skin-tone-2", item_user: "UBOT", item: { type: "message", channel: "C1", ts: sent } }, "R1");
+    await post({ type: "reaction_removed", user: "U1", reaction: "-1", item_user: "UBOT", item: { type: "message", channel: "D9", ts: "1700000050.000300", channel_type: "im" } }, "R2");
+    await post({ type: "reaction_added", user: "U1", reaction: "thumbsup", item: { type: "file", file: "F1" } }, "R3");
+    await post({ type: "reaction_added", user: "UBOT", reaction: "eyes", item: { type: "message", channel: "C1", ts: sent } }, "R4");
+    await until(() => h.events.length >= 2);
+    await Bun.sleep(20);
+    expect(h.events).toHaveLength(2);
+    const [add, remove] = h.events;
+    expect(add).toEqual({ type: "reaction", reaction: {
+      instanceId: "inst1", platform: "slack", chatId: "C1", chatType: "group", messageId: sent,
+      user: { id: "U1", name: "Ann", username: "ann", isBot: false, kind: "user" }, added: ["+1"], removed: [], timestampMs: 1_700_000_100_000,
+    } });
+    // A DM's chat id is the peer's user id.
+    expect(remove).toMatchObject({ type: "reaction", reaction: { chatId: "U1", chatType: "private", messageId: "1700000050.000300", added: [], removed: ["-1"] } });
+  });
+
   test("member_joined_channel → join event; a banned member is removed again", async () => {
     const { h, adapter } = setup({ mode: "events", signingSecret: "sign" });
     await adapter.start(async (e) => void h.events.push(e));

@@ -28,8 +28,11 @@ import {
 } from "@tgseek/sdk";
 import { DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
 import { DiscordGateway } from "./gateway.ts";
-import { displayName, normalizeInteraction, normalizeMessage, type DiscordNormalizeContext } from "./normalize.ts";
-import { CHANNEL, DiscordApiError, DiscordRest, INTENT, PERM, type DAttachment, type DChannel, type DGuild, type DInteraction, type DMember, type DMessage, type DRole, type DUser } from "./rest.ts";
+import { displayName, normalizeInteraction, normalizeMessage, normalizeReaction, type DiscordNormalizeContext } from "./normalize.ts";
+import {
+  CHANNEL, DiscordApiError, DiscordRest, INTENT, PERM,
+  type DAttachment, type DChannel, type DGuild, type DInteraction, type DMember, type DMessage, type DReactionEvent, type DRole, type DUser,
+} from "./rest.ts";
 import { createDiscordTools, DISCORD_TOOL_NAMES } from "./tools.ts";
 
 export { DISCORD_TOOL_NAMES } from "./tools.ts";
@@ -130,6 +133,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
   let aliasSeq = 0;
 
   const intents = INTENT.GUILDS | INTENT.GUILD_MESSAGES | INTENT.DIRECT_MESSAGES | INTENT.GUILD_MODERATION
+    | INTENT.GUILD_MESSAGE_REACTIONS | INTENT.DIRECT_MESSAGE_REACTIONS
     | (config.memberIntent ? INTENT.GUILD_MEMBERS : 0) | (config.messageContentIntent ? INTENT.MESSAGE_CONTENT : 0);
 
   const previews = new DraftPreviews(DRAFT_INTERVAL_MS, async (_chatId, preview) => {
@@ -344,6 +348,15 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
         messageChannel.set(msg.id, msg.channel_id);
         const message = normalizeMessage(msg, normalizeCtx(), type === "MESSAGE_UPDATE");
         if (message) await inbound.emit({ type: "message", message });
+        return;
+      }
+      case "MESSAGE_REACTION_ADD":
+      case "MESSAGE_REACTION_REMOVE": {
+        const d = data as DReactionEvent;
+        // A thread unknown to the cache must resolve to its parent channel, as for messages.
+        if (d.guild_id && d.channel_id && !channels.has(d.channel_id)) await resolveChannel(d.channel_id).catch(() => undefined);
+        const reaction = normalizeReaction(d, type === "MESSAGE_REACTION_ADD", normalizeCtx());
+        if (reaction) await inbound.emit({ type: "reaction", reaction });
         return;
       }
       case "GUILD_MEMBER_ADD": {
@@ -794,7 +807,7 @@ export default definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.0.1",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -6,7 +6,7 @@ import type { ChannelHttp } from "@tgseek/sdk";
 import { errorMessage, sleep } from "../../../lib/common.ts";
 
 export const DISCORD_API = "https://discord.com/api/v10";
-const USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 2.0.0)";
+const USER_AGENT = "DiscordBot (https://github.com/DejavuMoe/tgseek-plugins, 2.1.0)";
 
 export class DiscordApiError extends Error {
   override name = "DiscordApiError";
@@ -174,6 +174,19 @@ export interface DInteraction {
   data?: { custom_id?: string; component_type?: number };
 }
 
+/** `MESSAGE_REACTION_ADD` / `MESSAGE_REACTION_REMOVE` (`member` only on an add inside a server). */
+export interface DReactionEvent {
+  user_id: string;
+  channel_id: string;
+  message_id: string;
+  guild_id?: string;
+  member?: DMember;
+  /** A unicode emoji has only a name (the character); a custom one has an id, and its name may be null. */
+  emoji: { id?: string | null; name?: string | null; animated?: boolean };
+  burst?: boolean;
+  type?: number;
+}
+
 /** Channel types (subset). */
 export const CHANNEL = {
   GUILD_TEXT: 0, DM: 1, GUILD_VOICE: 2, GROUP_DM: 3, GUILD_CATEGORY: 4, GUILD_ANNOUNCEMENT: 5,
@@ -208,6 +221,10 @@ export const INTENT = {
   GUILD_MEMBERS: 1 << 1,
   GUILD_MODERATION: 1 << 2,
   GUILD_MESSAGES: 1 << 9,
+  /** Not privileged: `MESSAGE_REACTION_ADD` / `MESSAGE_REACTION_REMOVE` in servers. */
+  GUILD_MESSAGE_REACTIONS: 1 << 10,
   DIRECT_MESSAGES: 1 << 12,
+  /** Not privileged: the same events in direct messages. */
+  DIRECT_MESSAGE_REACTIONS: 1 << 13,
   MESSAGE_CONTENT: 1 << 15,
 } as const;

@@ -12,11 +12,15 @@ import type {
   InboundImage,
   InboundMemberEvent,
   InboundMessage,
+  InboundReaction,
   InboundReplyTarget,
   InboundSender,
   MessageKind,
 } from "@tgseek/sdk";
-import type { TgCallbackQuery, TgChat, TgChatMember, TgChatMemberUpdated, TgEntity, TgMessage, TgUpdate, TgUser } from "./api.ts";
+import { reactionList } from "../../../lib/common.ts";
+import type {
+  TgCallbackQuery, TgChat, TgChatMember, TgChatMemberUpdated, TgEntity, TgMessage, TgMessageReactionUpdated, TgReactionType, TgUpdate, TgUser,
+} from "./api.ts";
 
 export interface NormalizeContext {
   instanceId: string;
@@ -279,6 +283,38 @@ export function actionEvent(query: TgCallbackQuery, ctx: NormalizeContext): Inbo
   };
 }
 
+/** The emoji of plain emoji reactions; custom emoji and paid reactions have none and are left out. */
+function reactionEmoji(list: TgReactionType[] | undefined): string[] {
+  return reactionList((list ?? []).flatMap((r) => (r.type === "emoji" && typeof r.emoji === "string" ? [r.emoji] : [])));
+}
+
+/**
+ * A user's reaction change. Null for anonymous administrators (`actor_chat`),
+ * updates without a user, the bot's own account, and changes that touch only
+ * custom emoji or paid reactions.
+ */
+export function reactionEvent(update: TgMessageReactionUpdated, ctx: NormalizeContext): InboundReaction | null {
+  const user = update.user;
+  if (!user || update.actor_chat || user.id === ctx.me.id) return null;
+  const before = reactionEmoji(update.old_reaction);
+  const current = reactionEmoji(update.new_reaction);
+  const added = current.filter((e) => !before.includes(e));
+  const removed = before.filter((e) => !current.includes(e));
+  if (!added.length && !removed.length) return null;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "telegram",
+    chatId: String(update.chat.id),
+    chatType: chatTypeOf(update.chat),
+    messageId: String(update.message_id),
+    user: senderOf(user),
+    current,
+    added,
+    removed,
+    timestampMs: update.date * 1000,
+  };
+}
+
 /** Every inbound event one update carries (usually one). */
 export function normalizeUpdate(update: TgUpdate, ctx: NormalizeContext): InboundEvent[] {
   // `stopped_message_generation` is handled by the draft streamer; it carries no core event.
@@ -294,6 +330,10 @@ export function normalizeUpdate(update: TgUpdate, ctx: NormalizeContext): Inboun
   if (update.callback_query) {
     const action = actionEvent(update.callback_query, ctx);
     return action ? [{ type: "action", action }] : [];
+  }
+  if (update.message_reaction) {
+    const reaction = reactionEvent(update.message_reaction, ctx);
+    return reaction ? [{ type: "reaction", reaction }] : [];
   }
   if (update.chat_member) return [{ type: "member", event: memberEvent(update.chat_member, ctx, false) }];
   if (update.my_chat_member) return [{ type: "member", event: memberEvent(update.my_chat_member, ctx, true) }];
