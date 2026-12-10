@@ -275,36 +275,6 @@
       "bundleSha256": "67e149b80ccae7e9eb3f4d4ef2fc35bf844ebb5919e949edf69c20345bcfeeef"
     },
     {
-      "id": "chat-notes",
-      "kind": "plugin",
-      "schemaVersion": 2,
-      "version": "2.0.0",
-      "risk": "safe",
-      "category": "productivity",
-      "minCoreVersion": "0.4.0",
-      "name": "Chat Notes",
-      "description": "Add, list and clear short notes scoped to the current conversation.",
-      "author": "DejavuMoe",
-      "permissions": {
-        "channel": [],
-        "tools": [
-          "notes_add",
-          "notes_clear",
-          "notes_list"
-        ],
-        "storage": [
-          "chat"
-        ],
-        "network": [],
-        "secrets": [],
-        "automation": []
-      },
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/chat-notes/plugin.json",
-      "sha256": "7094c2364472ca6122ea362d0845c3e4d4235b3d6e017a015954156a77eb6f89",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/chat-notes/45cb9f10811d38dcf3972a79ad859d1de2bb479f5b4e7619e2671d65f322e4f1.mjs",
-      "bundleSha256": "45cb9f10811d38dcf3972a79ad859d1de2bb479f5b4e7619e2671d65f322e4f1"
-    },
-    {
       "id": "github-watch",
       "kind": "plugin",
       "schemaVersion": 2,
@@ -421,33 +391,6 @@
       "bundleSha256": "0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88"
     },
     {
-      "id": "web-toolkit",
-      "kind": "plugin",
-      "schemaVersion": 2,
-      "version": "2.0.0",
-      "risk": "safe",
-      "category": "utility",
-      "minCoreVersion": "0.4.0",
-      "name": "Web Toolkit",
-      "description": "Extract JSON fields and format timestamps in an IANA time zone.",
-      "author": "DejavuMoe",
-      "permissions": {
-        "channel": [],
-        "tools": [
-          "json_extract",
-          "timezone_format"
-        ],
-        "storage": [],
-        "network": [],
-        "secrets": [],
-        "automation": []
-      },
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/web-toolkit/plugin.json",
-      "sha256": "f251cf43c74869e177cbe965df04d9ab637746248e97e792c9314a3309153b33",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/web-toolkit/a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074.mjs",
-      "bundleSha256": "a1b3d575d3a394c2e220643d727896cfac651576f3269cf03cfe8668fdb5c074"
-    },
-    {
       "id": "webhook-ingress",
       "kind": "plugin",
       "schemaVersion": 2,
@@ -480,62 +423,38 @@
       "sha256": "6272124bc86f89d59cebd3af0b96206e3b0e1efbf9b1b20f31425e19e2b07c5a",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/8a0868e3f72eab6206ccfbb63ec143b881966e7d1303f2b53aaac9f15d3b861b.mjs",
       "bundleSha256": "8a0868e3f72eab6206ccfbb63ec143b881966e7d1303f2b53aaac9f15d3b861b"
+    }
+  ],
+  "retired": [
+    {
+      "id": "chat-notes",
+      "kind": "plugin",
+      "reason": "discontinued"
+    },
+    {
+      "id": "web-toolkit",
+      "kind": "plugin",
+      "reason": "discontinued"
     },
     {
       "id": "code-review",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Code Review",
-      "description": "Review a code change for correctness, security, edge cases, and maintainability. Return actionable findings ranked by severity.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/code-review/SKILL.md",
-      "skillSha256": "e42dae82c276c239b355d8f8127ab7afc8b95965492c538beda79d12a583e69f"
+      "reason": "discontinued"
     },
     {
       "id": "daily-briefing",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Daily Briefing",
-      "description": "Turn the available group or channel conversation into a concise daily briefing with decisions, blockers, and action items.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/daily-briefing/SKILL.md",
-      "skillSha256": "7d8f820e9acb54bcee3244003950783c87df57d4e627f0998298ba7cb90eac8b"
+      "reason": "discontinued"
     },
     {
       "id": "log-triage",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Log Triage",
-      "description": "Triage incidents from logs and stack traces. Establish the likely cause, scope of impact, and the lowest-risk recovery step.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/log-triage/SKILL.md",
-      "skillSha256": "2ffd27ef42e304401da5fe954fcd06898f80e81f24e41e0c1dc9fdf08859205a"
+      "reason": "discontinued"
     },
     {
       "id": "tech-translator",
       "kind": "skill",
-      "schemaVersion": 2,
-      "name": "Tech Translator",
-      "description": "Translate technical text between English and Simplified Chinese while preserving identifiers, CLI flags, formatting, and terminology.",
-      "version": "1.0.0",
-      "minCoreVersion": "0.4.2",
-      "risk": "safe",
-      "category": "productivity",
-      "author": "DejavuMoe",
-      "skillUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/skills/tech-translator/SKILL.md",
-      "skillSha256": "6e7889952819f0ca21f9a9aefb1ebbb84c682bb4decd61ab2ecf9caaa93e56f8"
+      "reason": "discontinued"
     }
   ]
 }

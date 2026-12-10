@@ -1,49 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import chatNotes from "../plugins/chat-notes/src/index.ts";
-import webToolkit from "../plugins/web-toolkit/src/index.ts";
 import { parseFeed, rssWatch } from "../plugins/rss-watch/src/index.ts";
 import { parseReleases, releaseWatch } from "../plugins/release-watch/src/index.ts";
-import { PlaybookAbortError, PluginToolError } from "./sdk-mock.ts";
-
-function tools(plugin: any, config: Record<string, unknown> = {}) {
-  const out = new Map<string, any>();
-  plugin.setup({ id: plugin.id, config, timeZone: "UTC", log: { debug() {}, info() {}, warn() {}, error() {} }, tool: (t: any) => out.set(t.name, t), playbook() {}, channel() {} });
-  return out;
-}
-
-function memoryStorage() {
-  const map = new Map<string, unknown>();
-  return {
-    get: (k: string) => structuredClone(map.get(k)),
-    set: (k: string, v: unknown) => void map.set(k, structuredClone(v)),
-    delete: (k: string) => map.delete(k),
-    keys: () => [...map.keys()],
-  };
-}
-
-describe("chat-notes", () => {
-  test("add, list (newest first), cap and clear", async () => {
-    const t = tools(chatNotes, { maxNotes: 2 });
-    const ctx = { storage: memoryStorage(), caller: { name: "Ann" }, chat: { scopeKey: "inst1:chat:1" } };
-    for (const text of ["a", "b", "c"]) await t.get("notes_add").execute(t.get("notes_add").schema.parse({ text }), ctx);
-    const listed = await t.get("notes_list").execute(t.get("notes_list").schema.parse({}), ctx);
-    expect(listed.total).toBe(2);
-    expect(listed.notes.map((n: any) => n.text)).toEqual(["c", "b"]);
-    expect(await t.get("notes_clear").execute({ confirm: true }, ctx)).toEqual({ cleared: true });
-    await expect(t.get("notes_clear").execute({ confirm: true }, ctx)).rejects.toBeInstanceOf(PluginToolError);
-    expect(t.get("notes_clear").anyOf).toEqual(["mod"]);
-  });
-});
-
-describe("web-toolkit", () => {
-  test("json_extract and timezone_format", async () => {
-    const t = tools(webToolkit);
-    expect(await t.get("json_extract").execute({ json: '{"a":{"b":[1,{"c":2}]}}', path: "a.b.1.c" })).toEqual({ found: true, value: 2 });
-    expect(await t.get("json_extract").execute({ json: '{"a":1}', path: "a.__proto__" })).toEqual({ found: false });
-    expect(await t.get("timezone_format").execute({ timestamp: 0, timeZone: "Asia/Shanghai" })).toBe("1970-01-01 08:00:00");
-    expect(t.get("timezone_format").schema.safeParse({ timestamp: 0, timeZone: "Mars/Base" }).success).toBe(false);
-  });
-});
+import { PlaybookAbortError } from "./sdk-mock.ts";
 
 const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog &amp; News</title>
 <item><title><![CDATA[First <b>post</b>]]></title><link>https://example.com/1</link><guid>id-1</guid><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item>

@@ -11,7 +11,8 @@ Open **Extensions → Marketplace** in the tgseek Web Admin Console to browse an
 
 - `plugins/<id>/plugin.json` — plugin manifest. `schemaVersion: 2` marks a v0.4.0 TypeScript ESM plugin; `schemaVersion: 1` is a legacy declarative manifest (still indexed during the transition).
 - `plugins/<id>/src/index.ts` — v2 plugin source (the manifest `entry`). Import only `@tgseek/sdk`, `cordis`, `zod` and your own files; native `.node` addons are rejected.
-- `skills/<id>/SKILL.md` — curated `SKILL.md` skill packs (`kind: "skill"`, `schemaVersion: 2`), indexed with SHA-256 into `marketplace.json` for one-click install on tgseek `v0.4.2+`.
+- `skills/<id>/SKILL.md` — `SKILL.md` skill packs (`kind: "skill"`, `schemaVersion: 2`), indexed with SHA-256 into `marketplace.json` for one-click install on tgseek `v0.4.2+`. The catalog holds none at the moment (see [Retired items](#retired-items)).
+- `retired.json` — items that are no longer maintained. The build copies the list into `marketplace.json` as `retired`.
 - `dist/<id>/<sha256>.mjs` — content-addressed ESM bundles built from v2 plugins. Committed; never edit by hand.
 - `marketplace.json` — generated catalog (index `schemaVersion: 2`). Each item carries the SHA-256 of its manifest, and v2 items also `bundleUrl` / `bundleSha256`.
 - `scripts/schema.ts` — the v2 `plugin.json` contract; `scripts/build-plugins.ts` — build and index pipeline.
@@ -29,16 +30,11 @@ Open **Extensions → Marketplace** in the tgseek Web Admin Console to browse an
 | `channel-onebot` | channel | OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp): forward WebSocket, reverse WebSocket (token checked) or HTTP POST (HMAC-SHA1 `X-Signature`); numbered replies for buttons; join verification; `set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`; CQ and segment images; reply context. |
 | `channel-wecom` | channel | WeCom (企业微信): AI Bot WebSocket long connection (`wss://openws.work.weixin.qq.com`, streaming `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg`, AES-256-CBC image decryption) or Self-built App encrypted XML webhook + REST API (`qyapi.weixin.qq.com`). |
 | `channel-weixin` | channel | Personal WeChat (微信 ClawBot) via Tencent official iLink Bot API (`ilinkai.weixin.qq.com`): inline QR code binding in the Web Admin Console, HTTP long polling (`getupdates`), `context_token` replies, typing indicator and AES-128-ECB encrypted images. |
-| `chat-notes` | tools | Per-chat notes (`notes_add`, `notes_list`, `notes_clear`). |
-| `web-toolkit` | tools | `json_extract` and `timezone_format`. |
 | `github-watch` | playbook | GitHub security alerts with optional AI triage. |
 | `http-json-watch` | playbook | Watches a JSON value of any HTTP API. |
 | `release-watch` | playbook | New releases of a GitHub repository. |
 | `rss-watch` | playbook | New entries of an RSS or Atom feed. |
-| `code-review` | skill | Structured code review checklist ranked by severity (`SKILL.md`). |
-| `daily-briefing` | skill | Concise group/channel daily briefing with decisions and action items (`SKILL.md`). |
-| `log-triage` | skill | Systematic incident and stack-trace triage (`SKILL.md`). |
-| `tech-translator` | skill | Accurate EN ↔ zh-CN technical translation preserving terminology (`SKILL.md`). |
+| `webhook-ingress` | tools | Requires core ≥ 0.5.3. Authenticated inbound webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) that wake persistent goals or post a notification (`webhook_create`, `webhook_list`, `webhook_recent`, `webhook_delete`). |
 
 Platform limits are handled honestly rather than hidden:
 
@@ -47,18 +43,30 @@ Platform limits are handled honestly rather than hidden:
 - **QQ (OneBot)** cannot edit messages or show buttons: replies arrive in segments without streaming, and options are listed as `1. …` for the user to answer with the number (also privately to the bot). A muted QQ member cannot answer, so new members under verification are muted softly by default (their other messages are recalled); `verifyMuteMode: hard` uses `set_group_ban`. QQ has no timed ban: a ban kicks, refuses rejoin requests and re-kicks while it lasts.
 - **Slack and Feishu** have no member mute for bots: a mute hides (Slack) or recalls (Feishu) the member's messages until it ends. Bans are kicks plus a list that removes the member again on rejoin. Discord bans have no expiry.
 
+## Retired items
+
+These items are no longer maintained and have left the catalog. A copy that is already installed keeps working; tgseek `v0.6.1+` marks it as retired on the **Extensions** page and suggests uninstalling it. Older versions simply stop listing it in the marketplace.
+
+| Item | Kind | Instead |
+| --- | --- | --- |
+| `chat-notes` | plugin | The core's memory and knowledge base (`memory_save`, `kb_write`). |
+| `web-toolkit` | plugin | Nothing: models handle JSON paths and time zones on their own, and the sandbox covers the rest. |
+| `code-review`, `daily-briefing`, `log-triage`, `tech-translator` | skill | Write your own under **Agent & RBAC → Skills**, or let the bot propose skills from its own work. |
+
+To retire an item: delete its directory, add `{ "id", "kind", "reason" }` to `retired.json` (`reason` is `discontinued`, `merged` with `replacedBy`, or `builtin`) and rebuild.
+
 ## Channel setup & Vault secrets
 
-Channel instances never store raw tokens in their settings. Each credential lives in the **Secrets Vault** (**System & Security → Secrets Vault**) and is referenced by **name** in the instance form. Two conditions must match for a channel plugin to read a secret:
+Channel instances never store raw tokens in their settings. Each credential lives in the credential vault (**System & Security → Credential vault**) and is referenced by **name** in the instance form. Two conditions must match for a channel plugin to read a secret:
 
-1. **Consumer**: the secret must allow `channel:<instanceId>` (the **Channels → New channel instance** form grants this automatically when you pick or create a secret inline).
+1. **Consumer**: the secret must allow `channel:<instanceId>` (the **Channels → New instance** form grants this automatically when you pick a secret or choose **Create a new secret…**).
 2. **Secret kind**: the secret's `kind` must match one of the kinds declared in the plugin's `permissions.secrets` (see the table below).
 
 | Plugin | Default mode | Secret field(s) | Required Vault `kind` | Notes |
 | --- | --- | --- | --- | --- |
 | `channel-telegram` | `polling` (no public URL needed) | `tokenSecret` (required)<br>`webhookSecret` (optional, webhook mode) | `telegram_bot_token`<br>`telegram_webhook_secret` | Get the Bot Token from `@BotFather`. For `webhook` mode, set `publicUrl` to your console's `https://` origin. |
 | `channel-discord` | `gateway` (no public URL needed) | `tokenSecret` (required) | `discord_bot_token` | Enable **Message Content Intent** (and **Server Members Intent** for join verification) in the Discord Developer Portal. |
-| `channel-feishu` | `ws` long connection (no public URL needed) | `appSecretSecret` (required)<br>`verificationTokenSecret` (webhook)<br>`encryptKeySecret` (webhook) | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | Also fill in `appId` (and `domain`: `feishu` or `lark`). Webhook mode requires at least one of Verification Token or Encrypt Key. |
+| `channel-feishu` | `websocket` long connection (no public URL needed) | `appSecretSecret` (required)<br>`verificationTokenSecret` (webhook)<br>`encryptKeySecret` (webhook) | `feishu_app_secret`<br>`feishu_verification_token`<br>`feishu_encrypt_key` | Also fill in `appId` (and `domain`: `feishu` or `lark`). Webhook mode requires at least one of Verification Token or Encrypt Key. |
 | `channel-slack` | `socket` Socket Mode (no public URL needed) | `botTokenSecret` (`xoxb-`, required)<br>`appTokenSecret` (`xapp-`, Socket Mode)<br>`signingSecret` (Events API mode) | `slack_bot_token`<br>`slack_app_token`<br>`slack_signing_secret` | Socket Mode needs both `botTokenSecret` and `appTokenSecret`; `events` mode needs `botTokenSecret` and `signingSecret`. |
 | `channel-onebot` | `reverse` WebSocket (`/ws/channel/<id>`) | `accessTokenSecret` (`reverse` required; `forward`/`http` optional)<br>`signatureSecret` (`http` required) | `onebot_access_token`<br>`onebot_secret` | In `reverse` mode, point NapCat/Lagrange/LLOneBot to `ws(s)://<host>/ws/channel/<instanceId>` with the access token. |
 | `channel-wecom` | `aibot` WebSocket long connection (no public URL needed) | `botSecretSecret` (`aibot` required)<br>`corpSecretSecret`, `callbackTokenSecret`, `encodingAesKeySecret` (`app` required) | `wecom_bot_secret`<br>`wecom_corp_secret`, `wecom_callback_token`, `wecom_encoding_aes_key` | In `aibot` mode (default), enable **API Mode → Long Connection** on your WeCom AI Bot and fill in `botId` + `botSecretSecret`. In `app` mode, fill in `corpId`, `agentId` and point the callback URL to `https://<host>/webhooks/channel/<instanceId>`. |
@@ -96,7 +104,7 @@ bun run scripts/build-plugins.ts --check   # verify bundles and marketplace.json
 bun run scripts/build-index.ts [--check]   # alias of the above
 ```
 
-Bundles are produced with `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod`, named by their SHA-256, and stale bundles of the same plugin are removed. CI runs `--check` and the tests. Commit and push sources, `dist/` and `marketplace.json` together, then update the submodule pointer in tgseek.
+Bundles are produced with `bun build --target=bun --format=esm --external @tgseek/sdk --external cordis --external zod`, named by their SHA-256, and stale bundles of the same plugin are removed. CI runs `--check` and the tests. Commit and push sources, `dist/`, `retired.json` and `marketplace.json` together, then update the submodule pointer in tgseek.
 
 ## Development
 
