@@ -895,6 +895,10 @@ var MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 var MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
 var MAX_CAPTION = 1024;
 var DRAFT_INTERVAL_MS = 250;
+var GROUP_PRIVACY_PROBLEM = {
+  code: "group_privacy",
+  message: "Group privacy mode is on: in groups the bot only gets messages that mention it, reply to it or are commands, so follow-ups, wake keywords and digests miss the rest. Turn it off in @BotFather (/setprivacy, Disable) and add the bot to its groups again, or make it an admin there."
+};
 var MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 var TelegramConfig = z2.object({
   tokenSecret: z2.string().min(1).max(64).describe("Vault secret (kind telegram_bot_token) that holds the bot token"),
@@ -1391,7 +1395,7 @@ function createTelegramInstance(ctx) {
             return false;
           const key = `${chatId}:${draftId}`;
           if (stoppedDrafts.has(key))
-            return true;
+            return "stopped";
           const last = lastDraftAt.get(key) ?? 0;
           if (Date.now() - last < DRAFT_INTERVAL_MS)
             return true;
@@ -1413,7 +1417,7 @@ function createTelegramInstance(ctx) {
               throw err;
             if (err instanceof TelegramApiError && err.isGenerationStopped) {
               stoppedDrafts.set(key, true);
-              return true;
+              return "stopped";
             }
             if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain")
               throw new ChannelFormatError(err.description);
@@ -1451,7 +1455,12 @@ function createTelegramInstance(ctx) {
         running = true;
         loop = pollLoop(signal);
       }
-      ctx.reportStatus({ state: "connected", mode: config.mode, account: me.username ? `@${me.username}` : String(me.id) });
+      ctx.reportStatus({
+        state: "connected",
+        mode: config.mode,
+        account: me.username ? `@${me.username}` : String(me.id),
+        ...me.can_read_all_group_messages === false ? { problems: [GROUP_PRIVACY_PROBLEM] } : {}
+      });
     },
     async stop() {
       running = false;
@@ -1515,7 +1524,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.1.0",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {
