@@ -27,8 +27,18 @@ export class PluginStorageError extends Error {
 export class PluginPermissionError extends Error {
   override name = "PluginPermissionError";
 }
+export class PluginScopeError extends Error {
+  override name = "PluginScopeError";
+}
+export class PluginBudgetError extends Error {
+  override name = "PluginBudgetError";
+}
 export class ReadOnlyViolationError extends Error {
   override name = "ReadOnlyViolationError";
+}
+/** The host refused a 2xx answer larger than the request's `maxBytes`. */
+export class ConnectorTooLargeError extends Error {
+  override name = "ConnectorTooLargeError";
 }
 export class ConnectorHttpError extends Error {
   override name = "ConnectorHttpError";
@@ -52,8 +62,11 @@ export const sdk = {
   PluginToolError,
   PluginStorageError,
   PluginPermissionError,
+  PluginScopeError,
+  PluginBudgetError,
   ReadOnlyViolationError,
   ConnectorHttpError,
+  ConnectorTooLargeError,
   definePlugin(spec: Record<string, unknown>) {
     if (spec.schemaVersion !== undefined && spec.schemaVersion !== 2) throw new Error("unsupported schemaVersion");
     const result = Object.freeze({ ...spec, schemaVersion: 2, sdk: 2 });
@@ -66,7 +79,12 @@ export const sdk = {
   OUTBOUND_MEDIA_KINDS: ["photo", "audio", "voice", "video", "animation", "document", "sticker"],
   definePlaybook: <T>(def: T) => def,
   defineChannelDriver: <T>(driver: T) => driver,
-  sha256Hex: (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+  // SDK 2.2
+  defineCommand: <T>(spec: T) => spec,
+  defineKbImporter: <T>(importer: T) => importer,
+  SDK_VERSION: "2.2.0",
+  SDK_MIN_CORE_VERSION: "0.6.4",
+  sha256Hex: (text: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(text).digest("hex"),
   getJsonPath(value: unknown, path: string): unknown {
     if (!path) return value;
     for (const key of path.split(".")) {

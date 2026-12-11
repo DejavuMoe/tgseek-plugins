@@ -12,11 +12,14 @@
  * - `retired.json` lists items that are no longer maintained. It is copied into the index as
  *   `retired`, so a core that knows the field (tgseek v0.6.1+) can tell operators who still have
  *   one installed. A retired item must not be in the catalog any more.
+ * - `deprecated.json` lists items that still work and stay installable but have a successor. The build
+ *   checks it against the catalog and marks the matching items `deprecated: true` (plus `replacedBy`), which
+ *   a core that knows the fields (tgseek v0.6.4+) shows to operators.
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertManifestV2, ID_RE, parseRetired, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
+import { assertManifestV2, checkDeprecations, ID_RE, parseDeprecated, parseRetired, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
 
 const root = new URL("../", import.meta.url);
 const rootDir = fileURLToPath(root);
@@ -156,6 +159,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     }
   }
 
+  const deprecatedFile = Bun.file(new URL("deprecated.json", root));
+  const deprecated = (await deprecatedFile.exists()) ? parseDeprecated(JSON.parse(await deprecatedFile.text())) : [];
+  const problems = checkDeprecations(deprecated, new Set(items.map((item) => item.id as string)), retired);
+  if (problems.length) throw new Error(problems.join("\n"));
+  for (const entry of deprecated) {
+    const item = items.find((candidate) => candidate.id === entry.id)!;
+    item.deprecated = true;
+    if (entry.replacedBy !== undefined) item.replacedBy = entry.replacedBy;
+  }
+
   const index = JSON.stringify({ schemaVersion: INDEX_SCHEMA_VERSION, id: "official", name: "tgseek Official", items, retired }, null, 2) + "\n";
   const target = Bun.file(new URL("marketplace.json", root));
   const stale = staleFiles(bundles);
@@ -181,7 +194,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     }
     await Bun.write(target, index);
   }
-  console.log(`Verified index for ${items.length} items (${bundles.length} bundled plugins, ${skillPaths.length} skills, ${retired.length} retired)`);
+  console.log(`Verified index for ${items.length} items (${bundles.length} bundled plugins, ${skillPaths.length} skills, ${retired.length} retired, ${deprecated.length} deprecated)`);
 }
 
 if (import.meta.main) await main();

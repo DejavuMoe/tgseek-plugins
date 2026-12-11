@@ -1,0 +1,4 @@
+[
+  { "id": "release-watch", "replacedBy": "feed-watch" },
+  { "id": "rss-watch", "replacedBy": "feed-watch" }
+]

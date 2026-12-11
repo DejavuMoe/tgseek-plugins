@@ -931,6 +931,27 @@ function tgNumber(value, what) {
   return Number(value);
 }
 var IMAGE_EXT = /\.(?:jpe?g|png|webp)$/i;
+var MAX_COMMANDS = 100;
+var COMMAND_RE = /^[a-z0-9_]{1,32}$/;
+var MAX_COMMAND_DESCRIPTION = 256;
+function telegramCommands(commands) {
+  const menu = [];
+  const seen = new Set;
+  for (const entry of commands) {
+    if (menu.length >= MAX_COMMANDS)
+      break;
+    const name = typeof entry?.name === "string" ? entry.name.trim().replace(/^\//, "") : "";
+    let description = typeof entry?.description === "string" ? entry.description.replace(/\s+/g, " ").trim() : "";
+    if (!COMMAND_RE.test(name) || seen.has(name) || !description)
+      continue;
+    if (description.length > MAX_COMMAND_DESCRIPTION) {
+      description = description.slice(0, MAX_COMMAND_DESCRIPTION - 1).replace(/[\uD800-\uDBFF]$/, "") + "\u2026";
+    }
+    seen.add(name);
+    menu.push({ command: name, description });
+  }
+  return menu;
+}
 function pickAvatar(sizes) {
   for (let i = sizes.length - 1;i >= 0; i--) {
     const size = sizes[i];
@@ -1280,6 +1301,13 @@ function createTelegramInstance(ctx) {
     async stopPoll(chatId, messageId) {
       await api.call("stopPoll", { chat_id: tgChatId(chatId), message_id: tgNumber(messageId, "message id") });
     },
+    async setCommands(commands) {
+      const menu = telegramCommands(commands);
+      if (menu.length)
+        await api.call("setMyCommands", { commands: menu });
+      else
+        await api.call("deleteMyCommands", {});
+    },
     async sendTyping(chatId, threadId) {
       await api.call("sendChatAction", {
         chat_id: tgChatId(chatId),
@@ -1524,7 +1552,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.2.0",
+  version: "2.3.0",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -1540,6 +1568,7 @@ var src_default = definePlugin({
 });
 export {
   CAPABILITIES,
+  MAX_COMMANDS,
   MAX_MESSAGE,
   PLATFORM,
   TELEGRAM_TOOL_NAMES,
@@ -1549,6 +1578,7 @@ export {
   escapeHtml,
   memberOf,
   pickAvatar,
+  telegramCommands,
   telegramDriver,
   tgChatId
 };

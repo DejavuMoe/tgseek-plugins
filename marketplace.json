@@ -161,7 +161,7 @@
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.2.0",
+      "version": "2.3.0",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -197,9 +197,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "537839b96949ad679fc29949d3e3c41f215d2ee3c2d76b954d5065d1d7e0c671",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/6b7b3f8d2a2da70b5bf86823c2de13b9fe7c1709a70069a3891b33d80997fb31.mjs",
-      "bundleSha256": "6b7b3f8d2a2da70b5bf86823c2de13b9fe7c1709a70069a3891b33d80997fb31"
+      "sha256": "752c4fda266413b87a37ab61165f81e849430fe24da7c15b6cb1bd737c33397f",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/44954d35e9cee1d6cc35fd7fc4058fa498bdbfd6bbee379a484251612b9ffd46.mjs",
+      "bundleSha256": "44954d35e9cee1d6cc35fd7fc4058fa498bdbfd6bbee379a484251612b9ffd46"
     },
     {
       "id": "channel-wecom",
@@ -275,6 +275,35 @@
       "bundleSha256": "67e149b80ccae7e9eb3f4d4ef2fc35bf844ebb5919e949edf69c20345bcfeeef"
     },
     {
+      "id": "feed-watch",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "standard",
+      "category": "monitoring",
+      "minCoreVersion": "0.4.0",
+      "name": "Feed Watch",
+      "description": "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "*"
+        ],
+        "secrets": [],
+        "automation": [
+          "playbook:feed-watch-releases",
+          "playbook:feed-watch-rss"
+        ]
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/feed-watch/plugin.json",
+      "sha256": "d8af01e72adc7c8432f963331f0e80f4448311739781ef2c2a7f12b46187072b",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/71ebe2075e7ef1fce37558ef80104e97aabb42e2e4d92d2e915885cbd5d87a60.mjs",
+      "bundleSha256": "71ebe2075e7ef1fce37558ef80104e97aabb42e2e4d92d2e915885cbd5d87a60"
+    },
+    {
       "id": "github-watch",
       "kind": "plugin",
       "schemaVersion": 2,
@@ -335,6 +364,39 @@
       "bundleSha256": "7927d4251717df683194b50d0c9a328ac3ecbc0f7d8624ac1dfb6ce344d99188"
     },
     {
+      "id": "kb-sync",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "elevated",
+      "category": "productivity",
+      "minCoreVersion": "0.6.4",
+      "name": "Knowledge Sync",
+      "description": "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
+      "author": "DejavuMoe",
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [
+          "plugin"
+        ],
+        "network": [
+          "*"
+        ],
+        "secrets": [
+          "github_token",
+          "notion_token"
+        ],
+        "automation": [
+          "provider:kb-import"
+        ]
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/kb-sync/plugin.json",
+      "sha256": "4b1a58cac49a377e95aa463bc34e16bad5fd882afd231ace52d5ac41c810f00d",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/kb-sync/34b5b503fdd5cdc9cd2f3428075c3ee41b84030146bed30aaab647872c84bd9d.mjs",
+      "bundleSha256": "34b5b503fdd5cdc9cd2f3428075c3ee41b84030146bed30aaab647872c84bd9d"
+    },
+    {
       "id": "release-watch",
       "kind": "plugin",
       "schemaVersion": 2,
@@ -360,7 +422,9 @@
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
       "sha256": "bf13a0e52e6e54cd425792cac02c95b0d4078b0bda975d6121c44fc63ab321c1",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90.mjs",
-      "bundleSha256": "9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90"
+      "bundleSha256": "9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90",
+      "deprecated": true,
+      "replacedBy": "feed-watch"
     },
     {
       "id": "rss-watch",
@@ -388,7 +452,9 @@
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/rss-watch/plugin.json",
       "sha256": "10a756f261fade0229b224e68df71f99ca86177a2543a4d4ed5d96e4a682c96d",
       "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88.mjs",
-      "bundleSha256": "0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88"
+      "bundleSha256": "0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88",
+      "deprecated": true,
+      "replacedBy": "feed-watch"
     },
     {
       "id": "webhook-ingress",

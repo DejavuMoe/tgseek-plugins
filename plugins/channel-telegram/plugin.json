@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "channel-telegram",
   "kind": "plugin",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "minCoreVersion": "0.6.2",
   "risk": "elevated",
   "category": "channel",

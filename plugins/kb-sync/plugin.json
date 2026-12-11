@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "id": "kb-sync",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.6.4",
+  "risk": "elevated",
+  "category": "productivity",
+  "name": "Knowledge Sync",
+  "description": "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [
+      "plugin"
+    ],
+    "network": [
+      "*"
+    ],
+    "secrets": [
+      "github_token",
+      "notion_token"
+    ],
+    "automation": [
+      "provider:kb-import"
+    ]
+  }
+}

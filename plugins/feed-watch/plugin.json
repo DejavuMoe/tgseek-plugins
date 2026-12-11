@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "id": "feed-watch",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.4.0",
+  "risk": "standard",
+  "category": "monitoring",
+  "name": "Feed Watch",
+  "description": "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [],
+    "network": [
+      "*"
+    ],
+    "secrets": [],
+    "automation": [
+      "playbook:feed-watch-releases",
+      "playbook:feed-watch-rss"
+    ]
+  }
+}

@@ -41,12 +41,74 @@ export interface PluginManifestV2 {
 }
 
 export const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const ENTRY_RE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.(?:ts|mts|js|mjs)$/;
 const TOP_KEYS = new Set<string>([
   "schemaVersion", "id", "kind", "version", "minCoreVersion", "risk", "category",
   "name", "description", "author", "entry", "permissions", "configSchema",
 ]);
+
+// ---------------------------------------------------------------- permission entries
+// Mirrors `src/sdk/contract/manifest.ts` of the tgseek core (SDK 2.2): a manifest that builds here also installs there.
+
+/** The core's plugin id rule (`PLUGIN_ID_RE`); a skill id follows `ID_RE`. */
+export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
+export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,47}$/;
+export const PLAYBOOK_ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
+export const PLATFORM_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
+/** A slash command: what follows `/`, as every platform accepts it. */
+export const COMMAND_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
+const HOST_RE = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const SECRET_KIND_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+/** Ids no plugin may claim: names of core parts, `/api/plugins/<word>` segments and Windows device names. */
+export const RESERVED_PLUGIN_IDS: readonly string[] = [
+  "web-admin", "core", "system", "playbooks-builtin", "sdk", "tgseek",
+  "preview", "install", "upload", "import", "dev",
+  "con", "prn", "aux", "nul",
+  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
+];
+/** Commands the core answers itself; a plugin cannot register them. */
+export const RESERVED_COMMANDS: readonly string[] = ["pair", "help", "me", "forget", "start", "stop", "settings"];
+export const STORAGE_SCOPES = ["plugin", "chat", "chat-history", "memory"] as const;
+/** `automation` entries that are a fixed word; `playbook:<id>` and `command:<name>` carry a name. */
+export const AUTOMATION_ENTRIES = [
+  "interval", "webhook", "notify",
+  "observe:message", "event:member", "event:reaction",
+  "llm", "provider:search", "provider:kb-import", "skills", "learning-signal",
+] as const;
+export const MAX_PERMISSION_ENTRIES = 100;
+
+export const isValidPluginId = (id: string): boolean => PLUGIN_ID_RE.test(id) && !RESERVED_PLUGIN_IDS.includes(id);
+
+/** Whether `entry` is a valid permission of `domain`. */
+export const PERMISSION_ENTRY_RULES: Record<PermissionDomain, (entry: string) => boolean> = {
+  channel: (entry) => PLATFORM_ID_RE.test(entry),
+  tools: (entry) => TOOL_NAME_RE.test(entry) && !entry.startsWith("sys_"),
+  storage: (entry) => (STORAGE_SCOPES as readonly string[]).includes(entry),
+  network: (entry) => entry === "*" || (entry.length <= 253 && HOST_RE.test(entry)),
+  secrets: (entry) => entry === "*" || SECRET_KIND_RE.test(entry),
+  automation: (entry) =>
+    (AUTOMATION_ENTRIES as readonly string[]).includes(entry)
+    || (entry.startsWith("playbook:") && PLAYBOOK_ID_RE.test(entry.slice(9)))
+    || (entry.startsWith("command:") && COMMAND_NAME_RE.test(entry.slice(8)) && !RESERVED_COMMANDS.includes(entry.slice(8))),
+};
+
+/** `automation` and `storage` entries that reach into conversations or the agent: at least `standard`. */
+const STANDARD_AUTOMATION = new Set<string>(["webhook", "notify", "event:member", "event:reaction", "llm", "provider:search", "provider:kb-import", "skills", "learning-signal"]);
+const STANDARD_STORAGE = new Set<string>(["chat-history", "memory"]);
+
+/** The lowest tier that honestly describes a permission set (the core raises an understated tier to it). */
+export function minimumRisk(permissions: PluginPermissions): PluginRisk {
+  if (permissions.secrets.length > 0 || permissions.channel.length > 0 || permissions.automation.includes("observe:message")) return "elevated";
+  if (
+    permissions.network.length > 0
+    || permissions.automation.some((entry) => STANDARD_AUTOMATION.has(entry) || entry.startsWith("command:"))
+    || permissions.storage.some((entry) => STANDARD_STORAGE.has(entry))
+  ) return "standard";
+  return "safe";
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -61,13 +123,13 @@ export function validateManifestV2(manifest: unknown): string[] {
 
   const text = (key: string, max: number): void => {
     const value = manifest[key];
-    if (typeof value !== "string" || !value.trim() || value.length > max) errors.push(`${key} must be a non-empty string (max ${max} chars)`);
+    if (typeof value !== "string" || !value.trim() || value.trim().length > max) errors.push(`${key} must be a non-empty string (max ${max} chars)`);
   };
   const oneOf = (key: string, allowed: readonly string[]): void => {
     if (typeof manifest[key] !== "string" || !allowed.includes(manifest[key] as string)) errors.push(`${key} must be one of: ${allowed.join(", ")}`);
   };
 
-  if (typeof manifest.id !== "string" || !ID_RE.test(manifest.id)) errors.push("id must match /^[a-z0-9][a-z0-9-]{0,63}$/");
+  if (typeof manifest.id !== "string" || !isValidPluginId(manifest.id)) errors.push("id must match /^[a-z][a-z0-9-]{1,31}$/ and not be a reserved id");
   oneOf("kind", KINDS);
   for (const key of ["version", "minCoreVersion"]) {
     if (typeof manifest[key] !== "string" || !SEMVER_RE.test(manifest[key] as string)) errors.push(`${key} must be a MAJOR.MINOR.PATCH version`);
@@ -77,19 +139,34 @@ export function validateManifestV2(manifest: unknown): string[] {
   text("name", 80);
   text("description", 500);
   text("author", 80);
-  if (typeof manifest.entry !== "string" || !ENTRY_RE.test(manifest.entry)) errors.push("entry must be a relative .ts/.mts/.js/.mjs path inside the plugin directory");
+  if (typeof manifest.entry !== "string" || manifest.entry.length > 256 || !ENTRY_RE.test(manifest.entry)) {
+    errors.push("entry must be a relative .ts/.mts/.js/.mjs path inside the plugin directory");
+  }
 
   if (!isRecord(manifest.permissions)) {
     errors.push("permissions must be an object");
   } else {
+    let wellFormed = true;
     for (const domain of PERMISSION_DOMAINS) {
       const value = manifest.permissions[domain];
-      if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim())) {
-        errors.push(`permissions.${domain} must be an array of non-empty strings`);
+      if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+        errors.push(`permissions.${domain} must be an array of strings`);
+        wellFormed = false;
+        continue;
+      }
+      if (value.length > MAX_PERMISSION_ENTRIES) errors.push(`permissions.${domain} has more than ${MAX_PERMISSION_ENTRIES} entries`);
+      for (const entry of value as string[]) {
+        if (!PERMISSION_ENTRY_RULES[domain](entry)) errors.push(`permissions.${domain}: invalid entry "${entry}"`);
       }
     }
     for (const key of Object.keys(manifest.permissions)) {
       if (!(PERMISSION_DOMAINS as readonly string[]).includes(key)) errors.push(`unknown permission domain "${key}"`);
+    }
+    if (wellFormed && (RISKS as readonly string[]).includes(manifest.risk as string)) {
+      const minimum = minimumRisk(manifest.permissions as PluginPermissions);
+      if (RISKS.indexOf(manifest.risk as PluginRisk) < RISKS.indexOf(minimum)) {
+        errors.push(`risk "${String(manifest.risk)}" understates the permissions; at least "${minimum}"`);
+      }
     }
   }
 
@@ -126,8 +203,6 @@ export function parseSkillFrontmatter(markdown: string): { name: string; descrip
 
 /** Why an item left the catalog; mirrors `RETIREMENT_REASONS` of the tgseek core (`src/plugins/retired.ts`). */
 export const RETIREMENT_REASONS = ["discontinued", "merged", "builtin"] as const;
-/** The core's plugin id rule (`PLUGIN_ID_RE`); a skill id follows `ID_RE`. */
-const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
 
 export interface RetiredItem {
   id: string;
@@ -163,4 +238,60 @@ export function parseRetired(input: unknown): RetiredItem[] {
     seen.add(key);
     return { id, kind, reason: reason as RetiredItem["reason"], ...(replacedBy === undefined ? {} : { replacedBy }) };
   });
+}
+
+export interface DeprecatedItem {
+  id: string;
+  /** Id of the catalog item to install instead. */
+  replacedBy?: string;
+}
+
+/**
+ * Validates `deprecated.json`: a list of `{ id, replacedBy? }`, each id at most once. A deprecated item stays in
+ * the catalog and installable; the index marks it `deprecated: true` (with `replacedBy`), which tgseek `v0.6.4+`
+ * shows on the item and on an installed copy (`src/plugins/marketplace.ts` of the core reads both fields).
+ * Whether the ids exist is checked by the build against the catalog.
+ */
+export function parseDeprecated(input: unknown): DeprecatedItem[] {
+  if (!Array.isArray(input)) throw new Error("deprecated.json must be a JSON array");
+  const seen = new Set<string>();
+  return input.map((raw, i) => {
+    const where = `deprecated.json[${i}]`;
+    if (!isRecord(raw)) throw new Error(`${where} must be an object`);
+    for (const key of Object.keys(raw)) {
+      if (!["id", "replacedBy"].includes(key)) throw new Error(`${where}: unknown field "${key}"`);
+    }
+    const { id, replacedBy } = raw;
+    // The core accepts `replacedBy` matching `ID_RE`; ids of catalog items are plugin or skill ids, both within it.
+    if (typeof id !== "string" || !ID_RE.test(id)) throw new Error(`${where}: id is not a valid catalog id`);
+    if (replacedBy !== undefined && (typeof replacedBy !== "string" || !ID_RE.test(replacedBy))) {
+      throw new Error(`${where}: replacedBy is not a valid catalog id`);
+    }
+    if (replacedBy === id) throw new Error(`${where}: an item cannot replace itself`);
+    if (seen.has(id)) throw new Error(`${where}: "${id}" is listed twice`);
+    seen.add(id);
+    return { id, ...(replacedBy === undefined ? {} : { replacedBy }) };
+  });
+}
+
+/**
+ * Checks deprecations against the catalog: every id and every `replacedBy` is an item of the index, and a
+ * replacement is neither deprecated nor retired itself. Returns the problems; empty means consistent.
+ */
+export function checkDeprecations(
+  deprecated: readonly DeprecatedItem[],
+  catalogIds: ReadonlySet<string>,
+  retired: readonly Pick<RetiredItem, "id">[],
+): string[] {
+  const problems: string[] = [];
+  const deprecatedIds = new Set(deprecated.map((entry) => entry.id));
+  const retiredIds = new Set(retired.map((entry) => entry.id));
+  for (const entry of deprecated) {
+    if (!catalogIds.has(entry.id)) problems.push(`deprecated.json: "${entry.id}" is not in the catalog`);
+    if (entry.replacedBy === undefined) continue;
+    if (retiredIds.has(entry.replacedBy)) problems.push(`deprecated.json: "${entry.id}" is replaced by "${entry.replacedBy}", which is retired`);
+    else if (!catalogIds.has(entry.replacedBy)) problems.push(`deprecated.json: "${entry.id}" is replaced by "${entry.replacedBy}", which is not in the catalog`);
+    if (deprecatedIds.has(entry.replacedBy)) problems.push(`deprecated.json: "${entry.id}" is replaced by "${entry.replacedBy}", which is deprecated too`);
+  }
+  return problems;
 }
