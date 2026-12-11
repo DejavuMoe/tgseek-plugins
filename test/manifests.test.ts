@@ -8,7 +8,17 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseRetired, parseSkillFrontmatter, PERMISSION_DOMAINS, validateManifestV2, type PluginManifestV2 } from "../scripts/schema.ts";
+import {
+  checkDeprecations,
+  minimumRisk,
+  parseDeprecated,
+  parseRetired,
+  parseSkillFrontmatter,
+  PERMISSION_DOMAINS,
+  PERMISSION_ENTRY_RULES,
+  validateManifestV2,
+  type PluginManifestV2,
+} from "../scripts/schema.ts";
 
 const root = join(import.meta.dir, "..");
 const ids = readdirSync(join(root, "plugins"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
@@ -19,20 +29,6 @@ const skillIds = existsSync(join(root, "skills"))
   ? readdirSync(join(root, "skills"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()
   : [];
 
-/** Mirrors the core's permission entry rules (src/plugins/permissions.ts). */
-const PLATFORM_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
-const TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,47}$/;
-const PLAYBOOK_ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
-const HOST_RE = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const SECRET_KIND_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const ENTRY_RULES: Record<string, (entry: string) => boolean> = {
-  channel: (e) => PLATFORM_ID_RE.test(e),
-  tools: (e) => TOOL_NAME_RE.test(e) && !e.startsWith("sys_"),
-  storage: (e) => e === "plugin" || e === "chat",
-  network: (e) => e === "*" || (e.length <= 253 && HOST_RE.test(e)),
-  secrets: (e) => e === "*" || SECRET_KIND_RE.test(e),
-  automation: (e) => e === "interval" || e === "webhook" || e === "notify" || (e.startsWith("playbook:") && PLAYBOOK_ID_RE.test(e.slice(9))),
-};
 const ALLOWED_IMPORTS = new Set(["@tgseek/sdk", "cordis", "zod", "assert", "async_hooks", "buffer", "crypto", "events", "path", "querystring", "stream", "string_decoder", "timers", "url", "util", "zlib"]);
 const RISK_ORDER = ["safe", "standard", "elevated"];
 /** Plugins that need a newer core than the 0.4.0 baseline. */
@@ -41,13 +37,9 @@ const MIN_CORE: Record<string, string> = {
   // Inbound reaction events (`type: "reaction"`) need core 0.6.2.
   ...Object.fromEntries(["channel-discord", "channel-feishu", "channel-slack", "channel-telegram"].map((id) => [id, "0.6.2"])),
   "webhook-ingress": "0.5.3",
+  // Knowledge-base importers (`provider:kb-import`) are SDK 2.2, core 0.6.4.
+  "kb-sync": "0.6.4",
 };
-
-function minimumRisk(p: PluginManifestV2["permissions"]): string {
-  if (p.secrets.length || p.channel.length) return "elevated";
-  if (p.network.length || p.automation.includes("webhook") || p.automation.includes("notify")) return "standard";
-  return "safe";
-}
 
 function canonical(permissions: Partial<Record<string, string[]>>): Record<string, string[]> {
   return Object.fromEntries(PERMISSION_DOMAINS.map((d) => [d, [...new Set(permissions[d] ?? [])].sort()]));
@@ -55,7 +47,7 @@ function canonical(permissions: Partial<Record<string, string[]>>): Record<strin
 
 /** Runs `setup` against a recording API. */
 function registrations(plugin: any) {
-  const out = { channels: [] as any[], tools: [] as any[], playbooks: [] as any[] };
+  const out = { channels: [] as any[], tools: [] as any[], playbooks: [] as any[], providers: [] as Array<{ kind: string; provider: any }>, commands: [] as any[] };
   const log = { debug() {}, info() {}, warn() {}, error() {} };
   plugin.setup({
     id: plugin.id, config: {}, timeZone: "UTC", log,
@@ -69,6 +61,12 @@ function registrations(plugin: any) {
     tool: (spec: unknown) => out.tools.push(spec),
     playbook: (def: unknown) => out.playbooks.push(def),
     interval: () => () => undefined,
+    every: () => undefined,
+    onDispose: () => undefined,
+    provide: (kind: string, provider: unknown) => out.providers.push({ kind, provider }),
+    command: (spec: unknown) => out.commands.push(spec),
+    on: () => undefined,
+    skill: () => undefined,
   });
   return out;
 }
@@ -76,8 +74,119 @@ function registrations(plugin: any) {
 test("there are the official plugins", () => {
   expect(ids).toEqual([
     "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin",
-    "github-watch", "http-json-watch", "release-watch", "rss-watch", "webhook-ingress",
+    "feed-watch", "github-watch", "http-json-watch", "kb-sync", "release-watch", "rss-watch", "webhook-ingress",
   ]);
+});
+
+test("deprecated items stay in the catalog, marked with their replacement", () => {
+  const deprecated = parseDeprecated(JSON.parse(readFileSync(join(root, "deprecated.json"), "utf8")));
+  expect(deprecated).toEqual([
+    { id: "release-watch", replacedBy: "feed-watch" },
+    { id: "rss-watch", replacedBy: "feed-watch" },
+  ]);
+  for (const entry of deprecated) {
+    const item = index.items.find((i) => i.id === entry.id)!;
+    expect(item).toBeDefined();
+    expect(item.deprecated).toBe(true);
+    expect(item.replacedBy).toBe(entry.replacedBy);
+    expect(existsSync(join(root, "dist", entry.id))).toBe(true);
+  }
+  for (const item of index.items) {
+    if (deprecated.some((entry) => entry.id === item.id)) continue;
+    expect("deprecated" in item).toBe(false);
+    expect("replacedBy" in item).toBe(false);
+  }
+  expect(checkDeprecations(deprecated, new Set(index.items.map((i) => i.id as string)), index.retired as Array<{ id: string }>)).toEqual([]);
+});
+
+test("deprecated.json is validated entry by entry and against the catalog", () => {
+  expect(parseDeprecated([{ id: "old-watch" }, { id: "older-watch", replacedBy: "new-watch" }])).toEqual([
+    { id: "old-watch" }, { id: "older-watch", replacedBy: "new-watch" },
+  ]);
+  expect(() => parseDeprecated({})).toThrow("JSON array");
+  expect(() => parseDeprecated(["rss-watch"])).toThrow("must be an object");
+  expect(() => parseDeprecated([{ id: "Bad_Id" }])).toThrow("id is not a valid");
+  expect(() => parseDeprecated([{ id: "old-watch", replacedBy: "New Watch" }])).toThrow("replacedBy is not a valid");
+  expect(() => parseDeprecated([{ id: "old-watch", replacedBy: "old-watch" }])).toThrow("cannot replace itself");
+  expect(() => parseDeprecated([{ id: "old-watch", reason: "x" }])).toThrow("unknown field");
+  expect(() => parseDeprecated([{ id: "old-watch" }, { id: "old-watch" }])).toThrow("listed twice");
+
+  const catalog = new Set(["a-watch", "b-watch", "c-watch"]);
+  expect(checkDeprecations([{ id: "a-watch", replacedBy: "b-watch" }], catalog, [])).toEqual([]);
+  expect(checkDeprecations([{ id: "gone-watch", replacedBy: "b-watch" }], catalog, [])).toEqual(['deprecated.json: "gone-watch" is not in the catalog']);
+  expect(checkDeprecations([{ id: "a-watch", replacedBy: "nowhere" }], catalog, [])).toEqual([
+    'deprecated.json: "a-watch" is replaced by "nowhere", which is not in the catalog',
+  ]);
+  expect(checkDeprecations([{ id: "a-watch", replacedBy: "old-tool" }], catalog, [{ id: "old-tool" }])).toEqual([
+    'deprecated.json: "a-watch" is replaced by "old-tool", which is retired',
+  ]);
+  expect(checkDeprecations([{ id: "a-watch", replacedBy: "b-watch" }, { id: "b-watch", replacedBy: "c-watch" }], catalog, [])).toEqual([
+    'deprecated.json: "a-watch" is replaced by "b-watch", which is deprecated too',
+  ]);
+});
+
+describe("manifest schema (SDK 2.2 permission entries, as the core accepts them)", () => {
+  const base = {
+    schemaVersion: 2, id: "sample-plugin", kind: "plugin", version: "1.0.0", minCoreVersion: "0.6.4", risk: "elevated",
+    category: "utility", name: "Sample", description: "A sample.", author: "me", entry: "src/index.ts",
+  };
+  const withPermissions = (permissions: Partial<Record<string, string[]>>, risk = "elevated") => ({
+    ...base, risk, permissions: { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [], ...permissions },
+  });
+
+  test("accepts the SDK 2.2 storage and automation entries", () => {
+    expect(validateManifestV2(withPermissions({
+      storage: ["chat", "chat-history", "memory", "plugin"],
+      automation: [
+        "command:note", "command:x", "event:member", "event:reaction", "interval", "learning-signal", "llm", "notify",
+        "observe:message", "playbook:feed-watch-rss", "provider:kb-import", "provider:search", "skills", "webhook",
+      ],
+    }))).toEqual([]);
+  });
+
+  test("refuses entries the core refuses", () => {
+    const bad = (domain: string, entry: string) => validateManifestV2(withPermissions({ [domain]: [entry] }));
+    for (const [domain, entry] of [
+      ["storage", "history"], ["storage", "global"],
+      ["automation", "provider:kb"], ["automation", "observe"], ["automation", "event:message"],
+      ["automation", "command:Note"], ["automation", "command:1note"], ["automation", "command:has-dash"], ["automation", `command:${"a".repeat(33)}`],
+      ["automation", "command:help"], ["automation", "command:pair"], ["automation", "command:start"], ["automation", "command:settings"],
+      ["automation", "playbook:Bad"], ["tools", "sys_shell"], ["tools", "ab"], ["network", "https://example.com"], ["channel", "Tele gram"],
+    ] as const) {
+      expect({ domain, entry, errors: bad(domain, entry) }).toEqual({ domain, entry, errors: [`permissions.${domain}: invalid entry "${entry}"`] });
+    }
+    expect(validateManifestV2(withPermissions({ network: Array.from({ length: 101 }, (_, i) => `h${i}.example.com`) }))).toEqual([
+      "permissions.network has more than 100 entries",
+    ]);
+  });
+
+  test("refuses reserved ids, loose versions and a risk below what the permissions need", () => {
+    expect(validateManifestV2({ ...withPermissions({}), id: "core" })).toContain("id must match /^[a-z][a-z0-9-]{1,31}$/ and not be a reserved id");
+    expect(validateManifestV2({ ...withPermissions({}), id: "9lives" })).toContain("id must match /^[a-z][a-z0-9-]{1,31}$/ and not be a reserved id");
+    expect(validateManifestV2({ ...withPermissions({}), version: "01.0.0" })).toContain("version must be a MAJOR.MINOR.PATCH version");
+    expect(validateManifestV2(withPermissions({ automation: ["provider:kb-import"] }, "safe"))).toEqual([
+      'risk "safe" understates the permissions; at least "standard"',
+    ]);
+    expect(validateManifestV2(withPermissions({ automation: ["observe:message"] }, "standard"))).toEqual([
+      'risk "standard" understates the permissions; at least "elevated"',
+    ]);
+  });
+
+  test("minimumRisk follows the core", () => {
+    const p = (permissions: Partial<Record<string, string[]>>) =>
+      ({ channel: [], tools: [], storage: [], network: [], secrets: [], automation: [], ...permissions }) as PluginManifestV2["permissions"];
+    expect(minimumRisk(p({}))).toBe("safe");
+    expect(minimumRisk(p({ storage: ["plugin", "chat"], automation: ["interval", "playbook:x-y"] }))).toBe("safe");
+    for (const entry of ["webhook", "notify", "event:member", "event:reaction", "llm", "provider:search", "provider:kb-import", "skills", "learning-signal", "command:go"]) {
+      expect({ entry, risk: minimumRisk(p({ automation: [entry] })) }).toEqual({ entry, risk: "standard" });
+    }
+    expect(minimumRisk(p({ storage: ["chat-history"] }))).toBe("standard");
+    expect(minimumRisk(p({ storage: ["memory"] }))).toBe("standard");
+    expect(minimumRisk(p({ network: ["api.github.com"] }))).toBe("standard");
+    expect(minimumRisk(p({ automation: ["observe:message"] }))).toBe("elevated");
+    expect(minimumRisk(p({ secrets: ["github_token"] }))).toBe("elevated");
+    expect(minimumRisk(p({ channel: ["telegram"] }))).toBe("elevated");
+  });
 });
 
 test("retired items are listed in the index and are no longer in the catalog", () => {
@@ -155,7 +264,7 @@ for (const id of ids) {
       for (const domain of PERMISSION_DOMAINS) {
         const entries = manifest.permissions[domain];
         expect(entries).toEqual([...new Set(entries)].sort());
-        for (const entry of entries) expect({ domain, entry, ok: ENTRY_RULES[domain]!(entry) }).toEqual({ domain, entry, ok: true });
+        for (const entry of entries) expect({ domain, entry, ok: PERMISSION_ENTRY_RULES[domain](entry) }).toEqual({ domain, entry, ok: true });
       }
       expect(RISK_ORDER.indexOf(manifest.risk)).toBeGreaterThanOrEqual(RISK_ORDER.indexOf(minimumRisk(manifest.permissions)));
       if (manifest.category === "channel") {
@@ -205,6 +314,17 @@ for (const id of ids) {
       else expect(registered).toEqual(manifest.permissions.tools);
       expect(reg.playbooks.map((p) => `playbook:${p.id}`).sort()).toEqual(manifest.permissions.automation.filter((a) => a.startsWith("playbook:")));
       expect(reg.channels.map((c) => c.platform)).toEqual(manifest.permissions.channel);
+      // Providers and commands need their automation entry, and an entry is there only for what the plugin registers.
+      const importers = reg.providers.filter((p) => p.kind === "kb-importer");
+      expect(importers.length > 0).toBe(manifest.permissions.automation.includes("provider:kb-import"));
+      expect(reg.providers.some((p) => p.kind === "search")).toBe(manifest.permissions.automation.includes("provider:search"));
+      for (const { provider } of importers) {
+        expect(provider.id).toMatch(/^[a-z][a-z0-9-]{0,31}$/);
+        expect(typeof provider.fetch).toBe("function");
+        expect(typeof provider.sourceSchema.safeParse).toBe("function");
+      }
+      expect(new Set(importers.map((p) => p.provider.id)).size).toBe(importers.length);
+      expect(reg.commands.map((c) => `command:${c.name}`).sort()).toEqual(manifest.permissions.automation.filter((a) => a.startsWith("command:")));
       for (const driver of reg.channels) {
         expect(typeof driver.createInstance).toBe("function");
         expect(["html", "markdown", "plain"]).toContain(driver.capabilities.richFormat);

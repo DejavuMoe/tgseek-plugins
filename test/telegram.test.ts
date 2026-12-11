@@ -8,7 +8,9 @@ import plugin, {
   createTelegramInstance,
   escapeHtml,
   pickAvatar,
+  MAX_COMMANDS,
   TELEGRAM_TOOL_NAMES,
+  telegramCommands,
   tgChatId,
   TelegramConfig,
   type TelegramDirectory,
@@ -611,6 +613,53 @@ describe("outbound media, reactions and polls", () => {
     expect(h.callsTo("/stopPoll")[0]!.body).toEqual({ chat_id: -100, message_id: 101 });
   });
 
+  test("setCommands publishes the command menu with setMyCommands", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.setCommands!([
+      { name: "help", description: "What the bot can do" },
+      { name: "weather", description: "  Today's   weather  " },
+    ]);
+    expect(h.callsTo("/setMyCommands")[0]!.body).toEqual({
+      commands: [{ command: "help", description: "What the bot can do" }, { command: "weather", description: "Today's weather" }],
+    });
+    // An empty menu removes the old one.
+    await adapter.port.setCommands!([]);
+    expect(h.callsTo("/deleteMyCommands")).toHaveLength(1);
+    expect(h.callsTo("/setMyCommands")).toHaveLength(1);
+  });
+
+  test("setCommands drops what Telegram would refuse instead of failing", async () => {
+    const long = "x".repeat(300);
+    expect(telegramCommands([
+      { name: "ok_1", description: "fine" },
+      { name: "Upper", description: "upper-case letters" },
+      { name: "has-dash", description: "a dash" },
+      { name: "a".repeat(33), description: "too long a name" },
+      { name: "", description: "no name" },
+      { name: "empty", description: "   " },
+      { name: "ok_1", description: "a second one with the same name" },
+      { name: "/slash", description: "a leading slash is tolerated" },
+      { name: "long", description: long },
+    ] as any)).toEqual([
+      { command: "ok_1", description: "fine" },
+      { command: "slash", description: "a leading slash is tolerated" },
+      { command: "long", description: `${"x".repeat(255)}…` },
+    ]);
+    // A surrogate pair is never split by the cut.
+    const emoji = telegramCommands([{ name: "e", description: `${"y".repeat(254)}😀😀` }])[0]!.description;
+    expect(emoji.length).toBeLessThanOrEqual(256);
+    expect(emoji).toBe(`${"y".repeat(254)}…`);
+    const many = Array.from({ length: 150 }, (_, i) => ({ name: `c${i}`, description: `command ${i}` }));
+    const menu = telegramCommands(many);
+    expect(menu).toHaveLength(MAX_COMMANDS);
+    expect(menu.at(-1)!.command).toBe("c99");
+  });
+
+  test("setCommands surfaces a refused menu as an error (the core logs it and retries later)", async () => {
+    const { adapter } = setup({}, { setMyCommands: () => ({ ok: false, error_code: 400, description: "Bad Request: BOT_COMMAND_INVALID" }) });
+    await expect(adapter.port.setCommands!([{ name: "go", description: "Go" }])).rejects.toThrow("BOT_COMMAND_INVALID");
+  });
+
   test("captions are HTML-escaped", () => {
     expect(escapeHtml("<b>&</b>")).toBe("&lt;b&gt;&amp;&lt;/b&gt;");
   });
@@ -715,13 +764,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.2.0");
+    expect(manifest.version).toBe("2.3.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.2.0");
+    expect(item.version).toBe("2.3.0");
     expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
@@ -734,6 +783,7 @@ describe("channel tools", () => {
     expect(typeof adapter.port.react).toBe("function");
     expect(typeof adapter.port.sendPoll).toBe("function");
     expect(typeof adapter.port.stopPoll).toBe("function");
+    expect(typeof adapter.port.setCommands).toBe("function");
   });
 
   test("RBAC: capabilities and scopes", () => {

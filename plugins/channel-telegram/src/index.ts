@@ -1,7 +1,8 @@
 /**
  * Telegram channel for tgseek: long polling or webhook, streaming drafts,
  * inline keyboards, join verification, moderation, rich media, reactions,
- * polls, inbound files, forum topics and Telegram-native tools.
+ * polls, inbound files, forum topics, the bot's command menu and
+ * Telegram-native tools.
  *
  * One instance is one bot account. Its token is a vault secret released to
  * `channel:<instanceId>`; the instance settings only name it.
@@ -14,6 +15,7 @@ import {
   type ButtonRows,
   type ChannelAdapter,
   type ChannelChatInfo,
+  type ChannelCommand,
   type ChannelDirectory,
   type ChannelInstanceContext,
   type ChannelMember,
@@ -113,6 +115,34 @@ function tgNumber(value: string, what: string): number {
 const IMAGE_EXT = /\.(?:jpe?g|png|webp)$/i;
 
 /** A user's public profile (mirrors the core's `ChannelUserProfile`). */
+/** Telegram's command menu limits (`setMyCommands`). */
+export const MAX_COMMANDS = 100;
+const COMMAND_RE = /^[a-z0-9_]{1,32}$/;
+const MAX_COMMAND_DESCRIPTION = 256;
+
+/**
+ * The commands as `setMyCommands` takes them: a name of 1–32 lower-case
+ * letters, digits and underscores, a description of 1–256 characters (longer
+ * ones are shortened), at most 100 entries. A command that does not fit is
+ * left out instead of failing the whole menu; the first of two equal names wins.
+ */
+export function telegramCommands(commands: readonly ChannelCommand[]): Array<{ command: string; description: string }> {
+  const menu: Array<{ command: string; description: string }> = [];
+  const seen = new Set<string>();
+  for (const entry of commands) {
+    if (menu.length >= MAX_COMMANDS) break;
+    const name = typeof entry?.name === "string" ? entry.name.trim().replace(/^\//, "") : "";
+    let description = typeof entry?.description === "string" ? entry.description.replace(/\s+/g, " ").trim() : "";
+    if (!COMMAND_RE.test(name) || seen.has(name) || !description) continue;
+    if (description.length > MAX_COMMAND_DESCRIPTION) {
+      description = description.slice(0, MAX_COMMAND_DESCRIPTION - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+    }
+    seen.add(name);
+    menu.push({ command: name, description });
+  }
+  return menu;
+}
+
 export interface ChannelUserProfile {
   userId: string;
   displayName?: string;
@@ -491,6 +521,13 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
       await api.call("stopPoll", { chat_id: tgChatId(chatId), message_id: tgNumber(messageId, "message id") });
     },
 
+    // The bot's command menu (default scope, every language); an empty list removes it.
+    async setCommands(commands: readonly ChannelCommand[]): Promise<void> {
+      const menu = telegramCommands(commands);
+      if (menu.length) await api.call("setMyCommands", { commands: menu });
+      else await api.call("deleteMyCommands", {});
+    },
+
     async sendTyping(chatId, threadId) {
       await api.call("sendChatAction", {
         chat_id: tgChatId(chatId),
@@ -741,7 +778,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.2.0",
+  version: "2.3.0",
   risk: "elevated",
   category: "channel",
   permissions: {

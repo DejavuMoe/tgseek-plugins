@@ -31,6 +31,7 @@ function createHarness(config: Record<string, unknown> = {}) {
         sentMarkdown.push({ scopeKey, markdown });
         return true;
       },
+      sendMedia: async () => false,
     },
     goals: {
       emitWebhook(tag: string, context: string) {
@@ -48,6 +49,16 @@ function createHarness(config: Record<string, unknown> = {}) {
     channel() {},
     every() {},
     onDispose() {},
+    // SDK 2.2 surface the plugin does not use.
+    conversations: { isEnabled: () => true, list: () => [] },
+    llm: {} as any,
+    history: {} as any,
+    memory: {} as any,
+    learning: {} as any,
+    command() {},
+    on() {},
+    skill() {},
+    provide() {},
   });
 
   const ownerCtx = {
