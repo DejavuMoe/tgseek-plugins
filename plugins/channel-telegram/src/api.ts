@@ -307,6 +307,25 @@ export const MEDIA_METHODS = {
   sticker: { method: "sendSticker", field: "sticker" },
 } as const;
 
+/** A sticker set's short name, as in `t.me/addstickers/<name>`. */
+export const STICKER_SET_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+/** One sticker of a set, as `getStickerSet` lists it. */
+export interface TgSticker {
+  file_id: string;
+  emoji?: string;
+  is_animated?: boolean;
+  is_video?: boolean;
+  set_name?: string;
+}
+
+export interface TgStickerSet {
+  name: string;
+  title: string;
+  sticker_type?: string;
+  stickers: TgSticker[];
+}
+
 /** Dice emoji `sendDice` accepts. */
 export const DICE_EMOJI = ["🎲", "🎯", "🏀", "⚽", "🎳", "🎰"] as const;
 

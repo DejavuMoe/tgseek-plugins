@@ -10,6 +10,7 @@ import { defineChannelTool, PluginToolError, z, type ChannelToolSpec, type ToolC
 import {
   DICE_EMOJI,
   PERMISSION_KEYS,
+  STICKER_SET_NAME,
   TelegramApiError,
   TOPIC_ICON_COLORS,
   type TelegramApi,
@@ -18,6 +19,7 @@ import {
   type TgChatPermissions,
   type TgForumTopic,
   type TgMessage,
+  type TgStickerSet,
 } from "./api.ts";
 
 /** Names of every native tool, as listed in `permissions.tools`. */
@@ -32,7 +34,21 @@ export const TELEGRAM_TOOL_NAMES = [
   "tg_send_location",
   "tg_set_chat_info",
   "tg_set_chat_permissions",
+  "tg_sticker",
 ] as const;
+
+const STICKER_SET_TTL_MS = 10 * 60_000;
+const STICKER_SET_CACHE = 16;
+
+/** A set name, or the link people share for it. */
+function stickerSetName(input: string): string {
+  const name = input.trim().replace(/^(?:https?:\/\/)?(?:t|telegram)\.me\/addstickers\//i, "").replace(/[/?#].*$/, "");
+  if (!STICKER_SET_NAME.test(name)) throw new PluginToolError("set must be a sticker set's short name or its https://t.me/addstickers/<name> link.");
+  return name;
+}
+
+/** Emoji compared without variation selectors and skin tones, so that a plain heart finds a red heart. */
+const bareEmoji = (emoji: string) => emoji.replace(/[\uFE0E\uFE0F]|\uD83C[\uDFFB-\uDFFF]/g, "").trim();
 
 /** Member permissions `tg_set_chat_permissions` may change. */
 export const EDITABLE_PERMISSIONS = [
@@ -306,6 +322,72 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     },
   });
 
+  const stickerSets = new Map<string, { at: number; set: TgStickerSet }>();
+
+  /** A sticker set by name, remembered for a few minutes: a "send" after a "list" needs no second lookup. */
+  async function stickerSet(ctx: PluginToolContext, name: string): Promise<TgStickerSet> {
+    if (ctx.chat.instanceId !== instanceId) {
+      throw new PluginToolError("This tool only works in conversations of the Telegram bot it belongs to.");
+    }
+    const key = name.toLowerCase();
+    const known = stickerSets.get(key);
+    if (known && Date.now() - known.at < STICKER_SET_TTL_MS) return known.set;
+    let set: TgStickerSet;
+    try {
+      set = await api.call<TgStickerSet>("getStickerSet", { name }, { signal: ctx.signal });
+    } catch (err) {
+      if (err instanceof TelegramApiError) throw new PluginToolError(`Telegram refused getStickerSet: ${err.description}`);
+      throw err;
+    }
+    stickerSets.delete(key);
+    stickerSets.set(key, { at: Date.now(), set });
+    while (stickerSets.size > STICKER_SET_CACHE) stickerSets.delete(stickerSets.keys().next().value!);
+    return set;
+  }
+
+  const sticker = defineChannelTool({
+    name: "tg_sticker",
+    description:
+      "Telegram stickers. list: show a sticker set (its numbered stickers with their emoji). send: post one sticker of a set to the current chat, " +
+      "chosen by number or by emoji (one of the matching stickers, at random). set is the set's short name or its https://t.me/addstickers/<name> link; " +
+      "a sticker someone sent appears in the conversation as [… set=<name>]. Remember a set the user likes by saving its name.",
+    schema: z.object({
+      action: z.enum(["list", "send"]),
+      set: z.string().trim().min(1).max(160).describe("Sticker set short name or addstickers link"),
+      number: z.number().int().min(1).max(200).optional().describe("send: which sticker of the set, counted from 1 as list shows them"),
+      emoji: z.string().trim().min(1).max(16).optional().describe("send: pick a sticker that stands for this emoji"),
+    }),
+    anyOf: ["chat"],
+    scopes: ["chat", "dm"],
+    async execute(args, ctx) {
+      const set = await stickerSet(ctx, stickerSetName(args.set));
+      if (args.action === "list") {
+        return {
+          ok: true,
+          set: set.name,
+          title: set.title.slice(0, 64),
+          count: set.stickers.length,
+          stickers: set.stickers.map((s, i) => `${i + 1} ${s.emoji ?? "?"}`).join(", "),
+        };
+      }
+      let index: number;
+      if (args.number !== undefined) {
+        if (args.number > set.stickers.length) throw new PluginToolError(`Set ${set.name} has ${set.stickers.length} stickers.`);
+        index = args.number - 1;
+      } else if (args.emoji) {
+        const want = bareEmoji(args.emoji);
+        const matches = set.stickers.flatMap((s, i) => (s.emoji && bareEmoji(s.emoji) === want ? [i] : []));
+        if (!matches.length) throw new PluginToolError(`Set ${set.name} has no sticker for ${args.emoji}. Use action list to see what it has.`);
+        index = matches[Math.floor(Math.random() * matches.length)]!;
+      } else {
+        throw new PluginToolError("send requires number or emoji.");
+      }
+      const chosen = set.stickers[index]!;
+      const sent = await call<TgMessage>(ctx, "sendSticker", { sticker: chosen.file_id, ...threadOf(ctx) });
+      return { ok: true, messageId: String(sent.message_id), set: set.name, number: index + 1, emoji: chosen.emoji ?? null };
+    },
+  });
+
   const sendChecklist = defineChannelTool({
     name: "tg_send_checklist",
     description:
@@ -339,6 +421,6 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
 
   return [
     sendLocation, sendDice, deleteMessages, banSenderChat, setChatInfo, setChatPermissions,
-    manageInviteLink, manageAdmin, manageTopic, sendChecklist,
+    manageInviteLink, manageAdmin, manageTopic, sendChecklist, sticker,
   ] as ChannelToolSpec[];
 }
