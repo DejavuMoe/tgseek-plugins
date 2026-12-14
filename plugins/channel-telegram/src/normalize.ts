@@ -18,6 +18,7 @@ import type {
   MessageKind,
 } from "@tgseek/sdk";
 import { reactionList } from "../../../lib/common.ts";
+import { STICKER_SET_NAME } from "./api.ts";
 import type {
   TgCallbackQuery, TgChat, TgChatMember, TgChatMemberUpdated, TgEntity, TgMessage, TgMessageReactionUpdated, TgReactionType, TgUpdate, TgUser,
 } from "./api.ts";
@@ -103,7 +104,11 @@ function forwardOf(msg: TgMessage): InboundForward | undefined {
 /** Text placeholder of a non-text message (what history and digests show). */
 function placeholderOf(msg: TgMessage): string | null {
   if (msg.photo?.length) return "[图片]";
-  if (msg.sticker) return `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}]`;
+  // The set's name lets the assistant look the pack up (`tg_sticker`); Telegram only allows letters, digits and `_` in it.
+  if (msg.sticker) {
+    const set = msg.sticker.set_name && STICKER_SET_NAME.test(msg.sticker.set_name) ? ` set=${msg.sticker.set_name}` : "";
+    return `[贴纸${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ""}${set}]`;
+  }
   if (msg.animation) return "[动图]";
   if (msg.video) return "[视频]";
   if (msg.video_note) return "[视频消息]";

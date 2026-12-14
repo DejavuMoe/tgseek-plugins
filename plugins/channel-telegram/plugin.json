@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "channel-telegram",
   "kind": "plugin",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "minCoreVersion": "0.6.2",
   "risk": "elevated",
   "category": "channel",
@@ -24,7 +24,8 @@
       "tg_send_dice",
       "tg_send_location",
       "tg_set_chat_info",
-      "tg_set_chat_permissions"
+      "tg_set_chat_permissions",
+      "tg_sticker"
     ],
     "storage": [
       "plugin"
