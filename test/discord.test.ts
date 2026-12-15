@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createDiscordInstance, DiscordConfig, verifyInteraction, type DiscordModeration } from "../plugins/channel-discord/src/index.ts";
 import { toHex } from "../lib/common.ts";
+import { textAfterMention as discordAfterMention } from "../plugins/channel-discord/src/normalize.ts";
 
 const TOKEN = "discord.bot.token";
 const GUILD = "100000000000000001";
@@ -474,5 +475,17 @@ describe("native tools", () => {
     expect(h.callsTo("/users/@me/channels")).toHaveLength(1);
     await expect(run("discord_send_embed", { footer: "only" })).rejects.toThrow(/at least/);
     await expect(run("discord_send_embed", { title: "x", color: "blue" })).rejects.toThrow(/RRGGBB/);
+  });
+});
+
+describe("a command after a mention (textAfterMention)", () => {
+  test("is what follows Discord's own mention of the bot at the start", () => {
+    expect(discordAfterMention("<@4242> /stop", "4242")).toBe("/stop");
+    expect(discordAfterMention("<@!4242>   /forget me", "4242")).toBe("/forget me");
+    expect(discordAfterMention("<@4242>", "4242")).toBe("");
+    for (const content of ["<@9999> /stop", "hey <@4242> /stop", "@Seek /stop", "<@&4242> /stop", "<#4242> /stop", "", undefined]) {
+      expect(discordAfterMention(content, "4242")).toBeUndefined();
+    }
+    expect(discordAfterMention("<@4242> /stop", undefined)).toBeUndefined();
   });
 });

@@ -59,6 +59,10 @@ What each platform needs:
 | `channel-slack` | Add the bot token scope `reactions:read`, subscribe to the bot events `reaction_added` and `reaction_removed` under **Event Subscriptions** (needed in Socket Mode too), then reinstall the app to the workspace. Skin tones are dropped (`+1::skin-tone-2` arrives as `+1`). |
 | `channel-feishu` | Subscribe to the events `im.message.reaction.created_v1` (listed as 消息被reaction) and `im.message.reaction.deleted_v1` (消息被取消reaction), grant one of the permissions `im:message.reactions:read` (查看消息表情回复) or `im:message:readonly` (获取单聊、群组消息), then create and publish a new app version. Feishu's reaction events name the message but not its chat, so the plugin remembers in memory the chat of the last 5 000 messages it sent: reactions on other messages, and on replies sent before the instance last started, are not passed on. |
 
+## A command after a mention
+
+`channel-telegram` `2.4.2`, `channel-discord` `2.1.4`, `channel-slack` `2.1.2`, `channel-feishu` `2.1.2` and `channel-onebot` `2.0.2` tell tgseek what follows a mention of the bot that a message begins with (`textAfterMention`, `@tgseek/sdk` `2.2.1`). A tgseek core that reads it (the release after `v0.6.6`) answers `@Bot /stop`, or any other slash command right after the mention, as the command; an older core ignores the field. Each plugin takes the mention from the platform's own mark (Telegram's entity, Discord's and Slack's mention markup, Feishu's mention record, OneBot's `at` segment), never from the bot's name in the text. `channel-wecom` needs no change: it already removes the mention a group message begins with.
+
 ## Feed Watch
 
 `feed-watch` (`1.0.0`) offers two job templates under **Automation**, one per kind of source. Both run daily at 09:00 unless you choose another schedule; the first run records a baseline and says so, later runs report only what is new and stay silent when nothing is.

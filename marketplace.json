@@ -7,7 +7,7 @@
       "id": "channel-discord",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.3",
+      "version": "2.1.4",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -37,15 +37,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
-      "sha256": "6f55462eccc5594a4b64b2d9cc36bfcdc9afad2ba860c084be9393856672680b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/a99fd75f5058b0b044cdc9813904a817ac1269675e68636523fb0b036daeeb52.mjs",
-      "bundleSha256": "a99fd75f5058b0b044cdc9813904a817ac1269675e68636523fb0b036daeeb52"
+      "sha256": "d869b644fcb8688b0a095b10f713f53013bb8c20a68d31ee911bcfb21f45ddc0",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/85118dcbd19c8dcb7c360280a65e6377695a92d874db34d5510025a098875967.mjs",
+      "bundleSha256": "85118dcbd19c8dcb7c360280a65e6377695a92d874db34d5510025a098875967"
     },
     {
       "id": "channel-feishu",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.1",
+      "version": "2.1.2",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -79,15 +79,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
-      "sha256": "846d0ab0b0387844c1f53ab19985eba2d3abdce6e62bad19a378ba4689d776e0",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/05a295f157742e9fa98cf96051e4a498fff7295c2ffc3466cae959f4500af19d.mjs",
-      "bundleSha256": "05a295f157742e9fa98cf96051e4a498fff7295c2ffc3466cae959f4500af19d"
+      "sha256": "1c31320b3c42d3bcf24ce7cc2b3a899895985bebfa93a8bdd718cfa2c31ac505",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/955eb134443045b09d04e68e89723401e20bbbbdaab971d405d37b1536313bc1.mjs",
+      "bundleSha256": "955eb134443045b09d04e68e89723401e20bbbbdaab971d405d37b1536313bc1"
     },
     {
       "id": "channel-onebot",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.1",
+      "version": "2.0.2",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.5.0",
@@ -116,15 +116,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
-      "sha256": "0a9af847745daedfcba8a933af85a9dfc32fc67b2f732fdd068e06029a8527c2",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/321b63dcdf4b926bce630c65b27877e9f4f25968e796b42cd36ec30ba9845db1.mjs",
-      "bundleSha256": "321b63dcdf4b926bce630c65b27877e9f4f25968e796b42cd36ec30ba9845db1"
+      "sha256": "f28886e256be9bc6a27223e290a77cb936ec3669c8b0a9643e42dcf12d37e278",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/34a542c71cf6b5c762a37ed01bc704e38c57230600218bf2cd11c66b258f2a6c.mjs",
+      "bundleSha256": "34a542c71cf6b5c762a37ed01bc704e38c57230600218bf2cd11c66b258f2a6c"
     },
     {
       "id": "channel-slack",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.1",
+      "version": "2.1.2",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -153,15 +153,15 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "0a4734b0ac1dd86f0bca207e25ffda5f6d41424f77389151cf7b2e73fd488cd9",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/73355a450400d55d621f22147e29d085890cca78fda2becf7c384ffdabc8e9ab.mjs",
-      "bundleSha256": "73355a450400d55d621f22147e29d085890cca78fda2becf7c384ffdabc8e9ab"
+      "sha256": "3e193b838bca21f7e1ffb814985b358c6bfaa9acdeebfbbc39a23b33bc4f6471",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/8e30ac91631a003d8e636dad2052c99748e0ee8d0fe694b7cc820b9c3ef757aa.mjs",
+      "bundleSha256": "8e30ac91631a003d8e636dad2052c99748e0ee8d0fe694b7cc820b9c3ef757aa"
     },
     {
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.4.1",
+      "version": "2.4.2",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -198,9 +198,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "be808680a49d114ab0cdcf5afca71c118b71973c172473cc101d274c29980dd8",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/2614f8985f2d5b8dddf53ebb905986891255e75abd6995a6af90382643a2457f.mjs",
-      "bundleSha256": "2614f8985f2d5b8dddf53ebb905986891255e75abd6995a6af90382643a2457f"
+      "sha256": "e81b4546a234c30f4fa402693e64afd92c581dce6ddec668943b8102c2756e53",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/e20a399d60bcb45dc4235100d5a08f44e2d14f47efa9c2ff98133e0ff5fe5994.mjs",
+      "bundleSha256": "e20a399d60bcb45dc4235100d5a08f44e2d14f47efa9c2ff98133e0ff5fe5994"
     },
     {
       "id": "channel-wecom",

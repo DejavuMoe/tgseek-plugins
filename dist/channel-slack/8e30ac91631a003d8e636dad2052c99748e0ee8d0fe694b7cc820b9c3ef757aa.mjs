@@ -497,6 +497,10 @@ async function verifySlackSignature(secret, timestamp, body, signature, nowSec =
 function decodeSlackText(raw, userName) {
   return raw.replace(/<@([UW][A-Z0-9]+)(?:\|([^>]+))?>/g, (_m, id, label) => `@${label ?? userName(id) ?? id}`).replace(/<#([CG][A-Z0-9]+)(?:\|([^>]*))?>/g, (_m, id, label) => `#${label || id}`).replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1").replace(/<!subteam\^[A-Z0-9]+(?:\|([^>]+))?>/g, (_m, label) => label ?? "@group").replace(/<((?:https?|mailto):[^|>]+)\|([^>]+)>/g, "$2 ($1)").replace(/<((?:https?|mailto):[^>]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
+function textAfterMention(raw, selfId, userName) {
+  const lead = selfId ? /^<@([UW][A-Z0-9]+)(?:\|[^>]+)?>/.exec(raw) : null;
+  return lead && lead[1] === selfId ? decodeSlackText(raw.slice(lead[0].length), userName).trimStart() : undefined;
+}
 var SLACK_EMOJI = {
   "\uD83D\uDC4D": "+1",
   "\uD83D\uDC4E": "-1",
@@ -699,7 +703,9 @@ function createSlackInstance(ctx, deps = {}) {
     const attachments = files.map(attachmentOf).filter((a) => a !== null);
     const mentioned = [...new Set([...(event.text ?? "").matchAll(/<@([UW][A-Z0-9]+)>/g)].map((m) => m[1]))].filter((id) => id !== me?.userId).slice(0, 5);
     await Promise.all(mentioned.map((id) => user(id)));
-    const body = decodeSlackText(event.text ?? "", (id) => id === me?.userId ? me.name : users.get(id) ? userDisplayName(users.get(id), id) : undefined);
+    const nameOf = (id) => id === me?.userId ? me.name : users.get(id) ? userDisplayName(users.get(id), id) : undefined;
+    const body = decodeSlackText(event.text ?? "", nameOf);
+    const afterMention = textAfterMention(event.text ?? "", me?.userId, nameOf);
     const placeholder = files.length ? images.length === files.length ? "[\u56FE\u7247]" : `[\u6587\u4EF6 ${files.map((f) => f.name ?? f.id).join(", ")}]` : "";
     const textValue = body || placeholder;
     if (!textValue)
@@ -720,6 +726,7 @@ function createSlackInstance(ctx, deps = {}) {
       kind: body ? "text" : "media",
       text: textValue,
       mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
+      ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
       ...edit ? { isEdit: true } : {},
       ...images.length ? { images } : {},
       ...attachments.length ? { attachments } : {},
@@ -1256,7 +1263,7 @@ var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -1284,5 +1291,6 @@ export {
   slackDriver,
   slackReactionBase,
   slackReactionName,
+  textAfterMention,
   verifySlackSignature
 };

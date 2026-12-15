@@ -280,6 +280,17 @@ function mediaRef(kind, data) {
     ...Number.isFinite(size) && size > 0 ? { size } : {}
   };
 }
+function textAfterMention(segments, selfId, name = () => {
+  return;
+}) {
+  if (!selfId)
+    return;
+  const at = segments.findIndex((seg) => !(seg.type === "reply" || seg.type === "text" && !(seg.data.text ?? "").trim()));
+  const lead = at >= 0 ? segments[at] : undefined;
+  if (!lead || lead.type !== "at" || lead.data.qq !== selfId)
+    return;
+  return describe(segments.slice(at + 1), selfId, name).text;
+}
 function describe(segments, selfId, name = () => {
   return;
 }) {
@@ -764,6 +775,7 @@ function createOneBotInstance(ctx, deps = {}) {
     const segments = segmentsOf(ev.message ?? ev.raw_message ?? "");
     const nameOf = (qq) => qq === selfId ? selfName : names.get(qq);
     const parsed = describe(segments, selfId, nameOf);
+    const afterMention = textAfterMention(segments, selfId, nameOf);
     const name = senderName(ev);
     const choice = numericChoice(segments.filter((s) => s.type === "text").map((s) => s.data.text ?? "").join(""));
     if (choice !== null) {
@@ -834,6 +846,7 @@ function createOneBotInstance(ctx, deps = {}) {
       text: parsed.text || "[\u56FE\u7247]",
       ...replyTo ? { replyTo } : {},
       mentionsSelf: parsed.mentionsSelf,
+      ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
       ...parsed.images.length ? { images: parsed.images.map((i) => image(i.url)) } : {},
       ...parsed.attachments.length ? { attachments: parsed.attachments.map((a) => attachment(a, isGroup ? chatId : undefined)) } : {},
       timestampMs: (ev.time ?? Date.now() / 1000) * 1000,
@@ -1318,7 +1331,7 @@ var src_default = definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
-  version: "2.0.1",
+  version: "2.0.2",
   risk: "elevated",
   category: "channel",
   permissions: {

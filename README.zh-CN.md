@@ -59,6 +59,10 @@
 | `channel-slack` | 给 Bot Token 加上权限范围 `reactions:read`，在 **Event Subscriptions** 里订阅机器人事件 `reaction_added` 和 `reaction_removed`（Socket Mode 同样需要），然后把应用重新安装到工作区。肤色会被去掉（`+1::skin-tone-2` 按 `+1` 处理）。 |
 | `channel-feishu` | 订阅事件 `im.message.reaction.created_v1`（后台显示为“消息被reaction”）和 `im.message.reaction.deleted_v1`（“消息被取消reaction”），开通权限 `im:message.reactions:read`（查看消息表情回复）或 `im:message:readonly`（获取单聊、群组消息）中的任意一项，然后创建并发布新的应用版本。飞书的表情回应事件只给出消息、不给出所在会话，所以插件会在内存里记住自己最近发出的 5 000 条消息各自所在的会话：其他消息上的回应，以及实例上次启动之前发出的回复上的回应，都不会转交。 |
 
+## @ 之后的命令
+
+`channel-telegram` `2.4.2`、`channel-discord` `2.1.4`、`channel-slack` `2.1.2`、`channel-feishu` `2.1.2` 和 `channel-onebot` `2.0.2` 会告诉 tgseek：消息开头 @ 机器人之后的内容是什么（`textAfterMention`，`@tgseek/sdk` `2.2.1`）。读取这个字段的 tgseek 核心（`v0.6.6` 之后的版本）会把 `@机器人 /stop` 以及紧跟在 @ 之后的其他斜杠命令当作命令来回答；旧版核心会忽略这个字段。每个插件都依据平台自己的标记来确定 @ 的位置（Telegram 的实体、Discord 和 Slack 的提及标记、飞书的提及记录、OneBot 的 `at` 段），不会拿机器人的名字去比对文本。`channel-wecom` 不需要改动：它本来就会去掉群消息开头的 @。
+
 ## 订阅监视（feed-watch）
 
 `feed-watch`（`1.0.0`）在**自动化**里提供两个任务模板，每种来源一个。不另设时间时每天 09:00 运行；第一次运行只记录基线并说明这一点，之后只报告新内容，没有新内容时不发消息。

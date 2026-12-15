@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ChannelSocketHandlers } from "@tgseek/sdk";
 import { FakeSocket, harness, until, type Harness } from "./harness.ts";
 import { createOneBotInstance, OneBotConfig, renderOptions, tokenOf, verifyOneBotSignature, type OneBotModeration } from "../plugins/channel-onebot/src/index.ts";
-import { describe as describeSegments, numericChoice, parseCq, segmentsOf, toCq } from "../plugins/channel-onebot/src/segments.ts";
+import { describe as describeSegments, numericChoice, parseCq, segmentsOf, textAfterMention as onebotAfterMention, toCq } from "../plugins/channel-onebot/src/segments.ts";
 import { hmacHex } from "../lib/common.ts";
 
 const TOKEN = "ob-access-token";
@@ -145,7 +145,7 @@ describe("reverse WebSocket: events and outbound", () => {
     const event = await until(() => h.events[0]);
     expect(event.type).toBe("message");
     expect(event.message).toMatchObject({
-      chatId: String(GROUP), chatType: "group", chatTitle: "Lab", messageId: "5", mentionsSelf: true, text: "@Seek 看看这个 [图片]",
+      chatId: String(GROUP), chatType: "group", chatTitle: "Lab", messageId: "5", mentionsSelf: true, text: "@Seek 看看这个 [图片]", textAfterMention: "看看这个 [图片]",
       sender: { id: "42", name: "u42" }, replyTo: { messageId: "777", text: "earlier answer", fromSelf: true },
     });
     expect(event.message.images).toHaveLength(1);
@@ -546,5 +546,26 @@ describe("native tools", () => {
     ]);
     await expect(run("onebot_send_poke", { user_id: "99999" }, toolCtx({ chatId: "42424", type: "dm" }))).rejects.toThrow(/chat partner/);
     await expect(run("onebot_send_poke", {})).rejects.toThrow(/user_id/);
+  });
+});
+
+describe("a command after a mention (textAfterMention)", () => {
+  const at = (qq: string, name?: string) => ({ type: "at", data: { qq, ...(name ? { name } : {}) } });
+  const text = (value: string) => ({ type: "text", data: { text: value } });
+  test("is what follows the at segment of the bot's own account at the start", () => {
+    expect(onebotAfterMention([at("4242"), text(" /stop")], "4242")).toBe("/stop");
+    // A group card with spaces or a slash in it is the name written into the text; the segment is what counts.
+    expect(onebotAfterMention([at("4242", "Seek /help Bot"), text(" /forget me")], "4242")).toBe("/forget me");
+    expect(describeSegments([at("4242", "Seek /help Bot"), text(" /forget me")], "4242").text.endsWith("/forget me")).toBe(true);
+    // A reply puts its marker (and blank text) in front.
+    expect(onebotAfterMention([{ type: "reply", data: { id: "9" } }, text(" "), at("4242"), text(" /retry")], "4242")).toBe("/retry");
+    expect(onebotAfterMention([at("4242")], "4242")).toBe("");
+    // Another account first, text first, typed text that looks like a mention, no known account: nothing.
+    expect(onebotAfterMention([at("7"), at("4242"), text(" /stop")], "4242")).toBeUndefined();
+    expect(onebotAfterMention([text("hi "), at("4242"), text(" /stop")], "4242")).toBeUndefined();
+    expect(onebotAfterMention([text("@Seek /stop")], "4242")).toBeUndefined();
+    expect(onebotAfterMention([at("all"), text(" /stop")], "4242")).toBeUndefined();
+    expect(onebotAfterMention([at("4242"), text(" /stop")], undefined)).toBeUndefined();
+    expect(onebotAfterMention([], "4242")).toBeUndefined();
   });
 });

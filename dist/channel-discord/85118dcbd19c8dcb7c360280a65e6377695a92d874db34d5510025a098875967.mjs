@@ -702,6 +702,10 @@ function replyOf(msg, ctx) {
     ...attachments.length ? { attachments } : {}
   };
 }
+function textAfterMention(content, selfId) {
+  const lead = selfId && content ? /^<@!?(\d+)>/.exec(content) : null;
+  return lead && lead[1] === selfId ? content.slice(lead[0].length).trimStart() : undefined;
+}
 function normalizeMessage(msg, ctx, edit) {
   if (!msg.author || msg.author.id === ctx.selfId)
     return null;
@@ -719,6 +723,7 @@ function normalizeMessage(msg, ctx, edit) {
   const attachments = attachmentsOf(atts, msg.sticker_items, ctx);
   const replyTo = replyOf(msg, ctx);
   const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
+  const afterMention = mentionsSelf ? textAfterMention(msg.content, ctx.selfId) : undefined;
   return {
     instanceId: ctx.instanceId,
     platform: "discord",
@@ -734,6 +739,7 @@ function normalizeMessage(msg, ctx, edit) {
     ...replyTo ? { replyTo } : {},
     ...forwarded ? { forwardedFrom: { kind: "chat", ...msg.message_reference?.channel_id ? { chatId: msg.message_reference.channel_id } : {} } } : {},
     mentionsSelf,
+    ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
     ...edit ? { isEdit: true } : {},
     ...images.length ? { images } : {},
     ...attachments.length ? { attachments } : {},
@@ -1727,7 +1733,7 @@ var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.1.3",
+  version: "2.1.4",
   risk: "elevated",
   category: "channel",
   permissions: {

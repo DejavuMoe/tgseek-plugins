@@ -119,6 +119,21 @@ export interface FeishuFile {
 /** How long a streamed preview may go without an edit before it is taken for abandoned. */
 const DRAFT_ORPHAN_MS = 120_000;
 
+/**
+ * The text after a mention of the bot that a text message begins with (`@Bot /stop` gives `/stop`), read from
+ * Feishu's own mention record: the placeholder key at the start of the raw text and the account it stands for.
+ * Undefined for anything else (another account's mention first, a rich post, no mention at the start).
+ */
+export function textAfterMention(type: string, content: string, mentions: FeishuMention[] = [], selfOpenId: string | undefined): string | undefined {
+  if (type !== "text" || !selfOpenId) return undefined;
+  let raw = "";
+  try { raw = String((JSON.parse(content) as Record<string, unknown>).text ?? ""); } catch { return undefined; }
+  // Longest key first: "@_user_1" is the beginning of "@_user_10".
+  const lead = [...mentions].sort((a, b) => b.key.length - a.key.length).find((m) => m.key && raw.startsWith(m.key));
+  if (!lead || lead.id.open_id !== selfOpenId) return undefined;
+  return parseContent(type, JSON.stringify({ text: raw.slice(lead.key.length) }), mentions).text.trimStart();
+}
+
 /** Text of a received message: mentions resolved, rich posts flattened; image and file keys collected. */
 export function parseContent(type: string, content: string, mentions: FeishuMention[] = []): { text: string; imageKeys: string[]; files: FeishuFile[] } {
   let data: Record<string, unknown> = {};
@@ -308,6 +323,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       softMuted.delete(`${msg.chat_id}:${senderId}`);
     }
     const parsed = parseContent(msg.message_type, msg.content, msg.mentions);
+    const afterMention = textAfterMention(msg.message_type, msg.content, msg.mentions, me?.openId);
     const message: InboundMessage = {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
@@ -323,6 +339,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       text: parsed.text,
       ...(msg.parent_id ? { replyTo: { messageId: msg.parent_id } } : {}),
       mentionsSelf: Boolean(me && msg.mentions?.some((m) => m.id.open_id === me!.openId)),
+      ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
       ...(parsed.imageKeys.length ? { images: parsed.imageKeys.map((key) => resourceImage(msg.message_id, key)) } : {}),
       ...(parsed.files.length ? { attachments: parsed.files.map((file) => resourceFile(msg.message_id, file)) } : {}),
       timestampMs: Number(msg.create_time) || Date.now(),
@@ -1043,7 +1060,7 @@ export default definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {

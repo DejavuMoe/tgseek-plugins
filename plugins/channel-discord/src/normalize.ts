@@ -119,6 +119,16 @@ function replyOf(msg: DMessage, ctx: DiscordNormalizeContext): InboundReplyTarge
   };
 }
 
+/**
+ * The text after a mention of the bot that the message's own words begin with (`<@id> /stop` gives `/stop`):
+ * Discord's mention markup at the very start, naming the bot's account. The caller passes it only for a message
+ * whose mention list holds the bot. Undefined for anything else.
+ */
+export function textAfterMention(content: string | undefined, selfId: string | undefined): string | undefined {
+  const lead = selfId && content ? /^<@!?(\d+)>/.exec(content) : null;
+  return lead && lead[1] === selfId ? content!.slice(lead[0].length).trimStart() : undefined;
+}
+
 export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, edit: boolean): InboundMessage | null {
   if (!msg.author || msg.author.id === ctx.selfId) return null;
   // Only default (0), reply (19) and forwarded messages carry user content.
@@ -136,6 +146,7 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
   const attachments = attachmentsOf(atts, msg.sticker_items, ctx);
   const replyTo = replyOf(msg, ctx);
   const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
+  const afterMention = mentionsSelf ? textAfterMention(msg.content, ctx.selfId) : undefined;
   return {
     instanceId: ctx.instanceId,
     platform: "discord",
@@ -151,6 +162,7 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
     ...(replyTo ? { replyTo } : {}),
     ...(forwarded ? { forwardedFrom: { kind: "chat" as const, ...(msg.message_reference?.channel_id ? { chatId: msg.message_reference.channel_id } : {}) } } : {}),
     mentionsSelf,
+    ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
     ...(edit ? { isEdit: true } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),

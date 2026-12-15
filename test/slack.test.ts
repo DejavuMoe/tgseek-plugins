@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
-import { createSlackInstance, decodeSlackText, SlackConfig, verifySlackSignature, type SlackModeration } from "../plugins/channel-slack/src/index.ts";
+import { createSlackInstance, decodeSlackText, textAfterMention as slackAfterMention, SlackConfig, verifySlackSignature, type SlackModeration } from "../plugins/channel-slack/src/index.ts";
 import { hmacHex } from "../lib/common.ts";
 import { toSlackMrkdwn } from "../lib/markdown.ts";
 
@@ -334,5 +334,17 @@ describe("native tools", () => {
     await expect(run({ topic: "x" }, toolCtx({ chatId: "U1", type: "dm" }))).rejects.toThrow(/purpose of a channel/);
     await expect(run({ purpose: "x" }, toolCtx({ chatId: "C2" }))).rejects.toThrow(/not_in_channel/);
     await expect(run({ topic: "x" }, toolCtx({ instanceId: "other" }))).rejects.toThrow(/it belongs to/);
+  });
+});
+
+describe("a command after a mention (textAfterMention)", () => {
+  const name = (id: string) => (id === "UBOT" ? "seek" : id === "U1" ? "Ann" : undefined);
+  test("is what follows Slack's own mention of the bot at the start, decoded like the text", () => {
+    expect(slackAfterMention("<@UBOT> /stop", "UBOT", name)).toBe("/stop");
+    expect(slackAfterMention("<@UBOT|seek>  /skill notes for <@U1> &amp; co", "UBOT", name)).toBe("/skill notes for @Ann & co");
+    expect(decodeSlackText("<@UBOT|seek>  /skill notes for <@U1> &amp; co", name).endsWith("/skill notes for @Ann & co")).toBe(true);
+    expect(slackAfterMention("<@UBOT>", "UBOT", name)).toBe("");
+    for (const raw of ["<@U1> /stop", "hi <@UBOT> /stop", "@seek /stop", "<!here> /stop", ""]) expect(slackAfterMention(raw, "UBOT", name)).toBeUndefined();
+    expect(slackAfterMention("<@UBOT> /stop", undefined, name)).toBeUndefined();
   });
 });
