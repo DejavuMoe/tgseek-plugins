@@ -121,7 +121,9 @@ async function collect(ctx: PlaybookContext<FeedParams>, prev: FeedState | null)
     throw new PlaybookAbortError(`Feed request failed: ${err instanceof Error ? err.message : String(err)}`, [{ area: "feed", reason: "request failed" }]);
   }
   if (!res.ok) throw new PlaybookAbortError(`Feed returned HTTP ${res.status}`, [{ area: "feed", status: res.status, reason: `HTTP ${res.status}` }]);
-  const feed = parseFeed(res.text);
+  const parsed = parseFeed(res.text);
+  // Only as many entries as are remembered are watched: the rest of a long feed would look new on every run.
+  const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
   if (!feed.entries.length && !/<(rss|feed|rdf:RDF)\b/i.test(res.text)) throw new PlaybookAbortError("The response is not an RSS or Atom feed");
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
   const fresh = before ? feed.entries.filter((e) => !before.has(key(e))) : [];

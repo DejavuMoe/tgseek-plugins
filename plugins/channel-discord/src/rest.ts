@@ -56,18 +56,18 @@ export class DiscordRest {
         if (options.signal?.aborted) throw err;
         throw new DiscordApiError(route, 0, undefined, `network error: ${errorMessage(err)}`);
       }
+      if (res.status === 204) return undefined as T;
+      // The body is read once: a 429 that is not waited for is reported below with what Discord said.
+      const raw = await res.text();
+      let data: unknown = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { /* non-JSON */ }
       if (res.status === 429 && attempt < 3) {
-        const data = (await res.json().catch(() => ({}))) as { retry_after?: number };
-        const wait = Number(data.retry_after ?? res.headers.get("retry-after") ?? 1);
+        const wait = Number((data as { retry_after?: number } | null)?.retry_after ?? res.headers.get("retry-after") ?? 1);
         if (wait <= 15) {
           await sleep(Math.ceil(wait * 1000) + 50, options.signal);
           continue;
         }
       }
-      if (res.status === 204) return undefined as T;
-      const raw = await res.text();
-      let data: unknown = null;
-      try { data = raw ? JSON.parse(raw) : null; } catch { /* non-JSON */ }
       if (!res.ok) {
         const err = data as { code?: number; message?: string } | null;
         throw new DiscordApiError(route, res.status, err?.code, err?.message ?? `HTTP ${res.status}`);

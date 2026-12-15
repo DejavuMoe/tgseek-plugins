@@ -85,7 +85,7 @@ export default definePlugin({
   id: "webhook-ingress",
   name: "Webhook Ingress",
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
-  version: "1.0.1",
+  version: "1.0.2",
   risk: "standard",
   category: "utility",
   permissions: {
@@ -119,6 +119,14 @@ export default definePlugin({
       map[endpointId] = { hash: bodyHash, at: now };
       api.storage.set(DEDUP_KEY, map);
       return false;
+    };
+
+    /** A delivery that failed is forgotten, so the sender's retry is not taken for a duplicate. */
+    const forgetDedup = (endpointId: string, bodyHash: string): void => {
+      const map = api.storage.get<Record<string, { hash: string; at: number }>>(DEDUP_KEY) ?? {};
+      if (map[endpointId]?.hash !== bodyHash) return;
+      delete map[endpointId];
+      api.storage.set(DEDUP_KEY, map);
     };
 
     // ---- inbound HTTP handler: /webhooks/plugin/webhook-ingress/<endpointId> ----
@@ -160,7 +168,12 @@ export default definePlugin({
           goalsWoken = api.goals.emitWebhook(endpoint.webhookTag, formatted.goalContext);
         }
         if ((endpoint.mode === "notify" || endpoint.mode === "both") && endpoint.scopeKey) {
-          notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
+          try {
+            notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
+          } catch (err) {
+            forgetDedup(endpoint.id, bodyHash);
+            throw err;
+          }
         }
       }
 

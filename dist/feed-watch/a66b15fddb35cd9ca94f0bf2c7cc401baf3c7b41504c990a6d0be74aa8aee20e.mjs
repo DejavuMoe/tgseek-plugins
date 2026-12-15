@@ -81,7 +81,8 @@ async function collect(ctx, prev) {
   }
   if (!res.ok)
     throw new PlaybookAbortError(`Feed returned HTTP ${res.status}`, [{ area: "feed", status: res.status, reason: `HTTP ${res.status}` }]);
-  const feed = parseFeed(res.text);
+  const parsed = parseFeed(res.text);
+  const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
   if (!feed.entries.length && !/<(rss|feed|rdf:RDF)\b/i.test(res.text))
     throw new PlaybookAbortError("The response is not an RSS or Atom feed");
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
@@ -258,7 +259,7 @@ var src_default = definePlugin({
   id: "feed-watch",
   name: "Feed Watch",
   description: "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
-  version: "1.0.0",
+  version: "1.0.1",
   risk: "standard",
   category: "monitoring",
   permissions: {

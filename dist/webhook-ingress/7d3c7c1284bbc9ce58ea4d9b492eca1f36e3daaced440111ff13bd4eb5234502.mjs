@@ -159,7 +159,7 @@ var src_default = definePlugin({
   id: "webhook-ingress",
   name: "Webhook Ingress",
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
-  version: "1.0.1",
+  version: "1.0.2",
   risk: "standard",
   category: "utility",
   permissions: {
@@ -190,6 +190,13 @@ var src_default = definePlugin({
       map[endpointId] = { hash: bodyHash, at: now };
       api.storage.set(DEDUP_KEY, map);
       return false;
+    };
+    const forgetDedup = (endpointId, bodyHash) => {
+      const map = api.storage.get(DEDUP_KEY) ?? {};
+      if (map[endpointId]?.hash !== bodyHash)
+        return;
+      delete map[endpointId];
+      api.storage.set(DEDUP_KEY, map);
     };
     api.webhook(async (req) => {
       const url = new URL(req.url);
@@ -225,7 +232,12 @@ var src_default = definePlugin({
           goalsWoken = api.goals.emitWebhook(endpoint.webhookTag, formatted.goalContext);
         }
         if ((endpoint.mode === "notify" || endpoint.mode === "both") && endpoint.scopeKey) {
-          notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
+          try {
+            notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
+          } catch (err) {
+            forgetDedup(endpoint.id, bodyHash);
+            throw err;
+          }
         }
       }
       appendRecent({

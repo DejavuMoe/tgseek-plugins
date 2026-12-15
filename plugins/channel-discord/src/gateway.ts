@@ -55,6 +55,8 @@ export class DiscordGateway {
     while (!signal.aborted && !this.fatal) {
       try {
         const base = this.sessionId && this.resumeUrl ? this.resumeUrl : await this.options.resolveUrl();
+        // Stopped while the address was looked up: no connection is opened that nobody would close.
+        if (signal.aborted) return;
         const url = `${base.replace(/\/+$/, "")}/?v=10&encoding=json`;
         const code = await this.session(url, signal);
         if (signal.aborted) return;
