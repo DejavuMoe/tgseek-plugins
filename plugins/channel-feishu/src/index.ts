@@ -116,11 +116,16 @@ export interface FeishuFile {
   durationSec?: number;
 }
 
+/** How long a streamed preview may go without an edit before it is taken for abandoned. */
+const DRAFT_ORPHAN_MS = 120_000;
+
 /** Text of a received message: mentions resolved, rich posts flattened; image and file keys collected. */
 export function parseContent(type: string, content: string, mentions: FeishuMention[] = []): { text: string; imageKeys: string[]; files: FeishuFile[] } {
   let data: Record<string, unknown> = {};
   try { data = JSON.parse(content) as Record<string, unknown>; } catch { /* keep empty */ }
-  const withMentions = (value: string) => mentions.reduce((acc, m) => acc.split(m.key).join(`@${m.name}`), value);
+  // Longest key first: "@_user_1" is the beginning of "@_user_10".
+  const ordered = [...mentions].sort((a, b) => b.key.length - a.key.length);
+  const withMentions = (value: string) => ordered.reduce((acc, m) => acc.split(m.key).join(`@${m.name}`), value);
   switch (type) {
     case "text":
       return { text: withMentions(String(data.text ?? "")), imageKeys: [], files: [] };
@@ -798,14 +803,19 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       sent.set(messageId, { kind: "card" });
     }
     drafts.set(key, { messageId, draftId, lastAt: Date.now(), lastText: markdown, cardKit });
-    const timer = setTimeout(() => {
-      const current = drafts.get(key);
-      if (current?.messageId === messageId) {
+    // A preview nobody finished is removed two minutes after its last edit, not after its first frame.
+    const sweep = (afterMs: number): void => {
+      const timer = setTimeout(() => {
+        const current = drafts.get(key);
+        if (current?.messageId !== messageId) return;
+        const idle = Date.now() - current.lastAt;
+        if (idle < DRAFT_ORPHAN_MS) return sweep(DRAFT_ORPHAN_MS - idle);
         drafts.delete(key);
         void api.request("DELETE", `/open-apis/im/v1/messages/${messageId}`).catch(() => undefined);
-      }
-    }, 120_000);
-    (timer as { unref?: () => void }).unref?.();
+      }, afterMs);
+      (timer as { unref?: () => void }).unref?.();
+    };
+    sweep(DRAFT_ORPHAN_MS);
     return true;
   }
 
@@ -1033,7 +1043,7 @@ export default definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

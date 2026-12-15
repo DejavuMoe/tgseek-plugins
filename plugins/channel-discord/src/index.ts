@@ -723,6 +723,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
             if (existing.lastText === body) return true;
             existing.lastEditAt = Date.now();
             existing.lastText = body;
+            previews.touch(chatId, opts.threadId);
             await rest.patch(`/channels/${messageChannel.get(existing.messageId) ?? chatId}/messages/${existing.messageId}`, { content: body }, { signal: opts.signal });
             return true;
           }
@@ -807,7 +808,7 @@ export default definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {

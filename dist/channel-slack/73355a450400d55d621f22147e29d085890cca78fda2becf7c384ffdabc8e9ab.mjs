@@ -271,6 +271,11 @@ class DraftPreviews {
     this.previews.set(key, preview);
     this.arm(key, chatId);
   }
+  touch(chatId, threadId) {
+    const key = DraftPreviews.key(chatId, threadId);
+    if (this.previews.has(key))
+      this.arm(key, chatId);
+  }
   take(chatId, threadId) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
@@ -1141,6 +1146,7 @@ function createSlackInstance(ctx, deps = {}) {
               return true;
             existing.lastEditAt = Date.now();
             existing.lastText = body;
+            previews.touch(chatId, opts.threadId);
             await api.call("chat.update", { channel: messageChannel.get(existing.messageId) ?? chatId, ts: existing.messageId, text: body }, opts.signal);
             return true;
           }
@@ -1250,7 +1256,7 @@ var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

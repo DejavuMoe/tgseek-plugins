@@ -294,6 +294,9 @@ describe("outbound", () => {
   });
 
   test("helpers", () => {
+    // Ten mentions or more: "@_user_1" must not eat the beginning of "@_user_10".
+    const many = Array.from({ length: 11 }, (_, i) => ({ key: `@_user_${i + 1}`, name: `N${i + 1}` }));
+    expect(parseContent("text", JSON.stringify({ text: "@_user_1 @_user_10 @_user_11" }), many as any).text).toBe("@N1 @N10 @N11");
     expect(parseContent("post", JSON.stringify({ zh_cn: { title: "T", content: [[{ tag: "text", text: "a " }, { tag: "a", text: "l", href: "https://x" }], [{ tag: "img", image_key: "k" }]] } })))
       .toEqual({ text: "T\na l (https://x)\n[图片]", imageKeys: ["k"], files: [] });
     expect(toFeishuMarkdown("`_x_` _y_")).toBe("`_x_` *y*");

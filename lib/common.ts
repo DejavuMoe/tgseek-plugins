@@ -372,6 +372,12 @@ export class DraftPreviews {
     this.arm(key, chatId);
   }
 
+  /** The preview was just edited in place: it is alive, and is not swept as abandoned while its answer is still written. */
+  touch(chatId: string, threadId?: string): void {
+    const key = DraftPreviews.key(chatId, threadId);
+    if (this.previews.has(key)) this.arm(key, chatId);
+  }
+
   /** Removes and returns the preview a final message should replace. */
   take(chatId: string, threadId?: string): DraftPreview | undefined {
     const key = DraftPreviews.key(chatId, threadId);
