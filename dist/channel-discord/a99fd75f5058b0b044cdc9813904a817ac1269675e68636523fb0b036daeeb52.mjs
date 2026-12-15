@@ -312,6 +312,7 @@ class DiscordGateway {
   seq = null;
   socket;
   fatal;
+  established = false;
   readyResolvers = [];
   constructor(options) {
     this.options = options;
@@ -324,6 +325,7 @@ class DiscordGateway {
         if (signal.aborted)
           return;
         const url = `${base.replace(/\/+$/, "")}/?v=10&encoding=json`;
+        this.established = false;
         const code = await this.session(url, signal);
         if (signal.aborted)
           return;
@@ -337,6 +339,8 @@ class DiscordGateway {
         }
         if (NO_RESUME.has(code))
           this.resetSession();
+        if (this.established)
+          failures = 0;
         failures = code === 1000 || code === 4000 ? 0 : failures + 1;
       } catch (err) {
         if (signal.aborted)
@@ -347,7 +351,7 @@ class DiscordGateway {
           for (const r of this.readyResolvers.splice(0))
             r.reject(err instanceof Error ? err : new Error(String(err)));
       }
-      this.options.onStatus({ state: "reconnecting" });
+      this.options.onStatus({ state: "reconnecting", attempt: failures });
       await sleep(backoffMs(failures, 60000), signal).catch(() => {
         return;
       });
@@ -446,6 +450,7 @@ class DiscordGateway {
             this.options.log.warn("discord dispatch failed", { type, err: errorMessage(err) });
           }
           if (type === "READY" || type === "RESUMED") {
+            this.established = true;
             this.options.onStatus({ state: "connected", transport: "gateway" });
             for (const r of this.readyResolvers.splice(0))
               r.resolve();
@@ -1722,7 +1727,7 @@ var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.1.2",
+  version: "2.1.3",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -45,6 +45,8 @@ export class DiscordGateway {
   private seq: number | null = null;
   private socket: WebSocket | undefined;
   private fatal: string | undefined;
+  /** Whether the current connection reached READY or RESUMED. */
+  private established = false;
   readyResolvers: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
 
   constructor(private readonly options: GatewayOptions) {}
@@ -58,6 +60,7 @@ export class DiscordGateway {
         // Stopped while the address was looked up: no connection is opened that nobody would close.
         if (signal.aborted) return;
         const url = `${base.replace(/\/+$/, "")}/?v=10&encoding=json`;
+        this.established = false;
         const code = await this.session(url, signal);
         if (signal.aborted) return;
         const fatal = FATAL_CLOSE.get(code);
@@ -68,6 +71,8 @@ export class DiscordGateway {
           return;
         }
         if (NO_RESUME.has(code)) this.resetSession();
+        // A connection that worked starts the count over: one drop after days of service is a first failure.
+        if (this.established) failures = 0;
         failures = code === 1000 || code === 4000 ? 0 : failures + 1;
       } catch (err) {
         if (signal.aborted) return;
@@ -75,7 +80,7 @@ export class DiscordGateway {
         this.options.log.warn("discord gateway connection failed", { err: errorMessage(err), failures });
         if (failures === 1) for (const r of this.readyResolvers.splice(0)) r.reject(err instanceof Error ? err : new Error(String(err)));
       }
-      this.options.onStatus({ state: "reconnecting" });
+      this.options.onStatus({ state: "reconnecting", attempt: failures });
       await sleep(backoffMs(failures, 60_000), signal).catch(() => undefined);
     }
   }
@@ -172,6 +177,7 @@ export class DiscordGateway {
             this.options.log.warn("discord dispatch failed", { type, err: errorMessage(err) });
           }
           if (type === "READY" || type === "RESUMED") {
+            this.established = true;
             this.options.onStatus({ state: "connected", transport: "gateway" });
             for (const r of this.readyResolvers.splice(0)) r.resolve();
           }
