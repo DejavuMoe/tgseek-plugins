@@ -7,7 +7,7 @@
       "id": "channel-discord",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.0",
+      "version": "2.1.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -37,9 +37,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
-      "sha256": "1ca340520848a056381e58d9f9eda941c3139d78883b5ddffe8571e11a64ae9b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/b8dbbae16fea492ae036290024f7e142b4fa3edb6d9948b1beea9f5ae4f547fb.mjs",
-      "bundleSha256": "b8dbbae16fea492ae036290024f7e142b4fa3edb6d9948b1beea9f5ae4f547fb"
+      "sha256": "f43fe06a54daf2cbbab8930d3dda254ffb4858fdc2e3a299609018d7f44b42fc",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/0a18e1f30fdb24e90e545b36eb4966a89aae294e57777739525125bc4fc2f277.mjs",
+      "bundleSha256": "0a18e1f30fdb24e90e545b36eb4966a89aae294e57777739525125bc4fc2f277"
     },
     {
       "id": "channel-feishu",
@@ -161,7 +161,7 @@
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.4.0",
+      "version": "2.4.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -198,9 +198,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "84cc43337897b6bd922940fd38bd48db6b0cef98225aa7be6b26ee02aa98912a",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/81f78126629eeab82cc5b11cc75c092fb9897898154859941b099dd7057ad06b.mjs",
-      "bundleSha256": "81f78126629eeab82cc5b11cc75c092fb9897898154859941b099dd7057ad06b"
+      "sha256": "be808680a49d114ab0cdcf5afca71c118b71973c172473cc101d274c29980dd8",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/2614f8985f2d5b8dddf53ebb905986891255e75abd6995a6af90382643a2457f.mjs",
+      "bundleSha256": "2614f8985f2d5b8dddf53ebb905986891255e75abd6995a6af90382643a2457f"
     },
     {
       "id": "channel-wecom",
@@ -279,7 +279,7 @@
       "id": "feed-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.0.0",
+      "version": "1.0.1",
       "risk": "standard",
       "category": "monitoring",
       "minCoreVersion": "0.4.0",
@@ -300,9 +300,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/feed-watch/plugin.json",
-      "sha256": "d8af01e72adc7c8432f963331f0e80f4448311739781ef2c2a7f12b46187072b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/71ebe2075e7ef1fce37558ef80104e97aabb42e2e4d92d2e915885cbd5d87a60.mjs",
-      "bundleSha256": "71ebe2075e7ef1fce37558ef80104e97aabb42e2e4d92d2e915885cbd5d87a60"
+      "sha256": "84f868897f27a29ba9c64639d48529b1b9dd5e012530940ce43402b5028a8902",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/a66b15fddb35cd9ca94f0bf2c7cc401baf3c7b41504c990a6d0be74aa8aee20e.mjs",
+      "bundleSha256": "a66b15fddb35cd9ca94f0bf2c7cc401baf3c7b41504c990a6d0be74aa8aee20e"
     },
     {
       "id": "github-watch",
@@ -461,7 +461,7 @@
       "id": "webhook-ingress",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.0.1",
+      "version": "1.0.2",
       "risk": "standard",
       "category": "utility",
       "minCoreVersion": "0.5.3",
@@ -487,9 +487,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/webhook-ingress/plugin.json",
-      "sha256": "2ca6d70bf668db4b1b63882eb7d64df852b10e6462cb3e93e36597395590f716",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/1f1e53672f5b7afd452c27d952f0630598d95d9277c3e67a9b5344d20e444842.mjs",
-      "bundleSha256": "1f1e53672f5b7afd452c27d952f0630598d95d9277c3e67a9b5344d20e444842"
+      "sha256": "4f4f3980f3c29cefdbb5aecf946656da4956a64b13edda9beba38751ed191a63",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/7d3c7c1284bbc9ce58ea4d9b492eca1f36e3daaced440111ff13bd4eb5234502.mjs",
+      "bundleSha256": "7d3c7c1284bbc9ce58ea4d9b492eca1f36e3daaced440111ff13bd4eb5234502"
     }
   ],
   "retired": [

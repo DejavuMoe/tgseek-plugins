@@ -240,6 +240,22 @@ describe("polling", () => {
     expect(h.callsTo("/deleteWebhook")).toHaveLength(1);
     await adapter.stop();
   });
+
+  test("once polling works again after a failure, the status says connected again", async () => {
+    let polls = 0;
+    const { h, adapter } = setup({}, {
+      getUpdates: async () => {
+        if (++polls === 1) throw new Error("bad gateway");
+        await Bun.sleep(30);
+        return { ok: true, result: [] };
+      },
+    });
+    await adapter.start(async () => undefined);
+    await until(() => h.statuses.length >= 3, 8_000);
+    expect(h.statuses.map((s) => s.state)).toEqual(["connected", "reconnecting", "connected"]);
+    expect(h.statuses[2]).toEqual(h.statuses[0]!);
+    await adapter.stop();
+  }, 10_000);
 });
 
 describe("outbound", () => {
@@ -767,13 +783,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.4.0");
+    expect(manifest.version).toBe("2.4.1");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.4.0");
+    expect(item.version).toBe("2.4.1");
     expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];

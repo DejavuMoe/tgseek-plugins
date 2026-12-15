@@ -9,6 +9,7 @@ function createHarness(config: Record<string, unknown> = {}) {
   const tools = new Map<string, any>();
   let webhookHandler: ((req: Request) => Response | Promise<Response>) | undefined;
   const sentMarkdown: Array<{ scopeKey: string; markdown: string }> = [];
+  const failing = { next: false };
   const emittedGoals: Array<{ tag: string; context: string }> = [];
 
   const parsedConfig = plugin.configSchema!.parse(config);
@@ -28,6 +29,10 @@ function createHarness(config: Record<string, unknown> = {}) {
     webhookPath: "/webhooks/plugin/webhook-ingress",
     notify: {
       async sendMarkdown(scopeKey: string, markdown: string) {
+        if (failing.next) {
+          failing.next = false;
+          throw new Error("channel not connected");
+        }
         sentMarkdown.push({ scopeKey, markdown });
         return true;
       },
@@ -70,7 +75,7 @@ function createHarness(config: Record<string, unknown> = {}) {
     http: {} as any,
   };
 
-  return { tools, webhookHandler: () => webhookHandler!, sentMarkdown, emittedGoals, ownerCtx };
+  return { tools, webhookHandler: () => webhookHandler!, sentMarkdown, emittedGoals, ownerCtx, failing };
 }
 
 describe("webhook-ingress plugin", () => {
@@ -166,6 +171,21 @@ describe("webhook-ingress plugin", () => {
     // Delete endpoint
     const deleted = await tools.get("webhook_delete").execute({ id: "dmit-stock" }, ownerCtx);
     expect(deleted).toEqual({ deleted: true, id: "dmit-stock" });
+  });
+
+  test("a delivery that failed is not remembered: the sender's retry goes through", async () => {
+    const { tools, webhookHandler, sentMarkdown, ownerCtx, failing } = createHarness({ defaultDedupSec: 60 });
+    const created = await tools.get("webhook_create").execute(tools.get("webhook_create").schema.parse({ id: "alerts", mode: "notify" }), ownerCtx);
+    const post = () => webhookHandler()(new Request("http://127.0.0.1/webhooks/plugin/webhook-ingress/alerts", {
+      method: "POST", headers: { authorization: `Bearer ${created.secret}`, "content-type": "application/json" }, body: JSON.stringify({ title: "disk full" }),
+    }));
+    failing.next = true;
+    await expect(post()).rejects.toThrow("channel not connected");
+    const retry = await post();
+    expect(await retry.json()).toMatchObject({ notified: true, deduplicated: false });
+    expect(sentMarkdown).toHaveLength(1);
+    // Once it was delivered, the same body is a duplicate again.
+    expect(await (await post()).json()).toMatchObject({ notified: false, deduplicated: true });
   });
 
   test("supports hmac-sha256 signature authentication and goal-only mode", async () => {

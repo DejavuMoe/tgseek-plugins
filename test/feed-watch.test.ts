@@ -76,6 +76,24 @@ describe("feed-watch: RSS / Atom", () => {
     expect(render(feedPlaybook, playbookCtx(params, http), third.collected, report.nextState).outcome).toBe("skipped");
   });
 
+  test("a feed longer than what is remembered is not reported again on every run", async () => {
+    const items = (from: number, count: number) => Array.from({ length: count }, (_, i) => `<item><title>Episode ${from - i}</title><guid>ep-${from - i}</guid></item>`).join("");
+    let body = `<rss version="2.0"><channel><title>Podcast</title>${items(600, 600)}</channel></rss>`;
+    const http = { getText: async () => ({ ok: true, status: 200, text: body }) };
+    const params = feedPlaybook.paramsSchema.parse({ url: "https://example.com/all.xml" });
+    const first = await feedPlaybook.collect(playbookCtx(params, http) as any, null);
+    const baseline = render(feedPlaybook, playbookCtx(params, http), first.collected, null);
+    const second = await feedPlaybook.collect(playbookCtx(params, http) as any, baseline.nextState);
+    expect(second.collected.fresh).toEqual([]);
+    // A new episode at the top is still the only news.
+    body = `<rss version="2.0"><channel><title>Podcast</title>${items(601, 601)}</channel></rss>`;
+    const third = await feedPlaybook.collect(playbookCtx(params, http) as any, baseline.nextState);
+    expect(third.collected.fresh.map((e) => e.title)).toEqual(["Episode 601"]);
+    const report = render(feedPlaybook, playbookCtx(params, http), third.collected, baseline.nextState);
+    const fourth = await feedPlaybook.collect(playbookCtx(params, http) as any, report.nextState);
+    expect(fourth.collected.fresh).toEqual([]);
+  });
+
   test("an unsafe link is reported as plain text", async () => {
     const http = { getText: async () => ({ ok: true, status: 200, text: RSS }) };
     const params = feedPlaybook.paramsSchema.parse({ url: "https://example.com/feed.xml" });

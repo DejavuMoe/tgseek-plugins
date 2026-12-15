@@ -300,6 +300,9 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     for (const event of events) await inbound.emit(event);
   }
 
+  /** What start() reported: said again when polling works after a failure, so the status does not stay "reconnecting". */
+  let connected: Record<string, unknown> | undefined;
+
   async function pollLoop(signal: AbortSignal): Promise<void> {
     let offset = ctx.storage.get<number>("offset");
     let failures = 0;
@@ -310,6 +313,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
           timeout: config.pollTimeoutSec,
           allowed_updates: UPDATE_TYPES,
         }, { signal });
+        if (failures > 0 && connected) ctx.reportStatus(connected);
         failures = 0;
         for (const update of updates) {
           offset = update.update_id + 1;
@@ -703,11 +707,12 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         running = true;
         loop = pollLoop(signal);
       }
-      ctx.reportStatus({
+      connected = {
         state: "connected", mode: config.mode, account: me.username ? `@${me.username}` : String(me.id),
         // Shown as a health hint by tgseek v0.6.3+; older versions ignore it.
         ...(me.can_read_all_group_messages === false ? { problems: [GROUP_PRIVACY_PROBLEM] } : {}),
-      });
+      };
+      ctx.reportStatus(connected);
     },
 
     async stop() {
@@ -778,7 +783,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.4.0",
+  version: "2.4.1",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -316,6 +316,8 @@ class DiscordGateway {
     while (!signal.aborted && !this.fatal) {
       try {
         const base = this.sessionId && this.resumeUrl ? this.resumeUrl : await this.options.resolveUrl();
+        if (signal.aborted)
+          return;
         const url = `${base.replace(/\/+$/, "")}/?v=10&encoding=json`;
         const code = await this.session(url, signal);
         if (signal.aborted)
@@ -517,14 +519,6 @@ class DiscordRest {
           throw err;
         throw new DiscordApiError(route, 0, undefined, `network error: ${errorMessage(err)}`);
       }
-      if (res.status === 429 && attempt < 3) {
-        const data = await res.json().catch(() => ({}));
-        const wait = Number(data.retry_after ?? res.headers.get("retry-after") ?? 1);
-        if (wait <= 15) {
-          await sleep(Math.ceil(wait * 1000) + 50, options.signal);
-          continue;
-        }
-      }
       if (res.status === 204)
         return;
       const raw = await res.text();
@@ -532,6 +526,13 @@ class DiscordRest {
       try {
         data = raw ? JSON.parse(raw) : null;
       } catch {}
+      if (res.status === 429 && attempt < 3) {
+        const wait = Number(data?.retry_after ?? res.headers.get("retry-after") ?? 1);
+        if (wait <= 15) {
+          await sleep(Math.ceil(wait * 1000) + 50, options.signal);
+          continue;
+        }
+      }
       if (!res.ok) {
         const err = data;
         throw new DiscordApiError(route, res.status, err?.code, err?.message ?? `HTTP ${res.status}`);
@@ -1715,7 +1716,7 @@ var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {
