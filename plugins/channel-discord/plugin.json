@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "channel-discord",
   "kind": "plugin",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "minCoreVersion": "0.6.2",
   "risk": "elevated",
   "category": "channel",
