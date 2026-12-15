@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
-import { buildCard, createFeishuInstance, FeishuConfig, feishuReactionEmoji, parseContent, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
+import { buildCard, createFeishuInstance, FeishuConfig, feishuReactionEmoji, parseContent, textAfterMention as feishuAfterMention, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
 import { decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf } from "../plugins/channel-feishu/src/frame.ts";
 import { fromBase64, sha256Hex, toBase64 } from "../lib/common.ts";
@@ -124,7 +124,7 @@ describe("events webhook", () => {
     await post(adapter, { schema: "2.0", header: { event_id: "b1", event_type: "im.chat.member.bot.added_v1", token: VERIFY_TOKEN }, event: { chat_id: "oc_other", name: "Other" } });
     await until(() => h.events.length === 4);
     const byType = (kind: string) => h.events.find((e) => (e.message?.chatType ?? e.event?.kind) === kind);
-    expect(byType("group").message).toMatchObject({ text: "@Seek look", mentionsSelf: true, threadId: "om_root", replyTo: { messageId: "om_parent" } });
+    expect(byType("group").message).toMatchObject({ text: "@Seek look", mentionsSelf: true, textAfterMention: "look", threadId: "om_root", replyTo: { messageId: "om_parent" } });
     const p2p = byType("private").message;
     expect(p2p).toMatchObject({ chatId: "ou_ann", text: "[图片]", kind: "media" });
     expect(p2p.images).toHaveLength(1);
@@ -490,5 +490,29 @@ describe("native tools", () => {
     expect(h.calls.at(-1)!.url.pathname).toBe("/open-apis/im/v1/chats/oc_group");
     await expect(run("feishu_set_chat_info", {})).rejects.toThrow(/at least/);
     await expect(run("feishu_set_chat_info", { name: "x" }, toolCtx({ chatId: "oc_bad" }))).rejects.toThrow(/Feishu refused to update the chat info/);
+  });
+});
+
+describe("a command after a mention (textAfterMention)", () => {
+  const bot = { key: "@_user_1", id: { open_id: "ou_bot" }, name: "Seek" };
+  const ann = { key: "@_user_2", id: { open_id: "ou_ann" }, name: "Ann" };
+  const text = (value: string) => JSON.stringify({ text: value });
+  test("is read from the mention record of the placeholder the text begins with", () => {
+    expect(feishuAfterMention("text", text("@_user_1 /stop"), [bot], "ou_bot")).toBe("/stop");
+    // Feishu may join a mention and what follows without a space; the record says where the mention ends.
+    expect(feishuAfterMention("text", text("@_user_1/stop"), [bot], "ou_bot")).toBe("/stop");
+    expect(feishuAfterMention("text", text("@_user_1 /skill notes @_user_2"), [bot, ann], "ou_bot")).toBe("/skill notes @Ann");
+    expect(parseContent("text", text("@_user_1 /skill notes @_user_2"), [bot, ann]).text.endsWith("/skill notes @Ann")).toBe(true);
+    // Another account first, two mentions joined, a mention further on, a rich post, no record: nothing.
+    expect(feishuAfterMention("text", text("@_user_2 /stop"), [bot, ann], "ou_bot")).toBeUndefined();
+    expect(feishuAfterMention("text", text("@_user_2@_user_1 /stop"), [bot, ann], "ou_bot")).toBeUndefined();
+    expect(feishuAfterMention("text", text("hi @_user_1 /stop"), [bot], "ou_bot")).toBeUndefined();
+    expect(feishuAfterMention("text", text("@Seek /stop"), [], "ou_bot")).toBeUndefined();
+    expect(feishuAfterMention("post", text("@_user_1 /stop"), [bot], "ou_bot")).toBeUndefined();
+    expect(feishuAfterMention("text", text("@_user_1 /stop"), [bot], undefined)).toBeUndefined();
+    expect(feishuAfterMention("text", "not json", [bot], "ou_bot")).toBeUndefined();
+    // "@_user_1" is the beginning of "@_user_10": the longer key is the one at the start.
+    const tenth = { key: "@_user_10", id: { open_id: "ou_ann" }, name: "Ann" };
+    expect(feishuAfterMention("text", text("@_user_10 /stop"), [bot, tenth], "ou_bot")).toBeUndefined();
   });
 });

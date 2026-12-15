@@ -70,7 +70,10 @@ export const RESERVED_PLUGIN_IDS: readonly string[] = [
   ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
 ];
 /** Commands the core answers itself; a plugin cannot register them. */
-export const RESERVED_COMMANDS: readonly string[] = ["pair", "help", "me", "forget", "start", "stop", "settings"];
+export const RESERVED_COMMANDS: readonly string[] = [
+  "pair", "help", "me", "forget", "start", "stop", "settings",
+  "learned", "new", "retry", "skill", "model", "think", "usage",
+];
 export const STORAGE_SCOPES = ["plugin", "chat", "chat-history", "memory"] as const;
 /** `automation` entries that are a fixed word; `playbook:<id>` and `command:<name>` carry a name. */
 export const AUTOMATION_ENTRIES = [

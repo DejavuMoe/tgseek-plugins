@@ -667,6 +667,20 @@ function buildCard(markdown, buttons, streaming = false) {
   };
 }
 var DRAFT_ORPHAN_MS = 120000;
+function textAfterMention(type, content, mentions = [], selfOpenId) {
+  if (type !== "text" || !selfOpenId)
+    return;
+  let raw = "";
+  try {
+    raw = String(JSON.parse(content).text ?? "");
+  } catch {
+    return;
+  }
+  const lead = [...mentions].sort((a, b) => b.key.length - a.key.length).find((m) => m.key && raw.startsWith(m.key));
+  if (!lead || lead.id.open_id !== selfOpenId)
+    return;
+  return parseContent(type, JSON.stringify({ text: raw.slice(lead.key.length) }), mentions).text.trimStart();
+}
 function parseContent(type, content, mentions = []) {
   let data = {};
   try {
@@ -925,6 +939,7 @@ function createFeishuInstance(ctx, deps = {}) {
       softMuted.delete(`${msg.chat_id}:${senderId}`);
     }
     const parsed = parseContent(msg.message_type, msg.content, msg.mentions);
+    const afterMention = textAfterMention(msg.message_type, msg.content, msg.mentions, me?.openId);
     const message = {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
@@ -939,6 +954,7 @@ function createFeishuInstance(ctx, deps = {}) {
       text: parsed.text,
       ...msg.parent_id ? { replyTo: { messageId: msg.parent_id } } : {},
       mentionsSelf: Boolean(me && msg.mentions?.some((m) => m.id.open_id === me.openId)),
+      ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
       ...parsed.imageKeys.length ? { images: parsed.imageKeys.map((key) => resourceImage(msg.message_id, key)) } : {},
       ...parsed.files.length ? { attachments: parsed.files.map((file) => resourceFile(msg.message_id, file)) } : {},
       timestampMs: Number(msg.create_time) || Date.now(),
@@ -1678,7 +1694,7 @@ var src_default = definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {
@@ -1706,5 +1722,6 @@ export {
   feishuDriver,
   feishuEmojiType,
   feishuReactionEmoji,
-  parseContent
+  parseContent,
+  textAfterMention
 };

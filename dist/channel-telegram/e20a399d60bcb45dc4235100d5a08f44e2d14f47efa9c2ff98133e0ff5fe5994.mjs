@@ -406,6 +406,13 @@ function mentionsBot(text, entities, me) {
   const handle = me.username ? `@${me.username.toLowerCase()}` : null;
   return entities.some((e) => e.type === "mention" && handle !== null && text.slice(e.offset, e.offset + e.length).toLowerCase() === handle || e.type === "text_mention" && e.user?.id === me.id || e.type === "bot_command" && handle !== null && text.slice(e.offset, e.offset + e.length).toLowerCase().endsWith(handle));
 }
+function textAfterMention(text, entities, me) {
+  if (!text || !entities)
+    return;
+  const handle = me.username ? `@${me.username.toLowerCase()}` : null;
+  const lead = entities.find((e) => e.offset === 0 && (e.type === "mention" && handle !== null && text.slice(0, e.length).toLowerCase() === handle || e.type === "text_mention" && e.user?.id === me.id));
+  return lead ? text.slice(lead.length).trimStart() : undefined;
+}
 function replyTargetOf(msg, ctx) {
   const reply = msg.reply_to_message;
   if (!reply || reply.forum_topic_created)
@@ -436,6 +443,7 @@ function normalizeMessage(msg, ctx, opts) {
   const replyTo = replyTargetOf(msg, ctx);
   const forwardedFrom = forwardOf(msg);
   const threadId = msg.is_topic_message && msg.message_thread_id ? String(msg.message_thread_id) : undefined;
+  const afterMention = textAfterMention(body, msg.entities ?? msg.caption_entities, ctx.me);
   return {
     instanceId: ctx.instanceId,
     platform: "telegram",
@@ -451,6 +459,7 @@ function normalizeMessage(msg, ctx, opts) {
     ...replyTo ? { replyTo } : {},
     ...forwardedFrom ? { forwardedFrom } : {},
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
+    ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
     ...opts.edit ? { isEdit: true } : {},
     ...images.length ? { images } : {},
     ...attachments.length ? { attachments } : {},
@@ -1634,7 +1643,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.4.1",
+  version: "2.4.2",
   risk: "elevated",
   category: "channel",
   permissions: {

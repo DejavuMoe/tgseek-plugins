@@ -16,7 +16,7 @@ import plugin, {
   type TelegramDirectory,
   type TelegramModeration,
 } from "../plugins/channel-telegram/src/index.ts";
-import { normalizeUpdate, type NormalizeContext } from "../plugins/channel-telegram/src/normalize.ts";
+import { normalizeUpdate, textAfterMention as tgAfterMention, type NormalizeContext } from "../plugins/channel-telegram/src/normalize.ts";
 
 const TOKEN = "123456:ABC-secret_token";
 const ME = { id: 123456, is_bot: true, first_name: "Seek", username: "seek_bot" };
@@ -783,13 +783,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.4.1");
+    expect(manifest.version).toBe("2.4.2");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.4.1");
+    expect(item.version).toBe("2.4.2");
     expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
@@ -972,5 +972,29 @@ describe("channel tools", () => {
     expect(err).toBeInstanceOf(PluginToolError);
     expect(String(err.message)).toContain("deleteMessages");
     expect(String(err.message)).not.toContain(TOKEN);
+  });
+});
+
+describe("a command after a mention (textAfterMention)", () => {
+  const me = { id: 4242, username: "Seek_Bot" } as NormalizeContext["me"];
+  test("is read from the entity at the start, never from the text", () => {
+    expect(tgAfterMention("@seek_bot /stop", [{ type: "mention", offset: 0, length: 9 }], me)).toBe("/stop");
+    expect(tgAfterMention("@seek_bot   /forget me", [{ type: "mention", offset: 0, length: 9 }, { type: "bot_command", offset: 12, length: 7 }], me)).toBe("/forget me");
+    expect(tgAfterMention("Seek Bot /help", [{ type: "text_mention", offset: 0, length: 8, user: { id: 4242, is_bot: true, first_name: "Seek Bot" } }], me)).toBe("/help");
+    expect(tgAfterMention("@seek_bot", [{ type: "mention", offset: 0, length: 9 }], me)).toBe("");
+    // No entity, another account, a mention further on, a command addressed with @bot: nothing is reported.
+    expect(tgAfterMention("@seek_bot /stop", [], me)).toBeUndefined();
+    // The normalized message carries it, and only then.
+    const message = (text: string, offset: number) => (normalizeUpdate({ update_id: 1, message: {
+      message_id: 7, date: 1, chat: { id: -1001234, type: "supergroup", title: "Lab" }, from: { id: 5, is_bot: false, first_name: "Ann" },
+      text, entities: [{ type: "mention", offset, length: ctx.me.username!.length + 1 }],
+    } } as any, ctx)[0] as any).message;
+    expect(message(`@${ctx.me.username} /stop`, 0)).toMatchObject({ mentionsSelf: true, textAfterMention: "/stop" });
+    expect(message(`hi @${ctx.me.username} /stop`, 3)).not.toHaveProperty("textAfterMention");
+    expect(tgAfterMention("@seek_bot /stop", undefined, me)).toBeUndefined();
+    expect(tgAfterMention("@other_bot /stop", [{ type: "mention", offset: 0, length: 10 }], me)).toBeUndefined();
+    expect(tgAfterMention("hey @seek_bot /stop", [{ type: "mention", offset: 4, length: 9 }], me)).toBeUndefined();
+    expect(tgAfterMention("Ann /help", [{ type: "text_mention", offset: 0, length: 3, user: { id: 7, is_bot: false, first_name: "Ann" } }], me)).toBeUndefined();
+    expect(tgAfterMention("/stop@seek_bot", [{ type: "bot_command", offset: 0, length: 14 }], me)).toBeUndefined();
   });
 });

@@ -38,7 +38,7 @@ import {
 import {
   backoffMs, errorMessage, fromBase64, hmacHex, Inbound, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
-import { describe, numericChoice, segmentsOf, type MediaRef, type Segment } from "./segments.ts";
+import { describe, numericChoice, segmentsOf, textAfterMention, type MediaRef, type Segment } from "./segments.ts";
 import { createOneBotTools, ONEBOT_TOOL_NAMES } from "./tools.ts";
 
 export { ONEBOT_TOOL_NAMES } from "./tools.ts";
@@ -363,6 +363,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     const segments: Segment[] = segmentsOf(ev.message ?? ev.raw_message ?? "");
     const nameOf = (qq: string) => (qq === selfId ? selfName : names.get(qq));
     const parsed = describe(segments, selfId, nameOf);
+    const afterMention = textAfterMention(segments, selfId, nameOf);
     const name = senderName(ev);
 
     // Numeric replies press the listed options.
@@ -426,6 +427,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       text: parsed.text || "[图片]",
       ...(replyTo ? { replyTo } : {}),
       mentionsSelf: parsed.mentionsSelf,
+      ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
       ...(parsed.images.length ? { images: parsed.images.map((i) => image(i.url)) } : {}),
       ...(parsed.attachments.length ? { attachments: parsed.attachments.map((a) => attachment(a, isGroup ? chatId : undefined)) } : {}),
       timestampMs: (ev.time ?? Date.now() / 1000) * 1000,
@@ -903,7 +905,7 @@ export default definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
-  version: "2.0.1",
+  version: "2.0.2",
   risk: "elevated",
   category: "channel",
   permissions: {

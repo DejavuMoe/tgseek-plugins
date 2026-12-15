@@ -97,6 +97,16 @@ export function decodeSlackText(raw: string, userName: (id: string) => string | 
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
+/**
+ * The text after a mention of the bot that the message begins with (`<@U…> /stop` gives `/stop`): Slack's own
+ * mention markup at the very start, naming the bot's user id; what follows is decoded like the rest of the text.
+ * Undefined for anything else.
+ */
+export function textAfterMention(raw: string, selfId: string | undefined, userName: (id: string) => string | undefined): string | undefined {
+  const lead = selfId ? /^<@([UW][A-Z0-9]+)(?:\|[^>]+)?>/.exec(raw) : null;
+  return lead && lead[1] === selfId ? decodeSlackText(raw.slice(lead[0].length), userName).trimStart() : undefined;
+}
+
 /** Unicode emoji → Slack reaction name; `:name:` and bare names pass through. */
 export const SLACK_EMOJI: Record<string, string> = {
   "👍": "+1", "👎": "-1", "❤️": "heart", "❤": "heart", "🔥": "fire", "👏": "clap", "😂": "joy", "🤣": "rolling_on_the_floor_laughing",
@@ -254,7 +264,9 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     // Resolve a few mentioned users so the model reads names instead of ids.
     const mentioned = [...new Set([...(event.text ?? "").matchAll(/<@([UW][A-Z0-9]+)>/g)].map((m) => m[1]!))].filter((id) => id !== me?.userId).slice(0, 5);
     await Promise.all(mentioned.map((id) => user(id)));
-    const body = decodeSlackText(event.text ?? "", (id) => (id === me?.userId ? me.name : users.get(id) ? userDisplayName(users.get(id), id) : undefined));
+    const nameOf = (id: string) => (id === me?.userId ? me.name : users.get(id) ? userDisplayName(users.get(id), id) : undefined);
+    const body = decodeSlackText(event.text ?? "", nameOf);
+    const afterMention = textAfterMention(event.text ?? "", me?.userId, nameOf);
     const placeholder = files.length ? (images.length === files.length ? "[图片]" : `[文件 ${files.map((f) => f.name ?? f.id).join(", ")}]`) : "";
     const textValue = body || placeholder;
     if (!textValue) return null;
@@ -274,6 +286,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       kind: body ? "text" : "media",
       text: textValue,
       mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
+      ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
       ...(edit ? { isEdit: true } : {}),
       ...(images.length ? { images } : {}),
       ...(attachments.length ? { attachments } : {}),
@@ -767,7 +780,7 @@ export default definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {

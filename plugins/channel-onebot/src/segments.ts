@@ -87,6 +87,19 @@ function mediaRef(kind: InboundAttachmentKind, data: Record<string, string>): Me
   };
 }
 
+/**
+ * The text after an `at` of the bot that the message begins with (`@Bot /stop` gives `/stop`), read from the
+ * segments: the first one that is not the reply marker or blank text must be the `at` segment of the bot's own
+ * account. Undefined for anything else; the name written into the text is never compared.
+ */
+export function textAfterMention(segments: Segment[], selfId: string | undefined, name: (qq: string) => string | undefined = () => undefined): string | undefined {
+  if (!selfId) return undefined;
+  const at = segments.findIndex((seg) => !(seg.type === "reply" || (seg.type === "text" && !(seg.data.text ?? "").trim())));
+  const lead = at >= 0 ? segments[at]! : undefined;
+  if (!lead || lead.type !== "at" || lead.data.qq !== selfId) return undefined;
+  return describe(segments.slice(at + 1), selfId, name).text;
+}
+
 /** Plain text of a message for the model, with placeholders for media. */
 export function describe(segments: Segment[], selfId: string | undefined, name: (qq: string) => string | undefined = () => undefined): ParsedMessage {
   let text = "";

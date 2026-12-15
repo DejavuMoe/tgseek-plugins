@@ -187,6 +187,20 @@ export function mentionsBot(text: string | undefined, entities: TgEntity[] | und
     (e.type === "bot_command" && handle !== null && text.slice(e.offset, e.offset + e.length).toLowerCase().endsWith(handle)));
 }
 
+/**
+ * The text after a mention of the bot that the message begins with (`@bot /stop` gives `/stop`), read from the
+ * entity Telegram put at offset 0: a `mention` of the bot's username or a `text_mention` of its account. Undefined
+ * for anything else: tgseek reads a slash command from it, and never guesses a mention out of the text.
+ */
+export function textAfterMention(text: string | undefined, entities: TgEntity[] | undefined, me: NormalizeContext["me"]): string | undefined {
+  if (!text || !entities) return undefined;
+  const handle = me.username ? `@${me.username.toLowerCase()}` : null;
+  const lead = entities.find((e) => e.offset === 0 && (
+    (e.type === "mention" && handle !== null && text.slice(0, e.length).toLowerCase() === handle) ||
+    (e.type === "text_mention" && e.user?.id === me.id)));
+  return lead ? text.slice(lead.length).trimStart() : undefined;
+}
+
 function replyTargetOf(msg: TgMessage, ctx: NormalizeContext): InboundReplyTarget | undefined {
   const reply = msg.reply_to_message;
   // Inside a forum topic every message "replies" to the topic's creation service message.
@@ -217,6 +231,7 @@ export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { 
   const replyTo = replyTargetOf(msg, ctx);
   const forwardedFrom = forwardOf(msg);
   const threadId = msg.is_topic_message && msg.message_thread_id ? String(msg.message_thread_id) : undefined;
+  const afterMention = textAfterMention(body, msg.entities ?? msg.caption_entities, ctx.me);
   return {
     instanceId: ctx.instanceId,
     platform: "telegram",
@@ -232,6 +247,7 @@ export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { 
     ...(replyTo ? { replyTo } : {}),
     ...(forwardedFrom ? { forwardedFrom } : {}),
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
+    ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
     ...(opts.edit ? { isEdit: true } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
