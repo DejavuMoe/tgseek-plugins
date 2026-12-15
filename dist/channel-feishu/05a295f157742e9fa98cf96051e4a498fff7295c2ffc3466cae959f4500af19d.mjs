@@ -666,12 +666,14 @@ function buildCard(markdown, buttons, streaming = false) {
     body: { elements }
   };
 }
+var DRAFT_ORPHAN_MS = 120000;
 function parseContent(type, content, mentions = []) {
   let data = {};
   try {
     data = JSON.parse(content);
   } catch {}
-  const withMentions = (value) => mentions.reduce((acc, m) => acc.split(m.key).join(`@${m.name}`), value);
+  const ordered = [...mentions].sort((a, b) => b.key.length - a.key.length);
+  const withMentions = (value) => ordered.reduce((acc, m) => acc.split(m.key).join(`@${m.name}`), value);
   switch (type) {
     case "text":
       return { text: withMentions(String(data.text ?? "")), imageKeys: [], files: [] };
@@ -1398,16 +1400,22 @@ function createFeishuInstance(ctx, deps = {}) {
       sent.set(messageId, { kind: "card" });
     }
     drafts.set(key, { messageId, draftId, lastAt: Date.now(), lastText: markdown, cardKit });
-    const timer = setTimeout(() => {
-      const current = drafts.get(key);
-      if (current?.messageId === messageId) {
+    const sweep = (afterMs) => {
+      const timer = setTimeout(() => {
+        const current = drafts.get(key);
+        if (current?.messageId !== messageId)
+          return;
+        const idle = Date.now() - current.lastAt;
+        if (idle < DRAFT_ORPHAN_MS)
+          return sweep(DRAFT_ORPHAN_MS - idle);
         drafts.delete(key);
         api.request("DELETE", `/open-apis/im/v1/messages/${messageId}`).catch(() => {
           return;
         });
-      }
-    }, 120000);
-    timer.unref?.();
+      }, afterMs);
+      timer.unref?.();
+    };
+    sweep(DRAFT_ORPHAN_MS);
     return true;
   }
   async function endpoint(signal) {
@@ -1670,7 +1678,7 @@ var src_default = definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

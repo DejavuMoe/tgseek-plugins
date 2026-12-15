@@ -676,6 +676,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
             if (existing.lastText === body) return true;
             existing.lastEditAt = Date.now();
             existing.lastText = body;
+            previews.touch(chatId, opts.threadId);
             await api.call("chat.update", { channel: messageChannel.get(existing.messageId) ?? chatId, ts: existing.messageId, text: body }, opts.signal);
             return true;
           }
@@ -766,7 +767,7 @@ export default definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

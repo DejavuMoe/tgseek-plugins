@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { MAX_REACTION_CHARS, MAX_REACTIONS, openSocket, reactionList, type ChannelWebSocketLike } from "../lib/common.ts";
+import { DraftPreviews, MAX_REACTION_CHARS, MAX_REACTIONS, openSocket, reactionList, type ChannelWebSocketLike } from "../lib/common.ts";
 import { FakeSocket } from "./harness.ts";
 
 const url = "wss://example.com/gateway";
@@ -26,4 +26,20 @@ test("openSocket fails closed in proxy mode without a core WebSocket facade", ()
 test("reactionList dedupes, drops empty and over-long names and keeps the core's limits", () => {
   expect(reactionList(["👍", "", "👍", "x".repeat(MAX_REACTION_CHARS + 1), "+1"])).toEqual(["👍", "+1"]);
   expect(reactionList(Array.from({ length: 30 }, (_, i) => `r${i}`))).toHaveLength(MAX_REACTIONS);
+});
+
+test("a preview that is still edited is not swept as abandoned; one left alone is", async () => {
+  const orphans: string[] = [];
+  const previews = new DraftPreviews(0, async (_chat, preview) => void orphans.push(preview.messageId), 120);
+  previews.put("c", undefined, { messageId: "m1", draftId: 1, lastEditAt: Date.now(), lastText: "a" });
+  for (let i = 0; i < 4; i++) {
+    await Bun.sleep(60);
+    previews.touch("c");
+  }
+  expect(orphans).toEqual([]);
+  expect(previews.get("c")?.messageId).toBe("m1");
+  await Bun.sleep(200);
+  expect(orphans).toEqual(["m1"]);
+  previews.touch("c");
+  expect(previews.get("c")).toBeUndefined();
 });
