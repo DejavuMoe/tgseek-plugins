@@ -125,6 +125,58 @@ describe("normalization", () => {
     expect(request[0]).toMatchObject({ event: { kind: "join_request", user: { id: "8" } } });
   });
 
+  test("service messages of a group become service events; a private one and an ordinary message do not (2.7.0)", () => {
+    const group = { id: -1001234, type: "supergroup", title: "Lab" };
+    const svc = (id: number, fields: Record<string, unknown>, chat: Record<string, unknown> = group) =>
+      normalizeUpdate({ update_id: id, message: { message_id: id, date: 1_700_000_000, chat, from: { id: 5, is_bot: false, first_name: "Ann" }, ...fields } } as any, ctx);
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ new_chat_members: [{ id: 5, is_bot: false, first_name: "Ann" }] }, "joined"],
+      [{ left_chat_member: { id: 5, is_bot: false, first_name: "Ann" } }, "left"],
+      [{ pinned_message: { message_id: 1 } }, "pinned"],
+      [{ new_chat_title: "Lab 2" }, "chat_changed"],
+      [{ delete_chat_photo: true }, "chat_changed"],
+      [{ video_chat_started: {} }, "video_chat"],
+      [{ forum_topic_created: { name: "t" } }, "topic"],
+      [{ forum_topic_closed: {} }, "topic"],
+      [{ message_auto_delete_timer_changed: { message_auto_delete_time: 60 } }, "other"],
+    ];
+    cases.forEach(([fields, kind], i) => {
+      expect(svc(100 + i, fields)).toEqual([{ type: "service", service: {
+        instanceId: "inst1", platform: "telegram", chatId: "-1001234", chatType: "group", chatTitle: "Lab", messageId: String(100 + i), kind: kind as never, timestampMs: 1_700_000_000_000,
+      } }]);
+    });
+    // Not in a group: nothing, as before.
+    expect(svc(120, { pinned_message: { message_id: 1 } }, { id: 5, type: "private", first_name: "Ann" })).toEqual([]);
+    // An ordinary message stays a message.
+    expect(svc(121, { text: "hi" })[0]!.type).toBe("message");
+  });
+
+  test("a linked channel's automatic forward and posts sent as a chat carry what the rules need (2.7.0)", () => {
+    const group = { id: -1001234, type: "supergroup", title: "Lab" };
+    const news = { id: -1009999, type: "channel", title: "News" };
+    const other = { id: -1005555, type: "channel", title: "Spam" };
+    const msg = (id: number, fields: Record<string, unknown>, c: NormalizeContext = ctx) =>
+      (normalizeUpdate({ update_id: id, message: { message_id: id, date: 1, chat: group, text: "post", ...fields } } as any, c)[0] as any).message;
+    const linked: NormalizeContext = { ...ctx, linkedChat: (id) => (id === "-1001234" ? "-1009999" : undefined) };
+    const none: NormalizeContext = { ...ctx, linkedChat: () => "" };
+
+    const forward = msg(1, { sender_chat: news, is_automatic_forward: true }, none);
+    expect(forward.automaticForward).toBe(true);
+    expect(forward.sender).toMatchObject({ kind: "chat", id: "-1009999", linkedChannel: true });
+    // A comment written as the linked channel, and one as an unrelated channel.
+    expect(msg(2, { sender_chat: news }, linked).sender.linkedChannel).toBe(true);
+    expect(msg(3, { sender_chat: other }, linked).sender.linkedChannel).toBeUndefined();
+    expect(msg(4, { sender_chat: news }, none).sender.linkedChannel).toBeUndefined();
+    // Not known (the lookup failed): counted as linked, so no rule acts on a guess.
+    expect(msg(5, { sender_chat: other }).sender.linkedChannel).toBe(true);
+    // An anonymous admin is not a linked channel, and an ordinary message carries neither field.
+    expect(msg(6, { sender_chat: group }, linked).sender).toMatchObject({ kind: "anonymous_admin" });
+    expect(msg(6, { sender_chat: group }, linked).sender.linkedChannel).toBeUndefined();
+    const plain = msg(7, { from: { id: 5, is_bot: false, first_name: "Ann" } }, linked);
+    expect(plain.automaticForward).toBeUndefined();
+    expect(plain.sender.linkedChannel).toBeUndefined();
+  });
+
   test("chat ids keep @handles as strings", () => {
     expect(tgChatId("-1001")).toBe(-1001);
     expect(tgChatId("@news")).toBe("@news");
@@ -240,6 +292,33 @@ describe("webhook", () => {
     await until(() => denied.h.events.length === 2);
     expect(denied.h.callsTo("/unpinChatMessage")).toHaveLength(2);
     await denied.adapter.stop();
+  });
+
+  test("a post sent as another chat asks once for the group's linked channel (2.7.0)", async () => {
+    const send = (adapter: ReturnType<typeof setup>["adapter"], id: number, senderChat: number) => adapter.handleWebhook!(new Request("https://bot.example.com/webhooks/channel/inst1", {
+      method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "my-webhook-secret" },
+      body: JSON.stringify({ update_id: id, message: { message_id: id, date: 1, chat: { id: -1001234, type: "supergroup", title: "Lab" }, sender_chat: { id: senderChat, type: "channel", title: "C" }, text: "post" } }),
+    }));
+    const hook = { mode: "webhook" as const, publicUrl: "https://bot.example.com", webhookSecret: "hook" };
+    const { h, adapter } = setup(hook, { getChat: () => ({ ok: true, result: { id: -1001234, type: "supergroup", linked_chat_id: -1009999 } }) });
+    await adapter.start(async (e) => void h.events.push(e));
+    await send(adapter, 1, -1009999);
+    await send(adapter, 2, -1005555);
+    await until(() => h.events.length === 2);
+    expect(h.callsTo("/getChat")).toHaveLength(1);
+    expect(h.events.map((e: any) => e.message.sender.linkedChannel)).toEqual([true, undefined]);
+    await adapter.stop();
+
+    // A lookup that fails is not remembered, and the sender counts as linked meanwhile.
+    const failing = setup(hook, { getChat: () => new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: chat not found" }), { status: 400 }) });
+    await failing.adapter.start(async (e) => void failing.h.events.push(e));
+    await send(failing.adapter, 3, -1005555);
+    await until(() => failing.h.events.length === 1);
+    await send(failing.adapter, 4, -1005555);
+    await until(() => failing.h.events.length === 2);
+    expect(failing.h.callsTo("/getChat")).toHaveLength(2);
+    expect(failing.h.events.map((e: any) => e.message.sender.linkedChannel)).toEqual([true, true]);
+    await failing.adapter.stop();
   });
 
   test("the derived secret is stable and not the token", async () => {
@@ -390,6 +469,8 @@ describe("moderation and verification hooks", () => {
     const mod = adapter.modPort as TelegramModeration;
     await mod.kick("-100", "5");
     expect(methods()).toEqual(["banChatMember", "unbanChatMember"]);
+    await mod.banSenderChat!("-100", "-1005555");
+    expect(h.callsTo("/banChatSenderChat")[0]!.body).toEqual({ chat_id: -100, sender_chat_id: -1005555 });
     await mod.ban("-100", "6", { revokeMessages: true });
     expect(h.callsTo("/banChatMember")[1]!.body).toMatchObject({ user_id: 6, revoke_messages: true });
     await mod.approveJoinRequest!("-100", "7");
@@ -402,7 +483,7 @@ describe("moderation and verification hooks", () => {
     await mod.pin("-100", "12");
     await mod.unpin("-100", "12");
     await mod.unpinAll("-100");
-    expect(methods().slice(2)).toEqual(["banChatMember", "approveChatJoinRequest", "declineChatJoinRequest", "getChat", "setChatPermissions", "setChatPermissions", "pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"]);
+    expect(methods().slice(3)).toEqual(["banChatMember", "approveChatJoinRequest", "declineChatJoinRequest", "getChat", "setChatPermissions", "setChatPermissions", "pinChatMessage", "unpinChatMessage", "unpinAllChatMessages"]);
   });
 });
 
@@ -820,14 +901,14 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.6.0");
+    expect(manifest.version).toBe("2.7.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.6.0");
-    expect(item.minCoreVersion).toBe("0.6.2");
+    expect(item.version).toBe("2.7.0");
+    expect(item.minCoreVersion).toBe("0.6.9");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
     mod.default.setup({ channel: (d: unknown) => drivers.push(d) });

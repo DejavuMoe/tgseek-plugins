@@ -130,6 +130,8 @@ export interface TgChatFull extends TgChat {
   permissions?: TgChatPermissions;
   /** Private chats: the user's bio. */
   bio?: string;
+  /** A group: its linked channel; a channel: its discussion group. */
+  linked_chat_id?: number;
 }
 
 export interface TgUserProfilePhotos {
@@ -192,6 +194,30 @@ export interface TgMessage {
   poll?: { question: string };
   dice?: { emoji: string; value: number };
   forum_topic_created?: unknown;
+  // Service messages: what Telegram itself posts in a group.
+  new_chat_members?: TgUser[];
+  left_chat_member?: TgUser;
+  pinned_message?: unknown;
+  new_chat_title?: string;
+  new_chat_photo?: unknown;
+  delete_chat_photo?: boolean;
+  video_chat_scheduled?: unknown;
+  video_chat_started?: unknown;
+  video_chat_ended?: unknown;
+  video_chat_participants_invited?: unknown;
+  forum_topic_edited?: unknown;
+  forum_topic_closed?: unknown;
+  forum_topic_reopened?: unknown;
+  general_forum_topic_hidden?: unknown;
+  general_forum_topic_unhidden?: unknown;
+  group_chat_created?: boolean;
+  supergroup_chat_created?: boolean;
+  migrate_from_chat_id?: number;
+  message_auto_delete_timer_changed?: unknown;
+  boost_added?: unknown;
+  chat_background_set?: unknown;
+  proximity_alert_triggered?: unknown;
+  write_access_allowed?: unknown;
 }
 
 export interface TgChatMember {

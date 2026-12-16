@@ -177,6 +177,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
   const seenUpdates = new TtlMap<number, true>(10 * 60_000, 10_000);
   const draftUnsupported = new Set<string>();
+  /** The linked channel of each group (`""` for none), from `getChat`, asked when someone posts as another chat. */
+  const linkedChats = new TtlMap<string, string>(10 * 60_000, 2_000);
   /** Discussion groups where unpinning a channel post failed, so the warning is logged once. */
   const unpinFailed = new TtlMap<string, true>(86_400_000, 2_000);
   /** Drafts whose stop button the user pressed (`chatId:draftId`): no further previews. */
@@ -196,7 +198,32 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     image: (fileId, mime, size) => imageLoader(fileId, mime, size),
     file: (fileId, meta) => attachmentLoader(fileId, meta),
     resolveData: (data) => (data.startsWith("x:") ? aliases.get(data) : undefined),
+    linkedChat: (chatId) => linkedChats.get(chatId),
   });
+
+  /** Lookups of a linked channel under way, so updates that arrive together ask once. */
+  const linkedLookups = new Map<string, Promise<void>>();
+
+  /** Looks up a group's linked channel once every ten minutes; a failed lookup is not remembered. */
+  function learnLinkedChat(chatId: number): Promise<void> {
+    const key = String(chatId);
+    if (linkedChats.has(key)) return Promise.resolve();
+    let pending = linkedLookups.get(key);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const chat = await api.call<TgChatFull>("getChat", { chat_id: chatId });
+          linkedChats.set(key, chat.linked_chat_id ? String(chat.linked_chat_id) : "");
+        } catch (err) {
+          ctx.log.debug("telegram getChat for the linked channel failed", { chatId: key, err: errorMessage(err) });
+        } finally {
+          linkedLookups.delete(key);
+        }
+      })();
+      linkedLookups.set(key, pending);
+    }
+    return pending;
+  }
 
   /** Downloads a file into memory through `getFile` (never to disk), capped at 20 MiB. */
   async function loadFile(fileId: string, size: number | undefined, signal?: AbortSignal): Promise<Uint8Array> {
@@ -309,6 +336,11 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         if (!unpinFailed.has(chatId)) ctx.log.warn("telegram could not unpin a channel post in its discussion group", { chatId, err: err instanceof Error ? err.message : String(err) });
         unpinFailed.set(chatId, true);
       }
+    }
+    // A message sent as another chat: whether that chat is the group's linked channel needs the group's own record.
+    const sent = update.message ?? update.edited_message;
+    if (sent?.sender_chat && sent.sender_chat.id !== sent.chat.id && sent.chat.type !== "channel" && sent.chat.type !== "private" && !sent.is_automatic_forward) {
+      await learnLinkedChat(sent.chat.id);
     }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
@@ -637,6 +669,9 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     async unpinAll(chatId) {
       await api.call("unpinAllChatMessages", { chat_id: tgChatId(chatId) });
     },
+    async banSenderChat(chatId, senderChatId) {
+      await api.call("banChatSenderChat", { chat_id: tgChatId(chatId), sender_chat_id: tgNumber(senderChatId, "sender chat id") });
+    },
   };
 
   const adapter: ChannelAdapter = {
@@ -800,7 +835,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.6.0",
+  version: "2.7.0",
   risk: "elevated",
   category: "channel",
   permissions: {
