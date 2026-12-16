@@ -1048,6 +1048,7 @@ var TelegramConfig = z2.object({
   streaming: z2.boolean().default(true).describe("Stream replies with sendMessageDraft where Telegram allows it"),
   draftStopButton: z2.boolean().default(false).describe("Show a stop button under streamed drafts (can_stop); a press stops further previews, the final reply is still sent"),
   draftKeepOnStop: z2.boolean().default(true).describe("Keep the partial draft visible for a moment after the stop button is pressed (keep_on_stop)"),
+  unpinChannelPosts: z2.boolean().default(false).describe("Unpin the posts of a linked channel that Telegram pins in its discussion group by itself (the bot needs the right to pin messages there)"),
   dropPendingUpdates: z2.boolean().default(false),
   pollTimeoutSec: z2.number().int().min(1).max(50).default(30)
 });
@@ -1111,6 +1112,7 @@ function createTelegramInstance(ctx) {
   const aliases = new TtlMap(7 * 86400000, 20000);
   const seenUpdates = new TtlMap(10 * 60000, 1e4);
   const draftUnsupported = new Set;
+  const unpinFailed = new TtlMap(86400000, 2000);
   const stoppedDrafts = new TtlMap(10 * 60000, 2000);
   const lastDraftAt = new Map;
   let draftsDisabled = !config.streaming;
@@ -1216,6 +1218,18 @@ function createTelegramInstance(ctx) {
         ctx.log.debug("telegram draft stopped by the user", { chatId: String(stopped.chat.id), draftId: stopped.draft_id });
       }
       return;
+    }
+    const posted = update.message;
+    if (config.unpinChannelPosts && posted?.is_automatic_forward) {
+      const chatId = String(posted.chat.id);
+      try {
+        await api.call("unpinChatMessage", { chat_id: posted.chat.id, message_id: posted.message_id });
+        unpinFailed.delete(chatId);
+      } catch (err) {
+        if (!unpinFailed.has(chatId))
+          ctx.log.warn("telegram could not unpin a channel post in its discussion group", { chatId, err: err instanceof Error ? err.message : String(err) });
+        unpinFailed.set(chatId, true);
+      }
     }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
@@ -1696,7 +1710,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.5.0",
+  version: "2.6.0",
   risk: "elevated",
   category: "channel",
   permissions: {

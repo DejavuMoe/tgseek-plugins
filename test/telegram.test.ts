@@ -205,6 +205,43 @@ describe("webhook", () => {
     await adapter.stop();
   });
 
+  test("a linked channel's post is unpinned in its discussion group when the instance asks for it", async () => {
+    const post = (id: number, more: Record<string, unknown> = {}) => ({
+      update_id: id,
+      message: { message_id: id, date: 1, chat: { id: -1001234, type: "supergroup", title: "Lab" }, sender_chat: { id: -1009999, type: "channel", title: "News" }, text: "post", ...more },
+    });
+    const send = (adapter: ReturnType<typeof setup>["adapter"], update: unknown) => adapter.handleWebhook!(new Request("https://bot.example.com/webhooks/channel/inst1", {
+      method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "my-webhook-secret" }, body: JSON.stringify(update),
+    }));
+    const hook = { mode: "webhook" as const, publicUrl: "https://bot.example.com", webhookSecret: "hook" };
+
+    // Off by default: nothing is unpinned.
+    const off = setup(hook);
+    await off.adapter.start(async (e) => void off.h.events.push(e));
+    await send(off.adapter, post(1, { is_automatic_forward: true }));
+    await until(() => off.h.events.length === 1);
+    expect(off.h.callsTo("/unpinChatMessage")).toHaveLength(0);
+    await off.adapter.stop();
+
+    // On: the automatic forward is unpinned by its id, and still reaches the core as a message; other messages are left alone.
+    const on = setup({ ...hook, unpinChannelPosts: true });
+    await on.adapter.start(async (e) => void on.h.events.push(e));
+    await send(on.adapter, post(2, { is_automatic_forward: true }));
+    await send(on.adapter, post(3));
+    await until(() => on.h.events.length === 2);
+    expect(on.h.callsTo("/unpinChatMessage").map((c) => c.body)).toEqual([{ chat_id: -1001234, message_id: 2 }]);
+    await on.adapter.stop();
+
+    // A bot that may not pin: the post still arrives, and the failure is not repeated as an error for the update.
+    const denied = setup({ ...hook, unpinChannelPosts: true }, { unpinChatMessage: () => new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: not enough rights to manage pinned messages in the chat" }), { status: 400 }) });
+    await denied.adapter.start(async (e) => void denied.h.events.push(e));
+    expect((await send(denied.adapter, post(4, { is_automatic_forward: true }))).status).toBe(200);
+    expect((await send(denied.adapter, post(5, { is_automatic_forward: true }))).status).toBe(200);
+    await until(() => denied.h.events.length === 2);
+    expect(denied.h.callsTo("/unpinChatMessage")).toHaveLength(2);
+    await denied.adapter.stop();
+  });
+
   test("the derived secret is stable and not the token", async () => {
     const { h, adapter } = setup({ mode: "webhook", publicUrl: "https://bot.example.com" });
     await adapter.start(() => undefined);
@@ -783,13 +820,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.5.0");
+    expect(manifest.version).toBe("2.6.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.5.0");
+    expect(item.version).toBe("2.6.0");
     expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
