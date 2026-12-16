@@ -61,7 +61,7 @@ What each platform needs:
 
 ## A command after a mention
 
-`channel-telegram` `2.4.2`, `channel-discord` `2.1.4`, `channel-slack` `2.1.2`, `channel-feishu` `2.1.2` and `channel-onebot` `2.0.2` tell tgseek what follows a mention of the bot that a message begins with (`textAfterMention`, `@tgseek/sdk` `2.2.1`). A tgseek core that reads it (the release after `v0.6.6`) answers `@Bot /stop`, or any other slash command right after the mention, as the command; an older core ignores the field. Each plugin takes the mention from the platform's own mark (Telegram's entity, Discord's and Slack's mention markup, Feishu's mention record, OneBot's `at` segment), never from the bot's name in the text. `channel-wecom` needs no change: it already removes the mention a group message begins with.
+`channel-telegram` `2.5.0`, `channel-discord` `2.1.4`, `channel-slack` `2.1.2`, `channel-feishu` `2.1.2` and `channel-onebot` `2.0.2` tell tgseek what follows a mention of the bot that a message begins with (`textAfterMention`, `@tgseek/sdk` `2.2.1`). A tgseek core that reads it (the release after `v0.6.6`) answers `@Bot /stop`, or any other slash command right after the mention, as the command; an older core ignores the field. Each plugin takes the mention from the platform's own mark (Telegram's entity, Discord's and Slack's mention markup, Feishu's mention record, OneBot's `at` segment), never from the bot's name in the text. `channel-wecom` needs no change: it already removes the mention a group message begins with.
 
 ## Feed Watch
 

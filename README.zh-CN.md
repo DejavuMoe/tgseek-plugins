@@ -61,7 +61,7 @@
 
 ## @ 之后的命令
 
-`channel-telegram` `2.4.2`、`channel-discord` `2.1.4`、`channel-slack` `2.1.2`、`channel-feishu` `2.1.2` 和 `channel-onebot` `2.0.2` 会告诉 tgseek：消息开头 @ 机器人之后的内容是什么（`textAfterMention`，`@tgseek/sdk` `2.2.1`）。读取这个字段的 tgseek 核心（`v0.6.6` 之后的版本）会把 `@机器人 /stop` 以及紧跟在 @ 之后的其他斜杠命令当作命令来回答；旧版核心会忽略这个字段。每个插件都依据平台自己的标记来确定 @ 的位置（Telegram 的实体、Discord 和 Slack 的提及标记、飞书的提及记录、OneBot 的 `at` 段），不会拿机器人的名字去比对文本。`channel-wecom` 不需要改动：它本来就会去掉群消息开头的 @。
+`channel-telegram` `2.5.0`、`channel-discord` `2.1.4`、`channel-slack` `2.1.2`、`channel-feishu` `2.1.2` 和 `channel-onebot` `2.0.2` 会告诉 tgseek：消息开头 @ 机器人之后的内容是什么（`textAfterMention`，`@tgseek/sdk` `2.2.1`）。读取这个字段的 tgseek 核心（`v0.6.6` 之后的版本）会把 `@机器人 /stop` 以及紧跟在 @ 之后的其他斜杠命令当作命令来回答；旧版核心会忽略这个字段。每个插件都依据平台自己的标记来确定 @ 的位置（Telegram 的实体、Discord 和 Slack 的提及标记、飞书的提及记录、OneBot 的 `at` 段），不会拿机器人的名字去比对文本。`channel-wecom` 不需要改动：它本来就会去掉群消息开头的 @。
 
 ## 订阅监视（feed-watch）
 

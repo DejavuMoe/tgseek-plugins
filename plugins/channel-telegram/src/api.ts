@@ -317,6 +317,9 @@ export interface TgSticker {
   is_animated?: boolean;
   is_video?: boolean;
   set_name?: string;
+  file_size?: number;
+  /** A still picture of the sticker (WebP or JPEG); the only viewable form of an animated or video sticker. */
+  thumbnail?: { file_id: string; file_size?: number };
 }
 
 export interface TgStickerSet {

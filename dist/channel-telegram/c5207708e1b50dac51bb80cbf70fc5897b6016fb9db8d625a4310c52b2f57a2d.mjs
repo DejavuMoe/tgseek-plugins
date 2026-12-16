@@ -600,6 +600,8 @@ var TELEGRAM_TOOL_NAMES = [
 ];
 var STICKER_SET_TTL_MS = 10 * 60000;
 var STICKER_SET_CACHE = 16;
+var MAX_STICKER_VIEW_BYTES = 4 * 1024 * 1024;
+var STICKER_VIEW_SPARE_TRIES = 4;
 function stickerSetName(input) {
   const name = input.trim().replace(/^(?:https?:\/\/)?(?:t|telegram)\.me\/addstickers\//i, "").replace(/[/?#].*$/, "");
   if (!STICKER_SET_NAME.test(name))
@@ -890,13 +892,34 @@ function createTelegramTools(api, instanceId) {
       stickerSets.delete(stickerSets.keys().next().value);
     return set;
   }
+  async function stickerPicture(ctx, fileId, size) {
+    if (size !== undefined && size > MAX_STICKER_VIEW_BYTES)
+      return;
+    try {
+      const file = await api.call("getFile", { file_id: fileId }, { signal: ctx.signal, maxRetryAfterSec: 2 });
+      if (!file.file_path || (file.file_size ?? 0) > MAX_STICKER_VIEW_BYTES)
+        return;
+      const res = await api.download(file.file_path, ctx.signal);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {
+          return;
+        });
+        return;
+      }
+      return await readCapped(res, MAX_STICKER_VIEW_BYTES);
+    } catch (err) {
+      if (ctx.signal.aborted)
+        throw err;
+      return;
+    }
+  }
   const sticker = defineChannelTool({
     name: "tg_sticker",
-    description: "Telegram stickers. list: show a sticker set (its numbered stickers with their emoji). send: post one sticker of a set to the current chat, " + "chosen by number or by emoji (one of the matching stickers, at random). set is the set's short name or its https://t.me/addstickers/<name> link; " + "a sticker someone sent appears in the conversation as [\u2026 set=<name>]. Remember a set the user likes by saving its name.",
+    description: "Telegram stickers. list: show a sticker set (its numbered stickers with their emoji). view: look at the pictures of a set, " + "a few at a time starting at number (an animated sticker is shown as a still). send: post one sticker of a set to the current chat, " + "chosen by number or by emoji (one of the matching stickers, at random). set is the set's short name or its https://t.me/addstickers/<name> link; " + "a sticker someone sent appears in the conversation as [\u2026 set=<name>]. Remember a set the user likes by saving its name.",
     schema: z.object({
-      action: z.enum(["list", "send"]),
+      action: z.enum(["list", "view", "send"]),
       set: z.string().trim().min(1).max(160).describe("Sticker set short name or addstickers link"),
-      number: z.number().int().min(1).max(200).optional().describe("send: which sticker of the set, counted from 1 as list shows them"),
+      number: z.number().int().min(1).max(200).optional().describe("send: which sticker of the set, counted from 1 as list shows them. view: the first sticker to look at (default 1)"),
       emoji: z.string().trim().min(1).max(16).optional().describe("send: pick a sticker that stands for this emoji")
     }),
     anyOf: ["chat"],
@@ -910,6 +933,36 @@ function createTelegramTools(api, instanceId) {
           title: set.title.slice(0, 64),
           count: set.stickers.length,
           stickers: set.stickers.map((s, i) => `${i + 1} ${s.emoji ?? "?"}`).join(", ")
+        };
+      }
+      if (args.action === "view") {
+        const first = args.number ?? 1;
+        if (first > set.stickers.length)
+          throw new PluginToolError(`Set ${set.name} has ${set.stickers.length} stickers.`);
+        if (!ctx.images || ctx.images.remaining < 1) {
+          throw new PluginToolError("The pictures cannot be shown here: the model that answers cannot see images, or this turn already carries as many as it may. Use action list for the emoji.");
+        }
+        const shown = [];
+        const skipped = [];
+        const tries = ctx.images.remaining + STICKER_VIEW_SPARE_TRIES;
+        let next = first;
+        for (;next <= set.stickers.length && next - first < tries && ctx.images.remaining > 0; next++) {
+          const item = set.stickers[next - 1];
+          const still = item.is_animated || item.is_video ? item.thumbnail : { file_id: item.file_id, file_size: item.file_size };
+          const bytes = still ? await stickerPicture(ctx, still.file_id, still.file_size) : undefined;
+          const image = bytes ? ctx.images.attach(bytes) : false;
+          if (image)
+            shown.push(`image ${typeof image === "number" ? image : shown.length + 1} = sticker ${next} ${item.emoji ?? "?"}`);
+          else
+            skipped.push(next);
+        }
+        return {
+          ok: true,
+          set: set.name,
+          count: set.stickers.length,
+          shown: shown.join(", "),
+          ...skipped.length ? { notShown: skipped.join(", ") } : {},
+          ...next <= set.stickers.length ? { more: `view again with number ${next} for the next ones` } : {}
         };
       }
       let index;
@@ -1643,7 +1696,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.4.2",
+  version: "2.5.0",
   risk: "elevated",
   category: "channel",
   permissions: {

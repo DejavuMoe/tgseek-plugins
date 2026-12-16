@@ -783,13 +783,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.4.2");
+    expect(manifest.version).toBe("2.5.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.4.2");
+    expect(item.version).toBe("2.5.0");
     expect(item.minCoreVersion).toBe("0.6.2");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
@@ -851,6 +851,57 @@ describe("channel tools", () => {
     await expect(run("tg_sticker", { action: "send", set: "Cats_by_bot" })).rejects.toBeInstanceOf(PluginToolError);
     await expect(run("tg_sticker", { action: "list", set: "../getMe" })).rejects.toBeInstanceOf(PluginToolError);
     await expect(run("tg_sticker", { action: "list", set: "Cats_by_bot" }, toolCtx({ instanceId: "other" }))).rejects.toBeInstanceOf(PluginToolError);
+  });
+
+  test("tg_sticker view hands the pictures of a set to the model, a few at a time", async () => {
+    const set = { name: "Cats_by_bot", title: "Cats", stickers: [
+      { file_id: "f1", emoji: "😀", file_size: 900 },
+      { file_id: "f2", emoji: "❤️", is_animated: true, thumbnail: { file_id: "t2", file_size: 300 } },
+      { file_id: "f3", is_video: true },
+      { file_id: "f4", emoji: "🐱", file_size: 5 * 1024 * 1024 },
+      { file_id: "f5", emoji: "🐶" },
+    ] };
+    const { h, run } = tools({
+      getStickerSet: () => ({ ok: true, result: set }),
+      getFile: (body) => ({ ok: true, result: { file_id: body.file_id, file_path: `stickers/${body.file_id}.webp`, file_size: 900 } }),
+    });
+    // The host numbers the images of the whole turn: here three came before the tool's.
+    const viewer = (room: number, before = 0) => {
+      const attached: Uint8Array[] = [];
+      return { attached, images: { get remaining() { return room - attached.length; }, attach: (bytes: Uint8Array) => attached.length < room && before + attached.push(bytes) } };
+    };
+    const first = viewer(2);
+    expect(await run("tg_sticker", { action: "view", set: "Cats_by_bot" }, { ...toolCtx(), images: first.images })).toEqual({
+      ok: true, set: "Cats_by_bot", count: 5, shown: "image 1 = sticker 1 😀, image 2 = sticker 2 ❤️", more: "view again with number 3 for the next ones",
+    });
+    expect(first.attached).toHaveLength(2);
+    // The animated one is fetched as its still picture.
+    expect(h.callsTo("/getFile").map((c) => c.body.file_id)).toEqual(["f1", "t2"]);
+    // A video sticker without a still and one too large to show are named, not shown.
+    const rest = viewer(4, 3);
+    expect(await run("tg_sticker", { action: "view", set: "Cats_by_bot", number: 3 }, { ...toolCtx(), images: rest.images })).toEqual({
+      ok: true, set: "Cats_by_bot", count: 5, shown: "image 4 = sticker 5 🐶", notShown: "3, 4",
+    });
+    expect(h.callsTo("/getFile").map((c) => c.body.file_id)).toEqual(["f1", "t2", "f5"]);
+    // No vision, an older core, or a full turn: the tool says so and downloads nothing.
+    await expect(run("tg_sticker", { action: "view", set: "Cats_by_bot" })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_sticker", { action: "view", set: "Cats_by_bot" }, { ...toolCtx(), images: viewer(0).images })).rejects.toBeInstanceOf(PluginToolError);
+    await expect(run("tg_sticker", { action: "view", set: "Cats_by_bot", number: 6 }, { ...toolCtx(), images: viewer(2).images })).rejects.toBeInstanceOf(PluginToolError);
+    expect(h.callsTo("/getFile")).toHaveLength(3);
+  });
+
+  test("tg_sticker view stops after a few pictures that cannot be shown instead of walking the set", async () => {
+    const set = { name: "Big_by_bot", title: "Big", stickers: Array.from({ length: 120 }, (_, i) => ({ file_id: `f${i + 1}`, emoji: "😀" })) };
+    const { h, run } = tools({
+      getStickerSet: () => ({ ok: true, result: set }),
+      getFile: (body) => ({ ok: true, result: { file_id: body.file_id, file_path: `stickers/${body.file_id}.webp` } }),
+    });
+    // The host takes none of them.
+    const images = { remaining: 4, attach: () => false as const };
+    expect(await run("tg_sticker", { action: "view", set: "Big_by_bot" }, { ...toolCtx(), images })).toEqual({
+      ok: true, set: "Big_by_bot", count: 120, shown: "", notShown: "1, 2, 3, 4, 5, 6, 7, 8", more: "view again with number 9 for the next ones",
+    });
+    expect(h.callsTo("/getFile")).toHaveLength(8);
   });
 
   test("model-supplied chat ids are ignored: the trusted context decides the chat", async () => {
