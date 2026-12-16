@@ -161,7 +161,7 @@
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.5.0",
+      "version": "2.6.0",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.2",
@@ -198,9 +198,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "c126c04e31c8bacff9ad5b4a6b7329d502917822374b47bd347b0959370236d8",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c5207708e1b50dac51bb80cbf70fc5897b6016fb9db8d625a4310c52b2f57a2d.mjs",
-      "bundleSha256": "c5207708e1b50dac51bb80cbf70fc5897b6016fb9db8d625a4310c52b2f57a2d"
+      "sha256": "33a31e9650ee099b208103172cd5cedfbd40a942502e567c614727f7a26bfa58",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/d8e9db6a85f6dd167d79ca93efcd1e11eaf2b6e8a7ef8313c2e99534c9555062.mjs",
+      "bundleSha256": "d8e9db6a85f6dd167d79ca93efcd1e11eaf2b6e8a7ef8313c2e99534c9555062"
     },
     {
       "id": "channel-wecom",

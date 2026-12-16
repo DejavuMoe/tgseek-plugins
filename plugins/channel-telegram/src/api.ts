@@ -165,6 +165,8 @@ export interface TgMessage {
   message_id: number;
   message_thread_id?: number;
   is_topic_message?: boolean;
+  /** A channel post that Telegram forwarded to the linked discussion group by itself. */
+  is_automatic_forward?: boolean;
   from?: TgUser;
   sender_chat?: TgChat;
   date: number;

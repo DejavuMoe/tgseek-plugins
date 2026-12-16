@@ -24,7 +24,7 @@
 
 | 插件 | 类型 | 功能 |
 | --- | --- | --- |
-| `channel-telegram` | 频道 | 需要核心 ≥ 0.6.2。长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”；可用 `draftStopButton` 开启停止按钮，即 `can_stop`/`keep_on_stop`；从 `2.2.0` 起会把“已停止”告诉核心，tgseek `v0.6.3+` 随即停止生成，并把已写出的部分作为回复）；群隐私模式未关闭时上报配置提示（`2.2.0` 起，tgseek `v0.6.3+` 显示）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；富媒体发送（图片、语音、音频、视频、动图、文件、贴纸）、表情回应与投票；接收表情回应（`message_reaction`，见[表情回应作为反馈](#表情回应作为反馈)）；入站图片以及语音/音频/视频/文件/贴纸附件（仅在内存中按需下载，上限 20 MiB）；论坛话题；从 `2.3.0` 起设置机器人的命令菜单（`setMyCommands`，由 tgseek `v0.6.4+` 填入核心与插件的命令）；原生工具 `tg_send_location`、`tg_send_dice`、`tg_delete_messages`、`tg_ban_sender_chat`、`tg_set_chat_info`、`tg_set_chat_permissions`、`tg_manage_invite_link`、`tg_manage_admin`、`tg_manage_topic`、`tg_send_checklist`；从 `2.4.0` 起还有 `tg_sticker`（查看一个贴纸包，按序号或表情发送其中一张；别人发来的贴纸会带上所属贴纸包的名字）。 |
+| `channel-telegram` | 频道 | 需要核心 ≥ 0.6.2。长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”；可用 `draftStopButton` 开启停止按钮，即 `can_stop`/`keep_on_stop`；从 `2.2.0` 起会把“已停止”告诉核心，tgseek `v0.6.3+` 随即停止生成，并把已写出的部分作为回复）；群隐私模式未关闭时上报配置提示（`2.2.0` 起，tgseek `v0.6.3+` 显示）；`2.6.0` 起实例字段 `unpinChannelPosts` 会把关联频道同步到讨论群、被 Telegram 自动置顶的帖子取消置顶（不调用模型，不需要定时任务；机器人需要置顶消息的权限）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；富媒体发送（图片、语音、音频、视频、动图、文件、贴纸）、表情回应与投票；接收表情回应（`message_reaction`，见[表情回应作为反馈](#表情回应作为反馈)）；入站图片以及语音/音频/视频/文件/贴纸附件（仅在内存中按需下载，上限 20 MiB）；论坛话题；从 `2.3.0` 起设置机器人的命令菜单（`setMyCommands`，由 tgseek `v0.6.4+` 填入核心与插件的命令）；原生工具 `tg_send_location`、`tg_send_dice`、`tg_delete_messages`、`tg_ban_sender_chat`、`tg_set_chat_info`、`tg_set_chat_permissions`、`tg_manage_invite_link`、`tg_manage_admin`、`tg_manage_topic`、`tg_send_checklist`；从 `2.4.0` 起还有 `tg_sticker`（查看一个贴纸包，按序号或表情发送其中一张；别人发来的贴纸会带上所属贴纸包的名字）。 |
 | `channel-discord` | 频道 | 需要核心 ≥ 0.6.2。Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；接收表情回应（`MESSAGE_REACTION_ADD` / `_REMOVE`）；子区与论坛。 |
 | `channel-feishu` | 频道 | 需要核心 ≥ 0.6.2。长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；接收机器人自己消息上的表情回应（`im.message.reaction.created_v1` / `deleted_v1`）；话题。 |
 | `channel-slack` | 频道 | 需要核心 ≥ 0.6.2。Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；接收表情回应（`reaction_added` / `reaction_removed`）；`thread_ts` 线程。 |
@@ -61,7 +61,7 @@
 
 ## @ 之后的命令
 
-`channel-telegram` `2.5.0`、`channel-discord` `2.1.4`、`channel-slack` `2.1.2`、`channel-feishu` `2.1.2` 和 `channel-onebot` `2.0.2` 会告诉 tgseek：消息开头 @ 机器人之后的内容是什么（`textAfterMention`，`@tgseek/sdk` `2.2.1`）。读取这个字段的 tgseek 核心（`v0.6.6` 之后的版本）会把 `@机器人 /stop` 以及紧跟在 @ 之后的其他斜杠命令当作命令来回答；旧版核心会忽略这个字段。每个插件都依据平台自己的标记来确定 @ 的位置（Telegram 的实体、Discord 和 Slack 的提及标记、飞书的提及记录、OneBot 的 `at` 段），不会拿机器人的名字去比对文本。`channel-wecom` 不需要改动：它本来就会去掉群消息开头的 @。
+`channel-telegram` `2.6.0`、`channel-discord` `2.1.4`、`channel-slack` `2.1.2`、`channel-feishu` `2.1.2` 和 `channel-onebot` `2.0.2` 会告诉 tgseek：消息开头 @ 机器人之后的内容是什么（`textAfterMention`，`@tgseek/sdk` `2.2.1`）。读取这个字段的 tgseek 核心（`v0.6.6` 之后的版本）会把 `@机器人 /stop` 以及紧跟在 @ 之后的其他斜杠命令当作命令来回答；旧版核心会忽略这个字段。每个插件都依据平台自己的标记来确定 @ 的位置（Telegram 的实体、Discord 和 Slack 的提及标记、飞书的提及记录、OneBot 的 `at` 段），不会拿机器人的名字去比对文本。`channel-wecom` 不需要改动：它本来就会去掉群消息开头的 @。
 
 ## 订阅监视（feed-watch）
 

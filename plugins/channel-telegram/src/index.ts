@@ -78,6 +78,8 @@ export const TelegramConfig = z.object({
   draftStopButton: z.boolean().default(false)
     .describe("Show a stop button under streamed drafts (can_stop); a press stops further previews, the final reply is still sent"),
   draftKeepOnStop: z.boolean().default(true).describe("Keep the partial draft visible for a moment after the stop button is pressed (keep_on_stop)"),
+  unpinChannelPosts: z.boolean().default(false)
+    .describe("Unpin the posts of a linked channel that Telegram pins in its discussion group by itself (the bot needs the right to pin messages there)"),
   dropPendingUpdates: z.boolean().default(false),
   pollTimeoutSec: z.number().int().min(1).max(50).default(30),
 });
@@ -175,6 +177,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
   const seenUpdates = new TtlMap<number, true>(10 * 60_000, 10_000);
   const draftUnsupported = new Set<string>();
+  /** Discussion groups where unpinning a channel post failed, so the warning is logged once. */
+  const unpinFailed = new TtlMap<string, true>(86_400_000, 2_000);
   /** Drafts whose stop button the user pressed (`chatId:draftId`): no further previews. */
   const stoppedDrafts = new TtlMap<string, true>(10 * 60_000, 2_000);
   const lastDraftAt = new Map<string, number>();
@@ -292,6 +296,19 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         ctx.log.debug("telegram draft stopped by the user", { chatId: String(stopped.chat.id), draftId: stopped.draft_id });
       }
       return;
+    }
+    // A linked channel's post arrives in its discussion group pinned by Telegram: taken down at once, without a model.
+    const posted = update.message;
+    if (config.unpinChannelPosts && posted?.is_automatic_forward) {
+      const chatId = String(posted.chat.id);
+      try {
+        await api.call("unpinChatMessage", { chat_id: posted.chat.id, message_id: posted.message_id });
+        unpinFailed.delete(chatId);
+      } catch (err) {
+        // Most often the bot may not pin there: said once per group, not for every post.
+        if (!unpinFailed.has(chatId)) ctx.log.warn("telegram could not unpin a channel post in its discussion group", { chatId, err: err instanceof Error ? err.message : String(err) });
+        unpinFailed.set(chatId, true);
+      }
     }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
@@ -783,7 +800,7 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.5.0",
+  version: "2.6.0",
   risk: "elevated",
   category: "channel",
   permissions: {
