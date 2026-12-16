@@ -35,7 +35,9 @@ const RISK_ORDER = ["safe", "standard", "elevated"];
 const MIN_CORE: Record<string, string> = {
   ...Object.fromEntries(["channel-onebot", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"])),
   // Inbound reaction events (`type: "reaction"`) need core 0.6.2.
-  ...Object.fromEntries(["channel-discord", "channel-feishu", "channel-slack", "channel-telegram"].map((id) => [id, "0.6.2"])),
+  ...Object.fromEntries(["channel-discord", "channel-feishu", "channel-slack"].map((id) => [id, "0.6.2"])),
+  // 2.7.0 sends service events, which a core before 0.6.9 cannot route.
+  "channel-telegram": "0.6.9",
   "webhook-ingress": "0.5.3",
   // Knowledge-base importers (`provider:kb-import`) are SDK 2.2, core 0.6.4.
   "kb-sync": "0.6.4",

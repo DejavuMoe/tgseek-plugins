@@ -289,15 +289,23 @@ function userName(user) {
 function senderOf(user) {
   return { id: String(user.id), name: userName(user), ...user.username ? { username: user.username } : {}, isBot: user.is_bot, kind: "user" };
 }
-function messageSender(msg) {
+function fromLinkedChannel(msg, ctx) {
+  if (msg.is_automatic_forward)
+    return true;
+  const linked = ctx?.linkedChat?.(String(msg.chat.id));
+  return linked === undefined || linked === String(msg.sender_chat?.id);
+}
+function messageSender(msg, ctx) {
   if (msg.sender_chat) {
     const anonymousAdmin = msg.sender_chat.id === msg.chat.id && msg.chat.type !== "channel";
+    const linkedChannel = !anonymousAdmin && msg.chat.type !== "channel" && fromLinkedChannel(msg, ctx);
     return {
       id: String(msg.sender_chat.id),
       name: chatTitle(msg.sender_chat),
       ...msg.sender_chat.username ? { username: msg.sender_chat.username } : {},
       isBot: false,
-      kind: anonymousAdmin ? "anonymous_admin" : "chat"
+      kind: anonymousAdmin ? "anonymous_admin" : "chat",
+      ...linkedChannel ? { linkedChannel: true } : {}
     };
   }
   if (msg.from)
@@ -430,6 +438,40 @@ function replyTargetOf(msg, ctx) {
     ...attachments.length ? { attachments } : {}
   };
 }
+function serviceKindOf(msg) {
+  if (msg.new_chat_members?.length)
+    return "joined";
+  if (msg.left_chat_member)
+    return "left";
+  if (msg.pinned_message)
+    return "pinned";
+  if (msg.new_chat_title !== undefined || msg.new_chat_photo || msg.delete_chat_photo)
+    return "chat_changed";
+  if (msg.video_chat_scheduled || msg.video_chat_started || msg.video_chat_ended || msg.video_chat_participants_invited)
+    return "video_chat";
+  if (msg.forum_topic_created || msg.forum_topic_edited || msg.forum_topic_closed || msg.forum_topic_reopened || msg.general_forum_topic_hidden || msg.general_forum_topic_unhidden)
+    return "topic";
+  if (msg.group_chat_created || msg.supergroup_chat_created || msg.migrate_from_chat_id !== undefined || msg.message_auto_delete_timer_changed || msg.boost_added || msg.chat_background_set || msg.proximity_alert_triggered || msg.write_access_allowed)
+    return "other";
+  return null;
+}
+function serviceEvent(msg, ctx) {
+  if (chatTypeOf(msg.chat) !== "group")
+    return null;
+  const kind = serviceKindOf(msg);
+  if (!kind)
+    return null;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "telegram",
+    chatId: String(msg.chat.id),
+    chatType: "group",
+    chatTitle: chatTitle(msg.chat),
+    messageId: String(msg.message_id),
+    kind,
+    timestampMs: msg.date * 1000
+  };
+}
 function normalizeMessage(msg, ctx, opts) {
   const placeholder = placeholderOf(msg);
   const body = msg.text ?? msg.caption;
@@ -453,7 +495,7 @@ function normalizeMessage(msg, ctx, opts) {
     chatUsername: msg.chat.username ?? null,
     ...threadId ? { threadId } : {},
     messageId: String(msg.message_id),
-    sender: messageSender(msg),
+    sender: messageSender(msg, ctx),
     kind,
     text: body ?? placeholder ?? "",
     ...replyTo ? { replyTo } : {},
@@ -461,6 +503,7 @@ function normalizeMessage(msg, ctx, opts) {
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
     ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
     ...opts.edit ? { isEdit: true } : {},
+    ...msg.is_automatic_forward ? { automaticForward: true } : {},
     ...images.length ? { images } : {},
     ...attachments.length ? { attachments } : {},
     timestampMs: (opts.edit && msg.edit_date ? msg.edit_date : msg.date) * 1000,
@@ -543,6 +586,11 @@ function reactionEvent(update, ctx) {
 function normalizeUpdate(update, ctx) {
   if (update.stopped_message_generation)
     return [];
+  if (update.message) {
+    const service = serviceEvent(update.message, ctx);
+    if (service)
+      return [{ type: "service", service }];
+  }
   const msg = update.message ?? update.edited_message ?? update.channel_post ?? update.edited_channel_post;
   if (msg) {
     const message = normalizeMessage(msg, ctx, {
@@ -1032,6 +1080,8 @@ var PLATFORM = "telegram";
 var MAX_MESSAGE = 4096;
 var MAX_CALLBACK_BYTES = 64;
 var MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+var LINKED_LOOKUP_MS = 5000;
+var LINKED_RECHECK_MS = 60000;
 var MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
 var MAX_CAPTION = 1024;
 var DRAFT_INTERVAL_MS = 250;
@@ -1112,6 +1162,7 @@ function createTelegramInstance(ctx) {
   const aliases = new TtlMap(7 * 86400000, 20000);
   const seenUpdates = new TtlMap(10 * 60000, 1e4);
   const draftUnsupported = new Set;
+  const linkedChats = new TtlMap(10 * 60000, 2000);
   const unpinFailed = new TtlMap(86400000, 2000);
   const stoppedDrafts = new TtlMap(10 * 60000, 2000);
   const lastDraftAt = new Map;
@@ -1127,8 +1178,32 @@ function createTelegramInstance(ctx) {
     me: { id: me?.id ?? Number(botIdFromToken ?? 0), ...me?.username ? { username: me.username } : {} },
     image: (fileId, mime, size) => imageLoader(fileId, mime, size),
     file: (fileId, meta) => attachmentLoader(fileId, meta),
-    resolveData: (data) => data.startsWith("x:") ? aliases.get(data) : undefined
+    resolveData: (data) => data.startsWith("x:") ? aliases.get(data) : undefined,
+    linkedChat: (chatId) => linkedChats.get(chatId)?.id ?? undefined
   });
+  const linkedLookups = new Map;
+  function learnLinkedChat(chatId, senderChatId) {
+    const key = String(chatId);
+    const known = linkedChats.get(key);
+    if (known && (known.id === null || known.id === String(senderChatId) || Date.now() - known.at < LINKED_RECHECK_MS))
+      return Promise.resolve();
+    let pending = linkedLookups.get(key);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const chat = await api.call("getChat", { chat_id: chatId }, { signal: AbortSignal.timeout(LINKED_LOOKUP_MS), maxRetryAfterSec: 0 });
+          linkedChats.set(key, { id: chat.linked_chat_id ? String(chat.linked_chat_id) : "", at: Date.now() });
+        } catch (err) {
+          linkedChats.set(key, { id: null, at: Date.now() }, LINKED_RECHECK_MS);
+          ctx.log.debug("telegram getChat for the linked channel failed", { chatId: key, err: errorMessage(err) });
+        } finally {
+          linkedLookups.delete(key);
+        }
+      })();
+      linkedLookups.set(key, pending);
+    }
+    return pending;
+  }
   async function loadFile(fileId, size, signal) {
     if (size !== undefined && size > MAX_DOWNLOAD_BYTES)
       throw new Error("Telegram bots can only download files up to 20 MB");
@@ -1230,6 +1305,10 @@ function createTelegramInstance(ctx) {
           ctx.log.warn("telegram could not unpin a channel post in its discussion group", { chatId, err: err instanceof Error ? err.message : String(err) });
         unpinFailed.set(chatId, true);
       }
+    }
+    const sent = update.message ?? update.edited_message;
+    if (sent?.sender_chat && sent.sender_chat.id !== sent.chat.id && sent.chat.type !== "channel" && sent.chat.type !== "private" && !sent.is_automatic_forward) {
+      await learnLinkedChat(sent.chat.id, sent.sender_chat.id);
     }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
@@ -1558,6 +1637,9 @@ function createTelegramInstance(ctx) {
     },
     async unpinAll(chatId) {
       await api.call("unpinAllChatMessages", { chat_id: tgChatId(chatId) });
+    },
+    async banSenderChat(chatId, senderChatId) {
+      await api.call("banChatSenderChat", { chat_id: tgChatId(chatId), sender_chat_id: tgNumber(senderChatId, "sender chat id") });
     }
   };
   const adapter = {
@@ -1710,7 +1792,7 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.6.0",
+  version: "2.7.0",
   risk: "elevated",
   category: "channel",
   permissions: {

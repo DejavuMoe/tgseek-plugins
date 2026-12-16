@@ -13,9 +13,11 @@ import type {
   InboundMemberEvent,
   InboundMessage,
   InboundReaction,
+  InboundService,
   InboundReplyTarget,
   InboundSender,
   MessageKind,
+  ServiceMessageKind,
 } from "@tgseek/sdk";
 import { reactionList } from "../../../lib/common.ts";
 import { STICKER_SET_NAME } from "./api.ts";
@@ -33,6 +35,11 @@ export interface NormalizeContext {
   file(fileId: string, meta: AttachmentMeta): InboundAttachment;
   /** Resolves a callback alias (`x:<n>`) back to the original button data. */
   resolveData?(data: string): string | undefined;
+  /**
+   * The linked channel of a group as `getChat` reported it: its id, `""` for none, undefined when it is not known
+   * (the lookup failed). Asked only for a message sent as another chat.
+   */
+  linkedChat?(chatId: string): string | undefined;
 }
 
 /** What a non-image file is, before its loader is attached. */
@@ -62,15 +69,28 @@ export function senderOf(user: TgUser): InboundSender {
   return { id: String(user.id), name: userName(user), ...(user.username ? { username: user.username } : {}), isBot: user.is_bot, kind: "user" };
 }
 
-function messageSender(msg: TgMessage): InboundSender {
+/**
+ * Whether a message sent as another chat comes from the group's own linked channel: an automatic forward always does;
+ * otherwise the group's `linked_chat_id` decides. When that is not known, the sender counts as linked, so tgseek's
+ * group rules leave the message alone rather than act on a guess.
+ */
+function fromLinkedChannel(msg: TgMessage, ctx: Pick<NormalizeContext, "linkedChat"> | undefined): boolean {
+  if (msg.is_automatic_forward) return true;
+  const linked = ctx?.linkedChat?.(String(msg.chat.id));
+  return linked === undefined || linked === String(msg.sender_chat?.id);
+}
+
+function messageSender(msg: TgMessage, ctx?: Pick<NormalizeContext, "linkedChat">): InboundSender {
   if (msg.sender_chat) {
     const anonymousAdmin = msg.sender_chat.id === msg.chat.id && msg.chat.type !== "channel";
+    const linkedChannel = !anonymousAdmin && msg.chat.type !== "channel" && fromLinkedChannel(msg, ctx);
     return {
       id: String(msg.sender_chat.id),
       name: chatTitle(msg.sender_chat),
       ...(msg.sender_chat.username ? { username: msg.sender_chat.username } : {}),
       isBot: false,
       kind: anonymousAdmin ? "anonymous_admin" : "chat",
+      ...(linkedChannel ? { linkedChannel: true } : {}),
     };
   }
   if (msg.from) return senderOf(msg.from);
@@ -219,6 +239,37 @@ function replyTargetOf(msg: TgMessage, ctx: NormalizeContext): InboundReplyTarge
   };
 }
 
+/** What a service message announces, or null for an ordinary message. */
+export function serviceKindOf(msg: TgMessage): ServiceMessageKind | null {
+  if (msg.new_chat_members?.length) return "joined";
+  if (msg.left_chat_member) return "left";
+  if (msg.pinned_message) return "pinned";
+  if (msg.new_chat_title !== undefined || msg.new_chat_photo || msg.delete_chat_photo) return "chat_changed";
+  if (msg.video_chat_scheduled || msg.video_chat_started || msg.video_chat_ended || msg.video_chat_participants_invited) return "video_chat";
+  if (msg.forum_topic_created || msg.forum_topic_edited || msg.forum_topic_closed || msg.forum_topic_reopened
+    || msg.general_forum_topic_hidden || msg.general_forum_topic_unhidden) return "topic";
+  if (msg.group_chat_created || msg.supergroup_chat_created || msg.migrate_from_chat_id !== undefined || msg.message_auto_delete_timer_changed
+    || msg.boost_added || msg.chat_background_set || msg.proximity_alert_triggered || msg.write_access_allowed) return "other";
+  return null;
+}
+
+/** A service message of a group (tgseek `0.6.9` and later may remove it); null for anything else. */
+export function serviceEvent(msg: TgMessage, ctx: NormalizeContext): InboundService | null {
+  if (chatTypeOf(msg.chat) !== "group") return null;
+  const kind = serviceKindOf(msg);
+  if (!kind) return null;
+  return {
+    instanceId: ctx.instanceId,
+    platform: "telegram",
+    chatId: String(msg.chat.id),
+    chatType: "group",
+    chatTitle: chatTitle(msg.chat),
+    messageId: String(msg.message_id),
+    kind,
+    timestampMs: msg.date * 1000,
+  };
+}
+
 /** A message, edit or channel post; null for service messages (joins, pins, topic changes). */
 export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { edit: boolean; channelPost: boolean }): InboundMessage | null {
   const placeholder = placeholderOf(msg);
@@ -241,7 +292,7 @@ export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { 
     chatUsername: msg.chat.username ?? null,
     ...(threadId ? { threadId } : {}),
     messageId: String(msg.message_id),
-    sender: messageSender(msg),
+    sender: messageSender(msg, ctx),
     kind,
     text: body ?? placeholder ?? "",
     ...(replyTo ? { replyTo } : {}),
@@ -249,6 +300,7 @@ export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { 
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
     ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
     ...(opts.edit ? { isEdit: true } : {}),
+    ...(msg.is_automatic_forward ? { automaticForward: true } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
     timestampMs: (opts.edit && msg.edit_date ? msg.edit_date : msg.date) * 1000,
@@ -340,6 +392,10 @@ export function reactionEvent(update: TgMessageReactionUpdated, ctx: NormalizeCo
 export function normalizeUpdate(update: TgUpdate, ctx: NormalizeContext): InboundEvent[] {
   // `stopped_message_generation` is handled by the draft streamer; it carries no core event.
   if (update.stopped_message_generation) return [];
+  if (update.message) {
+    const service = serviceEvent(update.message, ctx);
+    if (service) return [{ type: "service", service }];
+  }
   const msg = update.message ?? update.edited_message ?? update.channel_post ?? update.edited_channel_post;
   if (msg) {
     const message = normalizeMessage(msg, ctx, {
