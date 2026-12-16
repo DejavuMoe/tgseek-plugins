@@ -1080,6 +1080,8 @@ var PLATFORM = "telegram";
 var MAX_MESSAGE = 4096;
 var MAX_CALLBACK_BYTES = 64;
 var MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+var LINKED_LOOKUP_MS = 5000;
+var LINKED_RECHECK_MS = 60000;
 var MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
 var MAX_CAPTION = 1024;
 var DRAFT_INTERVAL_MS = 250;
@@ -1177,20 +1179,22 @@ function createTelegramInstance(ctx) {
     image: (fileId, mime, size) => imageLoader(fileId, mime, size),
     file: (fileId, meta) => attachmentLoader(fileId, meta),
     resolveData: (data) => data.startsWith("x:") ? aliases.get(data) : undefined,
-    linkedChat: (chatId) => linkedChats.get(chatId)
+    linkedChat: (chatId) => linkedChats.get(chatId)?.id ?? undefined
   });
   const linkedLookups = new Map;
-  function learnLinkedChat(chatId) {
+  function learnLinkedChat(chatId, senderChatId) {
     const key = String(chatId);
-    if (linkedChats.has(key))
+    const known = linkedChats.get(key);
+    if (known && (known.id === null || known.id === String(senderChatId) || Date.now() - known.at < LINKED_RECHECK_MS))
       return Promise.resolve();
     let pending = linkedLookups.get(key);
     if (!pending) {
       pending = (async () => {
         try {
-          const chat = await api.call("getChat", { chat_id: chatId });
-          linkedChats.set(key, chat.linked_chat_id ? String(chat.linked_chat_id) : "");
+          const chat = await api.call("getChat", { chat_id: chatId }, { signal: AbortSignal.timeout(LINKED_LOOKUP_MS), maxRetryAfterSec: 0 });
+          linkedChats.set(key, { id: chat.linked_chat_id ? String(chat.linked_chat_id) : "", at: Date.now() });
         } catch (err) {
+          linkedChats.set(key, { id: null, at: Date.now() }, LINKED_RECHECK_MS);
           ctx.log.debug("telegram getChat for the linked channel failed", { chatId: key, err: errorMessage(err) });
         } finally {
           linkedLookups.delete(key);
@@ -1304,7 +1308,7 @@ function createTelegramInstance(ctx) {
     }
     const sent = update.message ?? update.edited_message;
     if (sent?.sender_chat && sent.sender_chat.id !== sent.chat.id && sent.chat.type !== "channel" && sent.chat.type !== "private" && !sent.is_automatic_forward) {
-      await learnLinkedChat(sent.chat.id);
+      await learnLinkedChat(sent.chat.id, sent.sender_chat.id);
     }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {

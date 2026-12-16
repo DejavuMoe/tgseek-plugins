@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -149,6 +149,20 @@ describe("normalization", () => {
     expect(svc(120, { pinned_message: { message_id: 1 } }, { id: 5, type: "private", first_name: "Ann" })).toEqual([]);
     // An ordinary message stays a message.
     expect(svc(121, { text: "hi" })[0]!.type).toBe("message");
+  });
+
+  test("an ordinary message in a topic, or one replying to a pin, is no service message", () => {
+    const group = { id: -1001234, type: "supergroup", title: "Lab", is_forum: true };
+    const [inTopic] = normalizeUpdate({ update_id: 130, message: {
+      message_id: 130, date: 1, chat: group, from: { id: 5, is_bot: false, first_name: "Ann" }, text: "hi", is_topic_message: true, message_thread_id: 7,
+      reply_to_message: { message_id: 7, date: 1, chat: group, forum_topic_created: { name: "t" } },
+    } } as any, ctx);
+    expect(inTopic!.type).toBe("message");
+    const [toPin] = normalizeUpdate({ update_id: 131, message: {
+      message_id: 131, date: 1, chat: group, from: { id: 5, is_bot: false, first_name: "Ann" }, text: "see above",
+      reply_to_message: { message_id: 8, date: 1, chat: group, pinned_message: { message_id: 2 } },
+    } } as any, ctx);
+    expect(toPin!.type).toBe("message");
   });
 
   test("a linked channel's automatic forward and posts sent as a chat carry what the rules need (2.7.0)", () => {
@@ -309,16 +323,44 @@ describe("webhook", () => {
     expect(h.events.map((e: any) => e.message.sender.linkedChannel)).toEqual([true, undefined]);
     await adapter.stop();
 
-    // A lookup that fails is not remembered, and the sender counts as linked meanwhile.
+    // A lookup that fails rests for a minute (not asked for every post), and the sender counts as linked meanwhile.
     const failing = setup(hook, { getChat: () => new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: chat not found" }), { status: 400 }) });
     await failing.adapter.start(async (e) => void failing.h.events.push(e));
     await send(failing.adapter, 3, -1005555);
     await until(() => failing.h.events.length === 1);
     await send(failing.adapter, 4, -1005555);
     await until(() => failing.h.events.length === 2);
-    expect(failing.h.callsTo("/getChat")).toHaveLength(2);
+    expect(failing.h.callsTo("/getChat")).toHaveLength(1);
     expect(failing.h.events.map((e: any) => e.message.sender.linkedChannel)).toEqual([true, true]);
     await failing.adapter.stop();
+  });
+
+  test("a group that changed its linked channel is asked again once a minute has passed (2.7.0)", async () => {
+    const send = (adapter: ReturnType<typeof setup>["adapter"], id: number, senderChat: number) => adapter.handleWebhook!(new Request("https://bot.example.com/webhooks/channel/inst1", {
+      method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "my-webhook-secret" },
+      body: JSON.stringify({ update_id: id, message: { message_id: id, date: 1, chat: { id: -1001234, type: "supergroup", title: "Lab" }, sender_chat: { id: senderChat, type: "channel", title: "C" }, text: "post" } }),
+    }));
+    let linked = -1009999;
+    const { h, adapter } = setup({ mode: "webhook", publicUrl: "https://bot.example.com", webhookSecret: "hook" }, {
+      getChat: () => ({ ok: true, result: { id: -1001234, type: "supergroup", linked_chat_id: linked } }),
+    });
+    await adapter.start(async (e) => void h.events.push(e));
+    try {
+      await send(adapter, 1, -1009999);
+      await until(() => h.events.length === 1);
+      linked = -1007777;
+      // Within the minute the remembered answer stands; after it, a chat that is not the remembered one asks again.
+      await send(adapter, 2, -1007777);
+      await until(() => h.events.length === 2);
+      setSystemTime(new Date(Date.now() + 61_000));
+      await send(adapter, 3, -1007777);
+      await until(() => h.events.length === 3);
+    } finally {
+      setSystemTime();
+    }
+    expect(h.callsTo("/getChat")).toHaveLength(2);
+    expect(h.events.map((e: any) => e.message.sender.linkedChannel)).toEqual([true, undefined, true]);
+    await adapter.stop();
   });
 
   test("the derived secret is stable and not the token", async () => {

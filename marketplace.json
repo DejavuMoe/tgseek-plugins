@@ -199,8 +199,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
       "sha256": "31518fc144a782717eac2bebee96144b1c06d1add50255eb04221c9c10beee7b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/0a324602e0d91e1cc0e23a1d29a72d7294153518e07a85c4bf8eb9041cccc9a1.mjs",
-      "bundleSha256": "0a324602e0d91e1cc0e23a1d29a72d7294153518e07a85c4bf8eb9041cccc9a1"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c59a812851ac97f00ebf8fbcf4c9a56dddeefc39ab302073f7fe035d8cc0658f.mjs",
+      "bundleSha256": "c59a812851ac97f00ebf8fbcf4c9a56dddeefc39ab302073f7fe035d8cc0658f"
     },
     {
       "id": "channel-wecom",

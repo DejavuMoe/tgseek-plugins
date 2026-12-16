@@ -54,6 +54,9 @@ export const MAX_MESSAGE = 4096;
 const MAX_CALLBACK_BYTES = 64;
 /** `getFile` serves files up to 20 MB; inbound images and attachments are read into memory up to this cap. */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+/** How long a lookup of a group's linked channel may take, and how soon a failed or doubtful one is asked again. */
+const LINKED_LOOKUP_MS = 5_000;
+const LINKED_RECHECK_MS = 60_000;
 /** `sendPhoto` uploads at most 10 MB; larger images go out as documents. */
 const MAX_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_CAPTION = 1024;
@@ -177,8 +180,11 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
   const seenUpdates = new TtlMap<number, true>(10 * 60_000, 10_000);
   const draftUnsupported = new Set<string>();
-  /** The linked channel of each group (`""` for none), from `getChat`, asked when someone posts as another chat. */
-  const linkedChats = new TtlMap<string, string>(10 * 60_000, 2_000);
+  /**
+   * The linked channel of each group (`""` for none; null while a failed lookup rests), from `getChat`, asked when
+   * someone posts as another chat, with when it was learned.
+   */
+  const linkedChats = new TtlMap<string, { id: string | null; at: number }>(10 * 60_000, 2_000);
   /** Discussion groups where unpinning a channel post failed, so the warning is logged once. */
   const unpinFailed = new TtlMap<string, true>(86_400_000, 2_000);
   /** Drafts whose stop button the user pressed (`chatId:draftId`): no further previews. */
@@ -198,23 +204,30 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     image: (fileId, mime, size) => imageLoader(fileId, mime, size),
     file: (fileId, meta) => attachmentLoader(fileId, meta),
     resolveData: (data) => (data.startsWith("x:") ? aliases.get(data) : undefined),
-    linkedChat: (chatId) => linkedChats.get(chatId),
+    linkedChat: (chatId) => linkedChats.get(chatId)?.id ?? undefined,
   });
 
   /** Lookups of a linked channel under way, so updates that arrive together ask once. */
   const linkedLookups = new Map<string, Promise<void>>();
 
-  /** Looks up a group's linked channel once every ten minutes; a failed lookup is not remembered. */
-  function learnLinkedChat(chatId: number): Promise<void> {
+  /**
+   * Looks up a group's linked channel at most every ten minutes, or again after a minute when a chat that is not the
+   * one remembered posts (the group may have changed its linked channel). Bounded to five seconds without retrying
+   * a rate limit, so polling is never held up for long; a failed lookup rests for a minute, and the sender then
+   * counts as linked.
+   */
+  function learnLinkedChat(chatId: number, senderChatId: number): Promise<void> {
     const key = String(chatId);
-    if (linkedChats.has(key)) return Promise.resolve();
+    const known = linkedChats.get(key);
+    if (known && (known.id === null || known.id === String(senderChatId) || Date.now() - known.at < LINKED_RECHECK_MS)) return Promise.resolve();
     let pending = linkedLookups.get(key);
     if (!pending) {
       pending = (async () => {
         try {
-          const chat = await api.call<TgChatFull>("getChat", { chat_id: chatId });
-          linkedChats.set(key, chat.linked_chat_id ? String(chat.linked_chat_id) : "");
+          const chat = await api.call<TgChatFull>("getChat", { chat_id: chatId }, { signal: AbortSignal.timeout(LINKED_LOOKUP_MS), maxRetryAfterSec: 0 });
+          linkedChats.set(key, { id: chat.linked_chat_id ? String(chat.linked_chat_id) : "", at: Date.now() });
         } catch (err) {
+          linkedChats.set(key, { id: null, at: Date.now() }, LINKED_RECHECK_MS);
           ctx.log.debug("telegram getChat for the linked channel failed", { chatId: key, err: errorMessage(err) });
         } finally {
           linkedLookups.delete(key);
@@ -340,7 +353,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     // A message sent as another chat: whether that chat is the group's linked channel needs the group's own record.
     const sent = update.message ?? update.edited_message;
     if (sent?.sender_chat && sent.sender_chat.id !== sent.chat.id && sent.chat.type !== "channel" && sent.chat.type !== "private" && !sent.is_automatic_forward) {
-      await learnLinkedChat(sent.chat.id);
+      await learnLinkedChat(sent.chat.id, sent.sender_chat.id);
     }
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
