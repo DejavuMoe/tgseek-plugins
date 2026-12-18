@@ -940,10 +940,11 @@ function createFeishuInstance(ctx, deps = {}) {
     }
     const parsed = parseContent(msg.message_type, msg.content, msg.mentions);
     const afterMention = textAfterMention(msg.message_type, msg.content, msg.mentions, me?.openId);
+    const chatId = p2p ? senderId : msg.chat_id;
     const message = {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
-      chatId: p2p ? senderId : msg.chat_id,
+      chatId,
       chatType: p2p ? "private" : "group",
       chatTitle: p2p ? await userName(senderId) : (await chatInfo(msg.chat_id)).name,
       chatUsername: null,
@@ -952,7 +953,10 @@ function createFeishuInstance(ctx, deps = {}) {
       sender: { id: senderId, name: await userName(senderId), isBot: false, kind: "user" },
       kind: msg.message_type === "text" || msg.message_type === "post" ? "text" : "media",
       text: parsed.text,
-      ...msg.parent_id ? { replyTo: { messageId: msg.parent_id } } : {},
+      ...msg.parent_id ? { replyTo: {
+        messageId: msg.parent_id,
+        ...sentChats.get(msg.parent_id)?.chatId === chatId ? { fromSelf: true } : {}
+      } } : {},
       mentionsSelf: Boolean(me && msg.mentions?.some((m) => m.id.open_id === me.openId)),
       ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
       ...parsed.imageKeys.length ? { images: parsed.imageKeys.map((key) => resourceImage(msg.message_id, key)) } : {},
@@ -1694,7 +1698,9 @@ var src_default = definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.1.2",
+  names: { "zh-CN": "\u98DE\u4E66\u901A\u9053" },
+  descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u6216 Webhook \u63A5\u5165\u98DE\u4E66\u6216 Lark \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u5361\u7247\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u8BDD\u9898\u3002" },
+  version: "2.1.3",
   risk: "elevated",
   category: "channel",
   permissions: {

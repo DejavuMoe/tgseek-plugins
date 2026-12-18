@@ -508,7 +508,9 @@ export default definePlugin({
   id: "channel-weixin",
   name: "WeChat (微信 ClawBot)",
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
-  version: "2.0.0",
+  names: { "zh-CN": "个人微信通道" },
+  descriptions: { "zh-CN": "在控制台扫码绑定个人微信，通过腾讯 iLink Bot API 收发消息，支持输入状态提示和加密媒体传输。" },
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

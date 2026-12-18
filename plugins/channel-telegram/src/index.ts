@@ -736,7 +736,10 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
               stoppedDrafts.set(key, true);
               return "stopped" as const;
             }
-            if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain") throw new ChannelFormatError(err.description);
+            if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain") {
+              lastDraftAt.delete(key); // The core retries immediately as plain text.
+              throw new ChannelFormatError(err.description);
+            }
             if (err instanceof TelegramApiError && err.code === 404) draftsDisabled = true;
             else if (err instanceof TelegramApiError && err.code === 400) draftUnsupported.add(chatId);
             ctx.log.debug("telegram draft unavailable, falling back to typing", { err: errorMessage(err) });
@@ -848,7 +851,9 @@ export default definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.7.0",
+  names: { "zh-CN": "Telegram 通道" },
+  descriptions: { "zh-CN": "通过长轮询或 Webhook 接入 Telegram 机器人，支持私聊流式草稿、按钮、媒体、投票、入群验证和群管理。" },
+  version: "2.7.1",
   risk: "elevated",
   category: "channel",
   permissions: {

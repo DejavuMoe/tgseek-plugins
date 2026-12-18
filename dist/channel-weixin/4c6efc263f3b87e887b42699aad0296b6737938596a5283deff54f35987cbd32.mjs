@@ -687,7 +687,9 @@ var src_default = definePlugin({
   id: "channel-weixin",
   name: "WeChat (\u5FAE\u4FE1 ClawBot)",
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
-  version: "2.0.0",
+  names: { "zh-CN": "\u4E2A\u4EBA\u5FAE\u4FE1\u901A\u9053" },
+  descriptions: { "zh-CN": "\u5728\u63A7\u5236\u53F0\u626B\u7801\u7ED1\u5B9A\u4E2A\u4EBA\u5FAE\u4FE1\uFF0C\u901A\u8FC7\u817E\u8BAF iLink Bot API \u6536\u53D1\u6D88\u606F\uFF0C\u652F\u6301\u8F93\u5165\u72B6\u6001\u63D0\u793A\u548C\u52A0\u5BC6\u5A92\u4F53\u4F20\u8F93\u3002" },
+  version: "2.0.1",
   risk: "elevated",
   category: "channel",
   permissions: {

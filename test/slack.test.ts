@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { checkDraftPreviews, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createSlackInstance, decodeSlackText, textAfterMention as slackAfterMention, SlackConfig, verifySlackSignature, type SlackModeration } from "../plugins/channel-slack/src/index.ts";
 import { hmacHex } from "../lib/common.ts";
 import { toSlackMrkdwn } from "../lib/markdown.ts";
@@ -193,6 +193,11 @@ describe("outbound", () => {
     await adapter.port.send("U77", { text: "dm", format: "plain" });
     expect(h.callsTo("conversations.open")[0]!.body.users).toBe("U77");
     expect(h.callsTo("chat.postMessage")[1]!.body.channel).toBe("D123");
+  });
+
+  test("draft flushes the newest frame at the deadline and cancels on final, abort or stop", async () => {
+    const { h, adapter } = setup();
+    await checkDraftPreviews(adapter, "C1", 1200, () => h.callsTo("chat.update").map((c) => c.body.text));
   });
 
   test("streaming preview via chat.update and adoption by the final message", async () => {

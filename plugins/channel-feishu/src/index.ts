@@ -324,10 +324,11 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     }
     const parsed = parseContent(msg.message_type, msg.content, msg.mentions);
     const afterMention = textAfterMention(msg.message_type, msg.content, msg.mentions, me?.openId);
+    const chatId = p2p ? senderId : msg.chat_id;
     const message: InboundMessage = {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
-      chatId: p2p ? senderId : msg.chat_id,
+      chatId,
       chatType: p2p ? "private" : "group",
       chatTitle: p2p ? await userName(senderId) : (await chatInfo(msg.chat_id)).name,
       chatUsername: null,
@@ -337,7 +338,10 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       sender: { id: senderId, name: await userName(senderId), isBot: false, kind: "user" },
       kind: msg.message_type === "text" || msg.message_type === "post" ? "text" : "media",
       text: parsed.text,
-      ...(msg.parent_id ? { replyTo: { messageId: msg.parent_id } } : {}),
+      ...(msg.parent_id ? { replyTo: {
+        messageId: msg.parent_id,
+        ...(sentChats.get(msg.parent_id)?.chatId === chatId ? { fromSelf: true } : {}),
+      } } : {}),
       mentionsSelf: Boolean(me && msg.mentions?.some((m) => m.id.open_id === me!.openId)),
       ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
       ...(parsed.imageKeys.length ? { images: parsed.imageKeys.map((key) => resourceImage(msg.message_id, key)) } : {}),
@@ -1060,7 +1064,9 @@ export default definePlugin({
   id: "channel-feishu",
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
-  version: "2.1.2",
+  names: { "zh-CN": "飞书通道" },
+  descriptions: { "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。" },
+  version: "2.1.3",
   risk: "elevated",
   category: "channel",
   permissions: {

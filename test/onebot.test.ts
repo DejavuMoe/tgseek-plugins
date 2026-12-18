@@ -136,6 +136,26 @@ describe("authentication", () => {
 });
 
 describe("reverse WebSocket: events and outbound", () => {
+  test("availability follows the reverse API socket", async () => {
+    const { adapter } = setup();
+    await adapter.start(async () => {});
+    expect(adapter.isRunning!()).toBe(false);
+    const { handlers, socket, actions } = reverse(adapter)!;
+    await until(() => actions().includes("get_group_list"));
+    expect(adapter.isRunning!()).toBe(true);
+    handlers.close?.(socket, 1000, "closed");
+    expect(adapter.isRunning!()).toBe(false);
+    await adapter.stop();
+  });
+
+  test("availability in HTTP mode requires no socket", async () => {
+    const { adapter } = setup({ mode: "http", httpApiUrl: "http://127.0.0.1:5700", signatureSecret: "sig" });
+    await adapter.start(async () => {});
+    expect(adapter.isRunning!()).toBe(true);
+    await adapter.stop();
+    expect(adapter.isRunning!()).toBe(false);
+  });
+
   test("group message with CQ codes: mention, reply context and images", async () => {
     const { h, adapter } = setup();
     await adapter.start(async (e) => void h.events.push(e));

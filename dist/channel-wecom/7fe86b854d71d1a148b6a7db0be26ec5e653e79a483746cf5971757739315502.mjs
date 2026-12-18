@@ -1376,7 +1376,9 @@ var src_default = definePlugin({
   id: "channel-wecom",
   name: "WeCom (\u4F01\u4E1A\u5FAE\u4FE1)",
   description: "Connect WeCom (\u4F01\u4E1A\u5FAE\u4FE1) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
-  version: "2.0.1",
+  names: { "zh-CN": "\u4F01\u4E1A\u5FAE\u4FE1\u901A\u9053" },
+  descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u63A5\u5165\u4F01\u4E1A\u5FAE\u4FE1\u667A\u80FD\u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u548C\u6A21\u677F\u5361\u7247\u3002\u4E5F\u53EF\u901A\u8FC7 Webhook \u548C REST API \u63A5\u5165\u81EA\u5EFA\u5E94\u7528\u3002" },
+  version: "2.0.2",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -182,7 +182,9 @@ export default definePlugin({
   id: "rss-watch",
   name: "RSS Watch",
   description: "Follow any RSS or Atom feed and report new entries.",
-  version: "2.0.0",
+  names: { "zh-CN": "RSS 订阅" },
+  descriptions: { "zh-CN": "订阅 RSS 或 Atom 源的新文章。此插件已弃用，请改用「订阅更新提醒」。" },
+  version: "2.0.1",
   risk: "standard",
   category: "monitoring",
   permissions: {

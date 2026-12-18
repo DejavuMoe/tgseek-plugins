@@ -157,7 +157,9 @@ export default definePlugin({
   id: "release-watch",
   name: "GitHub Release Watch",
   description: "Report new releases from a public GitHub repository.",
-  version: "2.0.0",
+  names: { "zh-CN": "GitHub 版本订阅" },
+  descriptions: { "zh-CN": "订阅 GitHub 公开仓库的新版本。此插件已弃用，请改用「订阅更新提醒」。" },
+  version: "2.0.1",
   risk: "standard",
   category: "monitoring",
   permissions: {

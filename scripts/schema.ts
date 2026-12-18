@@ -32,6 +32,8 @@ export interface PluginManifestV2 {
   category: PluginCategory;
   name: string;
   description: string;
+  names?: Partial<Record<"zh-CN" | "en", string>>;
+  descriptions?: Partial<Record<"zh-CN" | "en", string>>;
   author: string;
   /** Source entry relative to the plugin directory, e.g. `src/index.ts`. */
   entry: string;
@@ -45,7 +47,7 @@ const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const ENTRY_RE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.(?:ts|mts|js|mjs)$/;
 const TOP_KEYS = new Set<string>([
   "schemaVersion", "id", "kind", "version", "minCoreVersion", "risk", "category",
-  "name", "description", "author", "entry", "permissions", "configSchema",
+  "name", "description", "names", "descriptions", "author", "entry", "permissions", "configSchema",
 ]);
 
 // ---------------------------------------------------------------- permission entries
@@ -141,6 +143,20 @@ export function validateManifestV2(manifest: unknown): string[] {
   oneOf("category", CATEGORIES);
   text("name", 80);
   text("description", 500);
+  for (const [key, max] of [["names", 80], ["descriptions", 500]] as const) {
+    const values = manifest[key];
+    if (values === undefined) continue;
+    if (!isRecord(values)) {
+      errors.push(`${key} must be an object`);
+      continue;
+    }
+    for (const [locale, value] of Object.entries(values)) {
+      if (locale !== "zh-CN" && locale !== "en") errors.push(`${key}: unsupported language "${locale}"`);
+      if (typeof value !== "string" || !value.trim() || value.trim().length > max) {
+        errors.push(`${key}.${locale} must be a non-empty string (max ${max} chars)`);
+      }
+    }
+  }
   text("author", 80);
   if (typeof manifest.entry !== "string" || manifest.entry.length > 256 || !ENTRY_RE.test(manifest.entry)) {
     errors.push("entry must be a relative .ts/.mts/.js/.mjs path inside the plugin directory");

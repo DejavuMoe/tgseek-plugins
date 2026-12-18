@@ -111,6 +111,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
         id: manifest.id, kind: manifest.kind, schemaVersion: 2, version: manifest.version,
         risk: manifest.risk, category: manifest.category, minCoreVersion: manifest.minCoreVersion,
         name: manifest.name, description: manifest.description, author: manifest.author,
+        names: manifest.names, descriptions: manifest.descriptions,
         permissions: manifest.permissions,
         manifestUrl: rawUrl(path), sha256: sha256(bytes),
         bundleUrl: rawUrl(built.file), bundleSha256: built.sha256,

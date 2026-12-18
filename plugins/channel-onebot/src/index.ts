@@ -808,7 +808,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       },
     },
 
-    isRunning: () => running,
+    isRunning: () => running && (config.mode === "http" || apiSocket !== undefined),
 
     async start(sink) {
       inbound.attach(sink);
@@ -905,7 +905,9 @@ export default definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
-  version: "2.0.2",
+  names: { "zh-CN": "QQ 通道（OneBot v11）" },
+  descriptions: { "zh-CN": "通过正向或反向 WebSocket、HTTP 接入 OneBot v11 机器人，支持数字选项回复、入群验证、群管理和图片收发。" },
+  version: "2.0.3",
   risk: "elevated",
   category: "channel",
   permissions: {

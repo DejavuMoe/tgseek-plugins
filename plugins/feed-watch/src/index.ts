@@ -23,7 +23,9 @@ export default definePlugin({
   id: "feed-watch",
   name: "Feed Watch",
   description: "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
-  version: "1.0.1",
+  names: { "zh-CN": "订阅更新提醒" },
+  descriptions: { "zh-CN": "定时检查 RSS 或 Atom 订阅源和 GitHub 公开仓库，有新文章或新版本时发送通知。" },
+  version: "1.0.2",
   risk: "standard",
   category: "monitoring",
   permissions: {

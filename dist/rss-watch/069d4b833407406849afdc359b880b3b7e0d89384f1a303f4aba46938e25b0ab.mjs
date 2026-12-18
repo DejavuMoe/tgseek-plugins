@@ -138,7 +138,9 @@ var src_default = definePlugin({
   id: "rss-watch",
   name: "RSS Watch",
   description: "Follow any RSS or Atom feed and report new entries.",
-  version: "2.0.0",
+  names: { "zh-CN": "RSS \u8BA2\u9605" },
+  descriptions: { "zh-CN": "\u8BA2\u9605 RSS \u6216 Atom \u6E90\u7684\u65B0\u6587\u7AE0\u3002\u6B64\u63D2\u4EF6\u5DF2\u5F03\u7528\uFF0C\u8BF7\u6539\u7528\u300C\u8BA2\u9605\u66F4\u65B0\u63D0\u9192\u300D\u3002" },
+  version: "2.0.1",
   risk: "standard",
   category: "monitoring",
   permissions: {

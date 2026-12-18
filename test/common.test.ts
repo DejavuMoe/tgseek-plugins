@@ -28,6 +28,20 @@ test("reactionList dedupes, drops empty and over-long names and keeps the core's
   expect(reactionList(Array.from({ length: 30 }, (_, i) => `r${i}`))).toHaveLength(MAX_REACTIONS);
 });
 
+test("adopting a preview waits for its in-flight edit", async () => {
+  const previews = new DraftPreviews(0, async () => {});
+  previews.put("c", undefined, { messageId: "m", draftId: 1, lastEditAt: 0, lastText: "A" });
+  const edit = Promise.withResolvers<void>();
+  const update = previews.update("c", undefined, 1, "AB", undefined, () => edit.promise, () => {});
+  const final = previews.take("c");
+  expect(previews.get("c")).toBeUndefined();
+  await Promise.resolve();
+  expect(Bun.peek.status(final)).toBe("pending");
+  edit.resolve();
+  expect((await final)?.lastText).toBe("AB");
+  await update;
+});
+
 test("a preview that is still edited is not swept as abandoned; one left alone is", async () => {
   const orphans: string[] = [];
   const previews = new DraftPreviews(0, async (_chat, preview) => void orphans.push(preview.messageId), 120);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { checkDraftPreviews, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createDiscordInstance, DiscordConfig, verifyInteraction, type DiscordModeration } from "../plugins/channel-discord/src/index.ts";
 import { toHex } from "../lib/common.ts";
 import { textAfterMention as discordAfterMention } from "../plugins/channel-discord/src/normalize.ts";
@@ -228,6 +228,11 @@ describe("outbound", () => {
     expect(buttons[1].custom_id.length).toBeLessThanOrEqual(100);
     expect(buttons[1].custom_id).toMatch(/^x:/);
     expect(buttons[2]).toMatchObject({ style: 5, url: "https://example.com" });
+  });
+
+  test("draft flushes the newest frame at the deadline and cancels on final, abort or stop", async () => {
+    const { h, adapter } = setup();
+    await checkDraftPreviews(adapter, CHANNEL, 1000, () => h.calls.filter((c) => c.method === "PATCH").map((c) => c.body.content));
   });
 
   test("streaming: preview message edited, then adopted by the final send", async () => {

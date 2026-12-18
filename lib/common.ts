@@ -335,6 +335,8 @@ export interface DraftPreview {
   draftId: number;
   lastEditAt: number;
   lastText: string;
+  cancelPending?: () => void;
+  editing?: Promise<unknown>;
   /** Platform-specific data (a CardKit card id, a sequence number). */
   extra?: Record<string, unknown>;
 }
@@ -357,16 +359,50 @@ export class DraftPreviews {
     return this.previews.get(DraftPreviews.key(chatId, threadId));
   }
 
-  /** Whether an update for this draft is due now (the caller drops the frame otherwise). */
-  due(chatId: string, threadId: string | undefined, draftId: number): boolean {
+  /** Coalesce throttled frames, even when no more text arrives before the deadline. */
+  async update(
+    chatId: string, threadId: string | undefined, draftId: number, body: string, signal: AbortSignal | undefined,
+    edit: (messageId: string) => Promise<unknown>, onError: (err: unknown) => void,
+  ): Promise<boolean> {
     const preview = this.get(chatId, threadId);
-    if (!preview || preview.draftId !== draftId) return true;
-    return Date.now() - preview.lastEditAt >= this.minIntervalMs;
+    if (!preview || preview.draftId !== draftId) return false;
+    while (preview.editing) await preview.editing.catch(() => undefined);
+    if (signal?.aborted || this.get(chatId, threadId) !== preview) return true;
+    preview.cancelPending?.();
+    if (preview.lastText === body) return true;
+
+    const flush = async () => {
+      preview.cancelPending?.();
+      preview.lastEditAt = Date.now();
+      this.touch(chatId, threadId);
+      preview.editing = edit(preview.messageId);
+      try {
+        await preview.editing;
+        preview.lastText = body;
+      } finally {
+        delete preview.editing;
+      }
+    };
+    const delay = preview.lastEditAt + this.minIntervalMs - Date.now();
+    if (delay <= 0) {
+      await flush();
+    } else {
+      const timer = setTimeout(() => void flush().catch(onError), delay);
+      const cancel = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        delete preview.cancelPending;
+      };
+      preview.cancelPending = cancel;
+      signal?.addEventListener("abort", cancel, { once: true });
+    }
+    return true;
   }
 
   put(chatId: string, threadId: string | undefined, preview: DraftPreview): void {
     const key = DraftPreviews.key(chatId, threadId);
     const old = this.previews.get(key);
+    old?.cancelPending?.();
     if (old && old.messageId !== preview.messageId) void this.onOrphan(chatId, old).catch(() => undefined);
     this.previews.set(key, preview);
     this.arm(key, chatId);
@@ -379,19 +415,23 @@ export class DraftPreviews {
   }
 
   /** Removes and returns the preview a final message should replace. */
-  take(chatId: string, threadId?: string): DraftPreview | undefined {
+  async take(chatId: string, threadId?: string): Promise<DraftPreview | undefined> {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
     if (!preview) return undefined;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);
+    preview.cancelPending?.();
+    // An edit already sent to the platform must settle before the final edit.
+    await preview.editing?.catch(() => undefined);
     return preview;
   }
 
   clear(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    for (const preview of this.previews.values()) preview.cancelPending?.();
     this.previews.clear();
   }
 
@@ -401,6 +441,7 @@ export class DraftPreviews {
       const preview = this.previews.get(key);
       this.previews.delete(key);
       this.timers.delete(key);
+      preview?.cancelPending?.();
       if (preview) void this.onOrphan(chatId, preview).catch(() => undefined);
     }, this.orphanAfterMs);
     (timer as { unref?: () => void }).unref?.();

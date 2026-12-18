@@ -159,7 +159,9 @@ var src_default = definePlugin({
   id: "webhook-ingress",
   name: "Webhook Ingress",
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
-  version: "1.0.2",
+  names: { "zh-CN": "Webhook \u63A5\u6536\u5668" },
+  descriptions: { "zh-CN": "\u63A5\u6536\u5916\u90E8\u76D1\u63A7\u670D\u52A1\u6216\u811A\u672C\u53D1\u6765\u7684 Webhook\uFF0C\u901A\u8FC7\u8EAB\u4EFD\u9A8C\u8BC1\u540E\u5524\u9192\u957F\u671F\u76EE\u6807\u6216\u5411\u4F1A\u8BDD\u63A8\u9001\u901A\u77E5\u3002" },
+  version: "1.0.3",
   risk: "standard",
   category: "utility",
   permissions: {

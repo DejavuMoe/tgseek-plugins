@@ -1686,8 +1686,10 @@ function createTelegramInstance(ctx) {
               stoppedDrafts.set(key, true);
               return "stopped";
             }
-            if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain")
+            if (err instanceof TelegramApiError && err.isParseError && message.format !== "plain") {
+              lastDraftAt.delete(key);
               throw new ChannelFormatError(err.description);
+            }
             if (err instanceof TelegramApiError && err.code === 404)
               draftsDisabled = true;
             else if (err instanceof TelegramApiError && err.code === 400)
@@ -1792,7 +1794,9 @@ var src_default = definePlugin({
   id: "channel-telegram",
   name: "Telegram",
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
-  version: "2.7.0",
+  names: { "zh-CN": "Telegram \u901A\u9053" },
+  descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8F6E\u8BE2\u6216 Webhook \u63A5\u5165 Telegram \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u79C1\u804A\u6D41\u5F0F\u8349\u7A3F\u3001\u6309\u94AE\u3001\u5A92\u4F53\u3001\u6295\u7968\u3001\u5165\u7FA4\u9A8C\u8BC1\u548C\u7FA4\u7BA1\u7406\u3002" },
+  version: "2.7.1",
   risk: "elevated",
   category: "channel",
   permissions: {

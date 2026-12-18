@@ -31,17 +31,6 @@ const skillIds = existsSync(join(root, "skills"))
 
 const ALLOWED_IMPORTS = new Set(["@tgseek/sdk", "cordis", "zod", "assert", "async_hooks", "buffer", "crypto", "events", "path", "querystring", "stream", "string_decoder", "timers", "url", "util", "zlib"]);
 const RISK_ORDER = ["safe", "standard", "elevated"];
-/** Plugins that need a newer core than the 0.4.0 baseline. */
-const MIN_CORE: Record<string, string> = {
-  ...Object.fromEntries(["channel-onebot", "channel-wecom", "channel-weixin"].map((id) => [id, "0.5.0"])),
-  // Inbound reaction events (`type: "reaction"`) need core 0.6.2.
-  ...Object.fromEntries(["channel-discord", "channel-feishu", "channel-slack"].map((id) => [id, "0.6.2"])),
-  // 2.7.0 sends service events, which a core before 0.6.9 cannot route.
-  "channel-telegram": "0.6.9",
-  "webhook-ingress": "0.5.3",
-  // Knowledge-base importers (`provider:kb-import`) are SDK 2.2, core 0.6.4.
-  "kb-sync": "0.6.4",
-};
 
 function canonical(permissions: Partial<Record<string, string[]>>): Record<string, string[]> {
   return Object.fromEntries(PERMISSION_DOMAINS.map((d) => [d, [...new Set(permissions[d] ?? [])].sort()]));
@@ -134,6 +123,16 @@ describe("manifest schema (SDK 2.2 permission entries, as the core accepts them)
   };
   const withPermissions = (permissions: Partial<Record<string, string[]>>, risk = "elevated") => ({
     ...base, risk, permissions: { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [], ...permissions },
+  });
+
+  test("localized text accepts only SDK 2.3 languages and trimmed lengths", () => {
+    const sample = { ...withPermissions({}), minCoreVersion: "0.6.9" };
+    for (const [key, max] of [["names", 80], ["descriptions", 500]] as const) {
+      expect(validateManifestV2({ ...sample, [key]: { "zh-CN": "中文", en: " " + "x".repeat(max) } })).toEqual([]);
+      for (const value of [null, [], "text", { fr: "texte" }, { en: 1 }, { "zh-CN": " " }, { en: "x".repeat(max + 1) }]) {
+        expect(validateManifestV2({ ...sample, [key]: value })).not.toEqual([]);
+      }
+    }
   });
 
   test("accepts the SDK 2.2 storage and automation entries", () => {
@@ -259,7 +258,9 @@ for (const id of ids) {
       expect(manifest.id).toBe(id);
       expect(id).toMatch(/^[a-z][a-z0-9-]{1,31}$/); // core PLUGIN_ID_RE
       expect(manifest.kind).toBe("plugin");
-      expect(manifest.minCoreVersion).toBe(MIN_CORE[id] ?? "0.4.0");
+      expect(manifest.minCoreVersion).toBe("0.6.9");
+      expect(manifest.names?.["zh-CN"]).toMatch(/^[^·]+$/);
+      expect(manifest.descriptions?.["zh-CN"]).toMatch(/^[^·]+$/);
     });
 
     test("permissions are canonical, valid and match the risk tier", () => {
@@ -279,6 +280,9 @@ for (const id of ids) {
       expect(item).toBeDefined();
       expect(item.schemaVersion).toBe(2);
       expect(item.version).toBe(manifest.version);
+      expect(item.minCoreVersion).toBe(manifest.minCoreVersion);
+      expect(item.names).toEqual(manifest.names);
+      expect(item.descriptions).toEqual(manifest.descriptions);
       expect(item.permissions).toEqual(manifest.permissions);
       const file = join(root, new URL(item.bundleUrl).pathname.replace(/^\/DejavuMoe\/tgseek-plugins\/master\//, ""));
       const bytes = readFileSync(file);
@@ -305,6 +309,8 @@ for (const id of ids) {
       expect(plugin.schemaVersion).toBe(2);
       expect(plugin.id).toBe(manifest.id);
       expect(plugin.version).toBe(manifest.version);
+      expect(plugin.names).toEqual(manifest.names);
+      expect(plugin.descriptions).toEqual(manifest.descriptions);
       expect(plugin.risk).toBe(manifest.risk);
       expect(plugin.category).toBe(manifest.category);
       expect(canonical(plugin.permissions)).toEqual(canonical(manifest.permissions));

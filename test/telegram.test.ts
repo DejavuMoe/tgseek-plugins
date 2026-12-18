@@ -459,6 +459,22 @@ describe("outbound", () => {
     expect(String(err)).not.toContain(TOKEN);
   });
 
+  test("draft parse errors allow an immediate plain retry before throttling", async () => {
+    const { h, adapter } = setup({}, {
+      sendMessageDraft: (body) => body.parse_mode
+        ? { ok: false, error_code: 400, description: "Bad Request: can't parse entities: unclosed tag" }
+        : { ok: true, result: true },
+    });
+    const draft = adapter.streamPort!;
+    await expect(draft.sendDraft("5", 7, { text: "<b", format: "html" })).rejects.toBeInstanceOf(ChannelFormatError);
+    expect(await draft.sendDraft("5", 7, { text: "b", format: "plain" })).toBe(true);
+    await draft.sendDraft("5", 7, { text: "bc", format: "plain" });
+    expect(h.callsTo("/sendMessageDraft").map(({ body }) => body)).toEqual([
+      { chat_id: 5, draft_id: 7, text: "<b", parse_mode: "HTML" },
+      { chat_id: 5, draft_id: 7, text: "b" },
+    ]);
+  });
+
   test("streaming drafts: private chats only, 250 ms throttle, fallback on 400", async () => {
     let fail = false;
     const { h, adapter } = setup({}, { sendMessageDraft: () => (fail ? { ok: false, error_code: 400, description: "Bad Request: method unavailable" } : { ok: true, result: true }) });
@@ -943,13 +959,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.7.0");
+    expect(manifest.version).toBe("2.7.1");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.7.0");
+    expect(item.version).toBe("2.7.1");
     expect(item.minCoreVersion).toBe("0.6.9");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];

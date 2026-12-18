@@ -2,7 +2,52 @@
  * A fake `ChannelInstanceContext` for driver tests: scripted platform HTTP,
  * in-memory storage and vault, captured inbound events and status reports.
  */
-import type { ChannelInstanceContext } from "@tgseek/sdk";
+import { expect, vi } from "bun:test";
+import type { ChannelAdapter, ChannelInstanceContext } from "@tgseek/sdk";
+
+export async function checkDraftPreviews(adapter: ChannelAdapter, chatId: string, interval: number, edits: () => string[]) {
+  // Drain the mocked HTTP promises without advancing the virtual clock.
+  const immediate = setImmediate;
+  const tick = () => new Promise<void>((resolve) => immediate(resolve));
+  vi.useFakeTimers({ now: 0 });
+  try {
+    const draft = (text: string, signal?: AbortSignal) =>
+      adapter.streamPort!.sendDraft(chatId, 1, { text, format: "markdown" }, { signal });
+    await draft("A");
+    vi.advanceTimersByTime(400);
+    await draft("AB");
+    vi.advanceTimersByTime(interval - 401);
+    expect(edits()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await tick();
+    expect(edits()).toEqual(["AB ▌"]);
+    await draft("ABC");
+    await draft("ABCD");
+    vi.advanceTimersByTime(interval);
+    await tick();
+    expect(edits()).toEqual(["AB ▌", "ABCD ▌"]);
+    const controller = new AbortController();
+    await draft("aborted", controller.signal);
+    controller.abort();
+    vi.advanceTimersByTime(interval);
+    await tick();
+    expect(edits()).toEqual(["AB ▌", "ABCD ▌"]);
+    await draft("next");
+    await draft("pending");
+    await adapter.port.send(chatId, { text: "final", format: "markdown" });
+    vi.advanceTimersByTime(interval);
+    await tick();
+    expect(edits()).toEqual(["AB ▌", "ABCD ▌", "next ▌", "final"]);
+    await draft("another");
+    await draft("stopped");
+    await adapter.stop();
+    vi.advanceTimersByTime(interval);
+    await tick();
+    expect(edits()).toEqual(["AB ▌", "ABCD ▌", "next ▌", "final"]);
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 export interface RecordedCall {
   url: URL;

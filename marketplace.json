@@ -7,13 +7,19 @@
       "id": "channel-discord",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.4",
+      "version": "2.1.5",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.2",
+      "minCoreVersion": "0.6.9",
       "name": "Discord",
       "description": "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "Discord 通道"
+      },
+      "descriptions": {
+        "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。"
+      },
       "permissions": {
         "channel": [
           "discord"
@@ -37,21 +43,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
-      "sha256": "d869b644fcb8688b0a095b10f713f53013bb8c20a68d31ee911bcfb21f45ddc0",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/85118dcbd19c8dcb7c360280a65e6377695a92d874db34d5510025a098875967.mjs",
-      "bundleSha256": "85118dcbd19c8dcb7c360280a65e6377695a92d874db34d5510025a098875967"
+      "sha256": "1e6e783960b465baf75ae8432c5175df37f1794ffd42d2ef231157cab1e27e91",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/f363ef40f6ea75d35a0958b3c65bfa6f4ddc304a895fe11208f657183e1608d6.mjs",
+      "bundleSha256": "f363ef40f6ea75d35a0958b3c65bfa6f4ddc304a895fe11208f657183e1608d6"
     },
     {
       "id": "channel-feishu",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.2",
+      "version": "2.1.3",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.2",
+      "minCoreVersion": "0.6.9",
       "name": "Feishu / Lark",
       "description": "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "飞书通道"
+      },
+      "descriptions": {
+        "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。"
+      },
       "permissions": {
         "channel": [
           "feishu"
@@ -79,21 +91,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
-      "sha256": "1c31320b3c42d3bcf24ce7cc2b3a899895985bebfa93a8bdd718cfa2c31ac505",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/955eb134443045b09d04e68e89723401e20bbbbdaab971d405d37b1536313bc1.mjs",
-      "bundleSha256": "955eb134443045b09d04e68e89723401e20bbbbdaab971d405d37b1536313bc1"
+      "sha256": "51b6c61d56b298d5da09da5d7b0e3681d64c0e3f228757c3d32ad1518b01108c",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/b01a245223fa846aaf546d3a1a43e923d92f80060c4790b6246246620d254b31.mjs",
+      "bundleSha256": "b01a245223fa846aaf546d3a1a43e923d92f80060c4790b6246246620d254b31"
     },
     {
       "id": "channel-onebot",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.2",
+      "version": "2.0.3",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.9",
       "name": "OneBot v11 (QQ)",
       "description": "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "QQ 通道（OneBot v11）"
+      },
+      "descriptions": {
+        "zh-CN": "通过正向或反向 WebSocket、HTTP 接入 OneBot v11 机器人，支持数字选项回复、入群验证、群管理和图片收发。"
+      },
       "permissions": {
         "channel": [
           "onebot"
@@ -116,21 +134,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
-      "sha256": "f28886e256be9bc6a27223e290a77cb936ec3669c8b0a9643e42dcf12d37e278",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/34a542c71cf6b5c762a37ed01bc704e38c57230600218bf2cd11c66b258f2a6c.mjs",
-      "bundleSha256": "34a542c71cf6b5c762a37ed01bc704e38c57230600218bf2cd11c66b258f2a6c"
+      "sha256": "014453c218b9dda51f8ef8ec46c61d698726e86dbc74ef8781037835a6c138b3",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/2b1d79e5f6031ba5be0cdd4b95a350bda63fa591c8ecfa174d12f53c2b3b9d2c.mjs",
+      "bundleSha256": "2b1d79e5f6031ba5be0cdd4b95a350bda63fa591c8ecfa174d12f53c2b3b9d2c"
     },
     {
       "id": "channel-slack",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.2",
+      "version": "2.1.3",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.2",
+      "minCoreVersion": "0.6.9",
       "name": "Slack",
       "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "Slack 通道"
+      },
+      "descriptions": {
+        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和消息串。"
+      },
       "permissions": {
         "channel": [
           "slack"
@@ -153,21 +177,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "3e193b838bca21f7e1ffb814985b358c6bfaa9acdeebfbbc39a23b33bc4f6471",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/8e30ac91631a003d8e636dad2052c99748e0ee8d0fe694b7cc820b9c3ef757aa.mjs",
-      "bundleSha256": "8e30ac91631a003d8e636dad2052c99748e0ee8d0fe694b7cc820b9c3ef757aa"
+      "sha256": "3c60c48d1167686e09533988b61986b7e2ac53a0d51ac2dd75f6d058d1fbf291",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/52eed66fab80a6f01ca7590fe9edfaa61ccfde6016532305e783fb9b588ccfe2.mjs",
+      "bundleSha256": "52eed66fab80a6f01ca7590fe9edfaa61ccfde6016532305e783fb9b588ccfe2"
     },
     {
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.7.0",
+      "version": "2.7.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.9",
       "name": "Telegram",
       "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "Telegram 通道"
+      },
+      "descriptions": {
+        "zh-CN": "通过长轮询或 Webhook 接入 Telegram 机器人，支持私聊流式草稿、按钮、媒体、投票、入群验证和群管理。"
+      },
       "permissions": {
         "channel": [
           "telegram"
@@ -198,21 +228,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "31518fc144a782717eac2bebee96144b1c06d1add50255eb04221c9c10beee7b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c59a812851ac97f00ebf8fbcf4c9a56dddeefc39ab302073f7fe035d8cc0658f.mjs",
-      "bundleSha256": "c59a812851ac97f00ebf8fbcf4c9a56dddeefc39ab302073f7fe035d8cc0658f"
+      "sha256": "75bb807ef77e145ea0297224d50db7d88fad55b1a1c281b90e92feabefaa0774",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/0497e661ac2ab3baaf120bed17c1ca0d8e8a0236a5d39873eac27621ee4cbab1.mjs",
+      "bundleSha256": "0497e661ac2ab3baaf120bed17c1ca0d8e8a0236a5d39873eac27621ee4cbab1"
     },
     {
       "id": "channel-wecom",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.1",
+      "version": "2.0.2",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.9",
       "name": "WeCom (企业微信)",
       "description": "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "企业微信通道"
+      },
+      "descriptions": {
+        "zh-CN": "通过长连接接入企业微信智能机器人，支持流式回复和模板卡片。也可通过 Webhook 和 REST API 接入自建应用。"
+      },
       "permissions": {
         "channel": [
           "wecom"
@@ -238,21 +274,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-wecom/plugin.json",
-      "sha256": "8c57f25704a47bd5702f2890d3126108995e14bba2dd8e54624682dad3fc1498",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/8459e8e8e2bbb0c0cd67b767733de22629bf97b2092e80c9cbddc467accd717b.mjs",
-      "bundleSha256": "8459e8e8e2bbb0c0cd67b767733de22629bf97b2092e80c9cbddc467accd717b"
+      "sha256": "5b2c4c3fa7ee6c4bc082f85da223b93fadfdff8e20893700581ec5d716de9d79",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/7fe86b854d71d1a148b6a7db0be26ec5e653e79a483746cf5971757739315502.mjs",
+      "bundleSha256": "7fe86b854d71d1a148b6a7db0be26ec5e653e79a483746cf5971757739315502"
     },
     {
       "id": "channel-weixin",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.5.0",
+      "minCoreVersion": "0.6.9",
       "name": "WeChat (微信 ClawBot)",
       "description": "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "个人微信通道"
+      },
+      "descriptions": {
+        "zh-CN": "在控制台扫码绑定个人微信，通过腾讯 iLink Bot API 收发消息，支持输入状态提示和加密媒体传输。"
+      },
       "permissions": {
         "channel": [
           "weixin"
@@ -271,21 +313,27 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
-      "sha256": "e6def6303beb908b25e94cf2cc94c13e51d18ff37e6e8b9de3f7c0b82bfe4c89",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/67e149b80ccae7e9eb3f4d4ef2fc35bf844ebb5919e949edf69c20345bcfeeef.mjs",
-      "bundleSha256": "67e149b80ccae7e9eb3f4d4ef2fc35bf844ebb5919e949edf69c20345bcfeeef"
+      "sha256": "c74959e0218767c7cc2b6a75de953c54a67d7019f7c4e4b7ed8b0e36a991fb3d",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/4c6efc263f3b87e887b42699aad0296b6737938596a5283deff54f35987cbd32.mjs",
+      "bundleSha256": "4c6efc263f3b87e887b42699aad0296b6737938596a5283deff54f35987cbd32"
     },
     {
       "id": "feed-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.0.1",
+      "version": "1.0.2",
       "risk": "standard",
       "category": "monitoring",
-      "minCoreVersion": "0.4.0",
+      "minCoreVersion": "0.6.9",
       "name": "Feed Watch",
       "description": "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "订阅更新提醒"
+      },
+      "descriptions": {
+        "zh-CN": "定时检查 RSS 或 Atom 订阅源和 GitHub 公开仓库，有新文章或新版本时发送通知。"
+      },
       "permissions": {
         "channel": [],
         "tools": [],
@@ -300,21 +348,27 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/feed-watch/plugin.json",
-      "sha256": "84f868897f27a29ba9c64639d48529b1b9dd5e012530940ce43402b5028a8902",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/a66b15fddb35cd9ca94f0bf2c7cc401baf3c7b41504c990a6d0be74aa8aee20e.mjs",
-      "bundleSha256": "a66b15fddb35cd9ca94f0bf2c7cc401baf3c7b41504c990a6d0be74aa8aee20e"
+      "sha256": "4e896186d969540f8f123b7c44cd39a82612e47af22b6fa3dc5480dd1024587f",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/c2ac72975fac4d7d6c2eafea226373533ac3a10b40c1daef0b6b22d4097fbc48.mjs",
+      "bundleSha256": "c2ac72975fac4d7d6c2eafea226373533ac3a10b40c1daef0b6b22d4097fbc48"
     },
     {
       "id": "github-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.0",
+      "version": "2.1.1",
       "risk": "elevated",
       "category": "security",
-      "minCoreVersion": "0.4.0",
+      "minCoreVersion": "0.6.9",
       "name": "GitHub Security Watch",
       "description": "Daily GitHub intelligence and security patrol: stars, issues and pull requests, Dependabot, code and secret scanning alerts, notifications. Binds an optional read-only GitHub token from the vault.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "GitHub 仓库巡检"
+      },
+      "descriptions": {
+        "zh-CN": "每日汇总 GitHub 仓库的星标、议题、拉取请求和通知，跟踪 Dependabot、代码扫描和密钥扫描告警。"
+      },
       "permissions": {
         "channel": [],
         "tools": [],
@@ -330,21 +384,27 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/github-watch/plugin.json",
-      "sha256": "eb9df46cc31b9311a3aa08b6f208d978463597624855979635b98b2e7f514084",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/github-watch/63aea51a7f4be4cb43cef047a513c7090cf03a82356557701b227914640a3ca6.mjs",
-      "bundleSha256": "63aea51a7f4be4cb43cef047a513c7090cf03a82356557701b227914640a3ca6"
+      "sha256": "fbfc14915c580e449f930ba579b988509fdf3dcb5894450b9e3a154a4335c3aa",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/github-watch/37be8702b7e6bc971efd5706af6593aee52ae31807b8ac8133f5255d3fc2c89b.mjs",
+      "bundleSha256": "37be8702b7e6bc971efd5706af6593aee52ae31807b8ac8133f5255d3fc2c89b"
     },
     {
       "id": "http-json-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "elevated",
       "category": "monitoring",
-      "minCoreVersion": "0.4.0",
+      "minCoreVersion": "0.6.9",
       "name": "HTTP JSON Watch",
       "description": "Watch a read-only JSON API and report added, changed and removed items. Binds an optional read-only bearer token from the vault.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "JSON 接口监控"
+      },
+      "descriptions": {
+        "zh-CN": "定时读取 HTTP 接口的 JSON 数据，报告新增、变更和删除的条目。可使用密钥库中的只读令牌。"
+      },
       "permissions": {
         "channel": [],
         "tools": [],
@@ -360,21 +420,27 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/http-json-watch/plugin.json",
-      "sha256": "a9f4cfe5c7693e92ebd825205761dac17540f13b81720abdba026243c9cb5bd5",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/http-json-watch/7927d4251717df683194b50d0c9a328ac3ecbc0f7d8624ac1dfb6ce344d99188.mjs",
-      "bundleSha256": "7927d4251717df683194b50d0c9a328ac3ecbc0f7d8624ac1dfb6ce344d99188"
+      "sha256": "a83e834141adc3838ed1787e1a20b11d895efb465a7c758879eb6db6efcc2a2b",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/http-json-watch/24639e3a3b626c707bdd5c326ecb9582b8e92b1c31c4009ffb553f28abef6281.mjs",
+      "bundleSha256": "24639e3a3b626c707bdd5c326ecb9582b8e92b1c31c4009ffb553f28abef6281"
     },
     {
       "id": "kb-sync",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.0.0",
+      "version": "1.0.1",
       "risk": "elevated",
       "category": "productivity",
-      "minCoreVersion": "0.6.4",
+      "minCoreVersion": "0.6.9",
       "name": "Knowledge Sync",
       "description": "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "知识库同步"
+      },
+      "descriptions": {
+        "zh-CN": "按计划将网页、GitHub 文档目录和 Notion 页面同步到知识库。"
+      },
       "permissions": {
         "channel": [],
         "tools": [],
@@ -393,21 +459,27 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/kb-sync/plugin.json",
-      "sha256": "4b1a58cac49a377e95aa463bc34e16bad5fd882afd231ace52d5ac41c810f00d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/kb-sync/34b5b503fdd5cdc9cd2f3428075c3ee41b84030146bed30aaab647872c84bd9d.mjs",
-      "bundleSha256": "34b5b503fdd5cdc9cd2f3428075c3ee41b84030146bed30aaab647872c84bd9d"
+      "sha256": "dd44dadd93088152b478a7fc54ecebaf388f5c98f430f37da14dc9f0fb938833",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/kb-sync/b2e6cb1cbab9e6921d8916e732763f3e2057bc961aeac59f19425ae59b43d670.mjs",
+      "bundleSha256": "b2e6cb1cbab9e6921d8916e732763f3e2057bc961aeac59f19425ae59b43d670"
     },
     {
       "id": "release-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "standard",
       "category": "monitoring",
-      "minCoreVersion": "0.4.0",
+      "minCoreVersion": "0.6.9",
       "name": "GitHub Release Watch",
       "description": "Report new releases from a public GitHub repository.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "GitHub 版本订阅"
+      },
+      "descriptions": {
+        "zh-CN": "订阅 GitHub 公开仓库的新版本。此插件已弃用，请改用「订阅更新提醒」。"
+      },
       "permissions": {
         "channel": [],
         "tools": [],
@@ -421,9 +493,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
-      "sha256": "bf13a0e52e6e54cd425792cac02c95b0d4078b0bda975d6121c44fc63ab321c1",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90.mjs",
-      "bundleSha256": "9eda3336c9712f6e1f30ea217db3cb7e6810b91c0df3e8238037d90cd9d77d90",
+      "sha256": "312c9c1b75e2741043a7ec8bb8778775364b91336579825db42d1bacd3fef4af",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/03534515269a17291aeff30f6e2c6f047ca2b5dcc47e0ca8e4317a90dc04aa5a.mjs",
+      "bundleSha256": "03534515269a17291aeff30f6e2c6f047ca2b5dcc47e0ca8e4317a90dc04aa5a",
       "deprecated": true,
       "replacedBy": "feed-watch"
     },
@@ -431,13 +503,19 @@
       "id": "rss-watch",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.0",
+      "version": "2.0.1",
       "risk": "standard",
       "category": "monitoring",
-      "minCoreVersion": "0.4.0",
+      "minCoreVersion": "0.6.9",
       "name": "RSS Watch",
       "description": "Follow any RSS or Atom feed and report new entries.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "RSS 订阅"
+      },
+      "descriptions": {
+        "zh-CN": "订阅 RSS 或 Atom 源的新文章。此插件已弃用，请改用「订阅更新提醒」。"
+      },
       "permissions": {
         "channel": [],
         "tools": [],
@@ -451,9 +529,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/rss-watch/plugin.json",
-      "sha256": "10a756f261fade0229b224e68df71f99ca86177a2543a4d4ed5d96e4a682c96d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88.mjs",
-      "bundleSha256": "0c018d11aee259d8f563a26b1e588fd2230fcd3c1101d104ad840d98efe79e88",
+      "sha256": "872efb244a251c969f79661fd15477348b7e85f07786d37a760d253cd7464861",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/069d4b833407406849afdc359b880b3b7e0d89384f1a303f4aba46938e25b0ab.mjs",
+      "bundleSha256": "069d4b833407406849afdc359b880b3b7e0d89384f1a303f4aba46938e25b0ab",
       "deprecated": true,
       "replacedBy": "feed-watch"
     },
@@ -461,13 +539,19 @@
       "id": "webhook-ingress",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "1.0.2",
+      "version": "1.0.3",
       "risk": "standard",
       "category": "utility",
-      "minCoreVersion": "0.5.3",
+      "minCoreVersion": "0.6.9",
       "name": "Webhook Ingress",
       "description": "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
       "author": "DejavuMoe",
+      "names": {
+        "zh-CN": "Webhook 接收器"
+      },
+      "descriptions": {
+        "zh-CN": "接收外部监控服务或脚本发来的 Webhook，通过身份验证后唤醒长期目标或向会话推送通知。"
+      },
       "permissions": {
         "channel": [],
         "tools": [
@@ -487,9 +571,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/webhook-ingress/plugin.json",
-      "sha256": "4f4f3980f3c29cefdbb5aecf946656da4956a64b13edda9beba38751ed191a63",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/7d3c7c1284bbc9ce58ea4d9b492eca1f36e3daaced440111ff13bd4eb5234502.mjs",
-      "bundleSha256": "7d3c7c1284bbc9ce58ea4d9b492eca1f36e3daaced440111ff13bd4eb5234502"
+      "sha256": "f99a25e4096f5c255524d478e880cb7690c47587c2c0d8681809c997a079dbb4",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/ffc8d62c83ad2b70682d07a10c2556b12afe1ffbac23aa134e2b877302e1bd58.mjs",
+      "bundleSha256": "ffc8d62c83ad2b70682d07a10c2556b12afe1ffbac23aa134e2b877302e1bd58"
     }
   ],
   "retired": [

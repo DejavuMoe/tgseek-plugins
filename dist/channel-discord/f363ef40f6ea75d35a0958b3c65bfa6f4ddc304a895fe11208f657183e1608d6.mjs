@@ -240,15 +240,50 @@ class DraftPreviews {
   get(chatId, threadId) {
     return this.previews.get(DraftPreviews.key(chatId, threadId));
   }
-  due(chatId, threadId, draftId) {
+  async update(chatId, threadId, draftId, body, signal, edit, onError) {
     const preview = this.get(chatId, threadId);
     if (!preview || preview.draftId !== draftId)
+      return false;
+    while (preview.editing)
+      await preview.editing.catch(() => {
+        return;
+      });
+    if (signal?.aborted || this.get(chatId, threadId) !== preview)
       return true;
-    return Date.now() - preview.lastEditAt >= this.minIntervalMs;
+    preview.cancelPending?.();
+    if (preview.lastText === body)
+      return true;
+    const flush = async () => {
+      preview.cancelPending?.();
+      preview.lastEditAt = Date.now();
+      this.touch(chatId, threadId);
+      preview.editing = edit(preview.messageId);
+      try {
+        await preview.editing;
+        preview.lastText = body;
+      } finally {
+        delete preview.editing;
+      }
+    };
+    const delay = preview.lastEditAt + this.minIntervalMs - Date.now();
+    if (delay <= 0) {
+      await flush();
+    } else {
+      const timer = setTimeout(() => void flush().catch(onError), delay);
+      const cancel = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        delete preview.cancelPending;
+      };
+      preview.cancelPending = cancel;
+      signal?.addEventListener("abort", cancel, { once: true });
+    }
+    return true;
   }
   put(chatId, threadId, preview) {
     const key = DraftPreviews.key(chatId, threadId);
     const old = this.previews.get(key);
+    old?.cancelPending?.();
     if (old && old.messageId !== preview.messageId)
       this.onOrphan(chatId, old).catch(() => {
         return;
@@ -261,7 +296,7 @@ class DraftPreviews {
     if (this.previews.has(key))
       this.arm(key, chatId);
   }
-  take(chatId, threadId) {
+  async take(chatId, threadId) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
     if (!preview)
@@ -269,12 +304,18 @@ class DraftPreviews {
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);
+    preview.cancelPending?.();
+    await preview.editing?.catch(() => {
+      return;
+    });
     return preview;
   }
   clear() {
     for (const timer of this.timers.values())
       clearTimeout(timer);
     this.timers.clear();
+    for (const preview of this.previews.values())
+      preview.cancelPending?.();
     this.previews.clear();
   }
   arm(key, chatId) {
@@ -283,6 +324,7 @@ class DraftPreviews {
       const preview = this.previews.get(key);
       this.previews.delete(key);
       this.timers.delete(key);
+      preview?.cancelPending?.();
       if (preview)
         this.onOrphan(chatId, preview).catch(() => {
           return;
@@ -1362,7 +1404,7 @@ function createDiscordInstance(ctx, deps = {}) {
     async send(chatId, message, opts = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
       const rows = components(opts.buttons);
-      const preview = previews.take(chatId, opts.threadId);
+      const preview = await previews.take(chatId, opts.threadId);
       if (preview) {
         try {
           await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
@@ -1639,19 +1681,9 @@ function createDiscordInstance(ctx, deps = {}) {
     ...config.streaming ? {
       streamPort: {
         async sendDraft(chatId, draftId, message, opts = {}) {
-          if (!previews.due(chatId, opts.threadId, draftId))
-            return true;
           const body = `${message.text.slice(0, MAX_MESSAGE - 2)} \u258C`;
-          const existing = previews.get(chatId, opts.threadId);
-          if (existing && existing.draftId === draftId) {
-            if (existing.lastText === body)
-              return true;
-            existing.lastEditAt = Date.now();
-            existing.lastText = body;
-            previews.touch(chatId, opts.threadId);
-            await rest.patch(`/channels/${messageChannel.get(existing.messageId) ?? chatId}/messages/${existing.messageId}`, { content: body }, { signal: opts.signal });
+          if (await previews.update(chatId, opts.threadId, draftId, body, opts.signal, (id) => rest.patch(`/channels/${messageChannel.get(id) ?? chatId}/messages/${id}`, { content: body }, { signal: opts.signal }), (err) => ctx.log.debug("discord preview update failed", { err: errorMessage(err) })))
             return true;
-          }
           const channelId = await targetChannel(chatId, opts.threadId);
           const messageId = await postMessage(channelId, { content: body, flags: SUPPRESS_EMBEDS, allowed_mentions: { parse: [] } });
           previews.put(chatId, opts.threadId, { messageId, draftId, lastEditAt: Date.now(), lastText: body });
@@ -1686,13 +1718,13 @@ function createDiscordInstance(ctx, deps = {}) {
     },
     async stop() {
       running = false;
+      previews.clear();
       stopper?.abort(new Error("instance stopped"));
       gateway.close();
       await loop?.catch(() => {
         return;
       });
       loop = undefined;
-      previews.clear();
       inbound.detach();
     },
     async handleWebhook(req) {
@@ -1733,7 +1765,9 @@ var src_default = definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.1.4",
+  names: { "zh-CN": "Discord \u901A\u9053" },
+  descriptions: { "zh-CN": "\u901A\u8FC7 Gateway \u548C Interactions \u63A5\u5165 Discord \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u3001\u9644\u4EF6\u548C\u6295\u7968\u3002" },
+  version: "2.1.5",
   risk: "elevated",
   category: "channel",
   permissions: {

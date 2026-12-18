@@ -757,7 +757,9 @@ var githubWatchPlugin = definePlugin({
   id: "github-watch",
   name: githubSecurityWatch.title,
   description: githubSecurityWatch.description,
-  version: "2.1.0",
+  names: { "zh-CN": "GitHub \u4ED3\u5E93\u5DE1\u68C0" },
+  descriptions: { "zh-CN": "\u6BCF\u65E5\u6C47\u603B GitHub \u4ED3\u5E93\u7684\u661F\u6807\u3001\u8BAE\u9898\u3001\u62C9\u53D6\u8BF7\u6C42\u548C\u901A\u77E5\uFF0C\u8DDF\u8E2A Dependabot\u3001\u4EE3\u7801\u626B\u63CF\u548C\u5BC6\u94A5\u626B\u63CF\u544A\u8B66\u3002" },
+  version: "2.1.1",
   risk: "elevated",
   category: "security",
   permissions: {

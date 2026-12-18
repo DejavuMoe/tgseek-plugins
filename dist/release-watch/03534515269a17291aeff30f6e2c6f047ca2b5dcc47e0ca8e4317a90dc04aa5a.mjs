@@ -116,7 +116,9 @@ var src_default = definePlugin({
   id: "release-watch",
   name: "GitHub Release Watch",
   description: "Report new releases from a public GitHub repository.",
-  version: "2.0.0",
+  names: { "zh-CN": "GitHub \u7248\u672C\u8BA2\u9605" },
+  descriptions: { "zh-CN": "\u8BA2\u9605 GitHub \u516C\u5F00\u4ED3\u5E93\u7684\u65B0\u7248\u672C\u3002\u6B64\u63D2\u4EF6\u5DF2\u5F03\u7528\uFF0C\u8BF7\u6539\u7528\u300C\u8BA2\u9605\u66F4\u65B0\u63D0\u9192\u300D\u3002" },
+  version: "2.0.1",
   risk: "standard",
   category: "monitoring",
   permissions: {

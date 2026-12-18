@@ -85,7 +85,9 @@ export default definePlugin({
   id: "webhook-ingress",
   name: "Webhook Ingress",
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
-  version: "1.0.2",
+  names: { "zh-CN": "Webhook 接收器" },
+  descriptions: { "zh-CN": "接收外部监控服务或脚本发来的 Webhook，通过身份验证后唤醒长期目标或向会话推送通知。" },
+  version: "1.0.3",
   risk: "standard",
   category: "utility",
   permissions: {

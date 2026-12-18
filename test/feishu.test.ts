@@ -111,6 +111,18 @@ describe("events webhook", () => {
     await adapter.stop();
   });
 
+  test("reply ownership requires a bot message in the same chat", async () => {
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    await adapter.start(async (e) => void h.events.push(e));
+    const parent = await adapter.port.send("oc_group", { text: "hi", format: "plain" });
+    for (const [id, chat_id, parent_id] of [["a", "oc_group", parent], ["b", "oc_other", parent], ["c", "oc_group", "unknown"]] as const) {
+      await post(adapter, receive({ message_id: id, chat_id, parent_id }, id));
+      const event = await until(() => h.events.find((e) => e.message?.messageId === id));
+      expect(event.message.replyTo).toEqual({ messageId: parent_id, ...(id === "a" ? { fromSelf: true } : {}) });
+    }
+    await adapter.stop();
+  });
+
   test("messages: mentions, topics, p2p, images; member joins and bot added", async () => {
     const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
     await adapter.start(async (e) => void h.events.push(e));

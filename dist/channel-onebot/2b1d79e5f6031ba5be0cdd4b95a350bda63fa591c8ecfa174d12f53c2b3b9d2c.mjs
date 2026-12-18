@@ -1228,7 +1228,7 @@ ${media.caption}` } }] : []
         await sendSegments(target.chatId, segments).catch((err) => ctx.log.debug("onebot answer failed", { err: errorMessage(err) }));
       }
     },
-    isRunning: () => running,
+    isRunning: () => running && (config.mode === "http" || apiSocket !== undefined),
     async start(sink) {
       inbound.attach(sink);
       stopper = new AbortController;
@@ -1331,7 +1331,9 @@ var src_default = definePlugin({
   id: "channel-onebot",
   name: "OneBot v11 (QQ)",
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
-  version: "2.0.2",
+  names: { "zh-CN": "QQ \u901A\u9053\uFF08OneBot v11\uFF09" },
+  descriptions: { "zh-CN": "\u901A\u8FC7\u6B63\u5411\u6216\u53CD\u5411 WebSocket\u3001HTTP \u63A5\u5165 OneBot v11 \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6570\u5B57\u9009\u9879\u56DE\u590D\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u56FE\u7247\u6536\u53D1\u3002" },
+  version: "2.0.3",
   risk: "elevated",
   category: "channel",
   permissions: {

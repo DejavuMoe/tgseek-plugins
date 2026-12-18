@@ -833,7 +833,9 @@ var src_default = definePlugin({
   id: "kb-sync",
   name: "Knowledge Sync",
   description: "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
-  version: "1.0.0",
+  names: { "zh-CN": "\u77E5\u8BC6\u5E93\u540C\u6B65" },
+  descriptions: { "zh-CN": "\u6309\u8BA1\u5212\u5C06\u7F51\u9875\u3001GitHub \u6587\u6863\u76EE\u5F55\u548C Notion \u9875\u9762\u540C\u6B65\u5230\u77E5\u8BC6\u5E93\u3002" },
+  version: "1.0.1",
   risk: "elevated",
   category: "productivity",
   permissions: {

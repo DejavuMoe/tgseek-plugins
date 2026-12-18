@@ -255,15 +255,50 @@ class DraftPreviews {
   get(chatId, threadId) {
     return this.previews.get(DraftPreviews.key(chatId, threadId));
   }
-  due(chatId, threadId, draftId) {
+  async update(chatId, threadId, draftId, body, signal, edit, onError) {
     const preview = this.get(chatId, threadId);
     if (!preview || preview.draftId !== draftId)
+      return false;
+    while (preview.editing)
+      await preview.editing.catch(() => {
+        return;
+      });
+    if (signal?.aborted || this.get(chatId, threadId) !== preview)
       return true;
-    return Date.now() - preview.lastEditAt >= this.minIntervalMs;
+    preview.cancelPending?.();
+    if (preview.lastText === body)
+      return true;
+    const flush = async () => {
+      preview.cancelPending?.();
+      preview.lastEditAt = Date.now();
+      this.touch(chatId, threadId);
+      preview.editing = edit(preview.messageId);
+      try {
+        await preview.editing;
+        preview.lastText = body;
+      } finally {
+        delete preview.editing;
+      }
+    };
+    const delay = preview.lastEditAt + this.minIntervalMs - Date.now();
+    if (delay <= 0) {
+      await flush();
+    } else {
+      const timer = setTimeout(() => void flush().catch(onError), delay);
+      const cancel = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        delete preview.cancelPending;
+      };
+      preview.cancelPending = cancel;
+      signal?.addEventListener("abort", cancel, { once: true });
+    }
+    return true;
   }
   put(chatId, threadId, preview) {
     const key = DraftPreviews.key(chatId, threadId);
     const old = this.previews.get(key);
+    old?.cancelPending?.();
     if (old && old.messageId !== preview.messageId)
       this.onOrphan(chatId, old).catch(() => {
         return;
@@ -276,7 +311,7 @@ class DraftPreviews {
     if (this.previews.has(key))
       this.arm(key, chatId);
   }
-  take(chatId, threadId) {
+  async take(chatId, threadId) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
     if (!preview)
@@ -284,12 +319,18 @@ class DraftPreviews {
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);
+    preview.cancelPending?.();
+    await preview.editing?.catch(() => {
+      return;
+    });
     return preview;
   }
   clear() {
     for (const timer of this.timers.values())
       clearTimeout(timer);
     this.timers.clear();
+    for (const preview of this.previews.values())
+      preview.cancelPending?.();
     this.previews.clear();
   }
   arm(key, chatId) {
@@ -298,6 +339,7 @@ class DraftPreviews {
       const preview = this.previews.get(key);
       this.previews.delete(key);
       this.timers.delete(key);
+      preview?.cancelPending?.();
       if (preview)
         this.onOrphan(chatId, preview).catch(() => {
           return;
@@ -909,7 +951,7 @@ function createSlackInstance(ctx, deps = {}) {
       const channel = await channelFor(chatId);
       const textValue = render(message);
       const blockList = blocks(textValue, opts.buttons);
-      const preview = previews.take(chatId, opts.threadId);
+      const preview = await previews.take(chatId, opts.threadId);
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
@@ -1144,19 +1186,9 @@ function createSlackInstance(ctx, deps = {}) {
     ...config.streaming ? {
       streamPort: {
         async sendDraft(chatId, draftId, message, opts = {}) {
-          if (!previews.due(chatId, opts.threadId, draftId))
-            return true;
           const body = `${render(message).slice(0, MAX_MESSAGE - 2)} \u258C`;
-          const existing = previews.get(chatId, opts.threadId);
-          if (existing && existing.draftId === draftId) {
-            if (existing.lastText === body)
-              return true;
-            existing.lastEditAt = Date.now();
-            existing.lastText = body;
-            previews.touch(chatId, opts.threadId);
-            await api.call("chat.update", { channel: messageChannel.get(existing.messageId) ?? chatId, ts: existing.messageId, text: body }, opts.signal);
+          if (await previews.update(chatId, opts.threadId, draftId, body, opts.signal, (id) => api.call("chat.update", { channel: messageChannel.get(id) ?? chatId, ts: id, text: body }, opts.signal), (err) => ctx.log.debug("slack preview update failed", { err: errorMessage(err) })))
             return true;
-          }
           const channel = await channelFor(chatId);
           const res = await api.call("chat.postMessage", {
             channel,
@@ -1198,6 +1230,7 @@ function createSlackInstance(ctx, deps = {}) {
     },
     async stop() {
       running = false;
+      previews.clear();
       stopper?.abort(new Error("instance stopped"));
       try {
         socket?.close(1000, "instance stopped");
@@ -1206,7 +1239,6 @@ function createSlackInstance(ctx, deps = {}) {
         return;
       });
       loop = undefined;
-      previews.clear();
       inbound.detach();
     },
     async handleWebhook(req) {
@@ -1263,7 +1295,9 @@ var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.1.2",
+  names: { "zh-CN": "Slack \u901A\u9053" },
+  descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u6D88\u606F\u4E32\u3002" },
+  version: "2.1.3",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -430,7 +430,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
       const rows = components(opts.buttons);
-      const preview = previews.take(chatId, opts.threadId);
+      const preview = await previews.take(chatId, opts.threadId);
       if (preview) {
         try {
           await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
@@ -716,17 +716,11 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     ...(config.streaming ? {
       streamPort: {
         async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
-          if (!previews.due(chatId, opts.threadId, draftId)) return true;
           const body = `${message.text.slice(0, MAX_MESSAGE - 2)} ▌`;
-          const existing = previews.get(chatId, opts.threadId);
-          if (existing && existing.draftId === draftId) {
-            if (existing.lastText === body) return true;
-            existing.lastEditAt = Date.now();
-            existing.lastText = body;
-            previews.touch(chatId, opts.threadId);
-            await rest.patch(`/channels/${messageChannel.get(existing.messageId) ?? chatId}/messages/${existing.messageId}`, { content: body }, { signal: opts.signal });
-            return true;
-          }
+          if (await previews.update(chatId, opts.threadId, draftId, body, opts.signal,
+            (id) => rest.patch(`/channels/${messageChannel.get(id) ?? chatId}/messages/${id}`, { content: body }, { signal: opts.signal }),
+            (err) => ctx.log.debug("discord preview update failed", { err: errorMessage(err) }),
+          )) return true;
           const channelId = await targetChannel(chatId, opts.threadId);
           const messageId = await postMessage(channelId, { content: body, flags: SUPPRESS_EMBEDS, allowed_mentions: { parse: [] } });
           previews.put(chatId, opts.threadId, { messageId, draftId, lastEditAt: Date.now(), lastText: body });
@@ -762,11 +756,11 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
 
     async stop() {
       running = false;
+      previews.clear();
       stopper?.abort(new Error("instance stopped"));
       gateway.close();
       await loop?.catch(() => undefined);
       loop = undefined;
-      previews.clear();
       inbound.detach();
     },
 
@@ -808,7 +802,9 @@ export default definePlugin({
   id: "channel-discord",
   name: "Discord",
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
-  version: "2.1.4",
+  names: { "zh-CN": "Discord 通道" },
+  descriptions: { "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。" },
+  version: "2.1.5",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -5,7 +5,9 @@ export const httpJsonWatchPlugin = definePlugin({
   id: "http-json-watch",
   name: httpJsonWatch.title,
   description: httpJsonWatch.description,
-  version: "2.0.0",
+  names: { "zh-CN": "JSON 接口监控" },
+  descriptions: { "zh-CN": "定时读取 HTTP 接口的 JSON 数据，报告新增、变更和删除的条目。可使用密钥库中的只读令牌。" },
+  version: "2.0.1",
   risk: "elevated",
   category: "monitoring",
   permissions: {

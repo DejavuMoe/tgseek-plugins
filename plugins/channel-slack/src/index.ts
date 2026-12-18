@@ -460,7 +460,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       const channel = await channelFor(chatId);
       const textValue = render(message);
       const blockList = blocks(textValue, opts.buttons);
-      const preview = previews.take(chatId, opts.threadId);
+      const preview = await previews.take(chatId, opts.threadId);
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
@@ -682,17 +682,11 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     ...(config.streaming ? {
       streamPort: {
         async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
-          if (!previews.due(chatId, opts.threadId, draftId)) return true;
           const body = `${render(message).slice(0, MAX_MESSAGE - 2)} ▌`;
-          const existing = previews.get(chatId, opts.threadId);
-          if (existing && existing.draftId === draftId) {
-            if (existing.lastText === body) return true;
-            existing.lastEditAt = Date.now();
-            existing.lastText = body;
-            previews.touch(chatId, opts.threadId);
-            await api.call("chat.update", { channel: messageChannel.get(existing.messageId) ?? chatId, ts: existing.messageId, text: body }, opts.signal);
-            return true;
-          }
+          if (await previews.update(chatId, opts.threadId, draftId, body, opts.signal,
+            (id) => api.call("chat.update", { channel: messageChannel.get(id) ?? chatId, ts: id, text: body }, opts.signal),
+            (err) => ctx.log.debug("slack preview update failed", { err: errorMessage(err) }),
+          )) return true;
           const channel = await channelFor(chatId);
           const res = await api.call<{ ts: string; channel: string }>("chat.postMessage", {
             channel, text: body, unfurl_links: false, unfurl_media: false, ...(opts.threadId ? { thread_ts: opts.threadId } : {}),
@@ -731,11 +725,11 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
 
     async stop() {
       running = false;
+      previews.clear();
       stopper?.abort(new Error("instance stopped"));
       try { socket?.close(1000, "instance stopped"); } catch { /* ignore */ }
       await loop?.catch(() => undefined);
       loop = undefined;
-      previews.clear();
       inbound.detach();
     },
 
@@ -780,7 +774,9 @@ export default definePlugin({
   id: "channel-slack",
   name: "Slack",
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
-  version: "2.1.2",
+  names: { "zh-CN": "Slack 通道" },
+  descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和消息串。" },
+  version: "2.1.3",
   risk: "elevated",
   category: "channel",
   permissions: {
