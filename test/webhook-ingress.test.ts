@@ -315,9 +315,9 @@ test("pending deliveries have a short lease independent of completed receipts", 
     const old = h.post("same");
     await h.failing.started.promise;
     const receipt = () => Object.values(h.kv.get("dedup") as Record<string, { expires: number }>)[0]!;
-    const lease = dedupWindowSec === 30 ? 30_000 : 120_000;
-    expect(receipt().expires).toBeGreaterThanOrEqual(start + lease);
-    expect(receipt().expires).toBeLessThanOrEqual(Date.now() + lease);
+    expect(receipt().expires).toBeGreaterThanOrEqual(start + 120_000);
+    expect(receipt().expires).toBeLessThanOrEqual(Date.now() + 120_000);
+    receipt().expires -= 35_000;
     expect((await h.post("same")).status).toBe(503);
     receipt().expires = Date.now() - 1;
     expect((await h.post("same")).ok).toBe(true);
@@ -326,6 +326,7 @@ test("pending deliveries have a short lease independent of completed receipts", 
     if (dedupWindowSec) {
       const expiry = receipt().expires;
       expect(expiry).toBeGreaterThanOrEqual(start + dedupWindowSec * 1000);
+      expect(expiry).toBeLessThanOrEqual(Date.now() + dedupWindowSec * 1000);
       expect(await (await h.post("same")).json()).toMatchObject({ deduplicated: true });
       expect(receipt().expires).toBe(expiry);
     }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { feedPlaybook, releasesPlaybook } from "../plugins/feed-watch/src/index.ts";
+import { feedPlaybook, releasesPlaybook, type ReleasesState } from "../plugins/feed-watch/src/index.ts";
 import { httpJsonWatch } from "../plugins/http-json-watch/src/template.ts";
 import { githubSecurityWatch } from "../plugins/github-watch/src/template.ts";
 import { parseFeed, rssWatch } from "../plugins/rss-watch/src/index.ts";
@@ -24,6 +24,7 @@ describe("rss-watch", () => {
     const feed = parseFeed('<!DOCTYPE rss PUBLIC "-//Netscape Communications//DTD RSS 0.91//EN" "http://example.org/rss.dtd">' +
       '<rss version="0.91"><channel><描述 语言="中文"/><item><title><重点>新闻</重点> &external;</title></item></channel></rss>');
     expect(feed.entries[0]?.title).toBe("新闻 &external;");
+    expect(() => parseFeed('<rss><channel><हिंदी भाषा="hi"/></channel></rss>')).not.toThrow();
     expect(() => parseFeed("<rss><!DOCTYPE rss></rss>")).toThrow();
   });
 
@@ -143,15 +144,51 @@ test("OP-25 unsupported confirmations remain eligible for review", async () => {
 });
 
 for (const book of [releaseWatch, releasesPlaybook]) {
-  test("OP-26 " + book.id + " baselines one page and reports exhaustion only on later runs", async () => {
-    const params = book.paramsSchema.parse({ repo: "org/app" });
-    const releases = Array.from({ length: 220 }, (_, id) => ({ id, tag_name: String(id), prerelease: false }));
+  function releasePages(repo: string, prerelease: boolean) {
+    const params = book.paramsSchema.parse({ repo, includePrereleases: false });
+    const releases = Array.from({ length: 220 }, (_, id) => ({ id, tag_name: String(id), prerelease }));
     const calls: number[] = [];
     const ctx = playbookCtx(params, { getJson: async (url: string) => {
       const page = Number(new URL(url).searchParams.get("page") ?? 1);
       calls.push(page);
       return { ok: true, data: releases.slice((page - 1) * 20, page * 20) };
     } });
+    return { params, releases, calls, ctx };
+  }
+
+  for (const legacy of [false, true]) {
+    test(`OP-26 ${book.id} delivers once after ${legacy ? "an empty legacy baseline" : "210 skipped nightlies"}`, async () => {
+      const { releases, calls, ctx } = releasePages("o/r", true);
+      let prevState: ReleasesState | null = legacy ? { version: 1, repo: "o/r", seen: [] } : null;
+      const run = async (outcome: "deliver" | "skipped", fresh: number) => {
+        calls.length = 0;
+        const { collected, coverageGaps } = await book.collect(ctx as any, prevState);
+        const report = await (book.render as any)(ctx, { collected, prevState });
+        expect(calls).toEqual([1]);
+        expect(coverageGaps).toEqual([]);
+        expect(report.outcome).toBe(outcome);
+        expect(collected.fresh).toHaveLength(fresh);
+        // PlaybookRunner never commits a skipped run.
+        if (report.outcome === "deliver" && coverageGaps?.length === 0) prevState = book.stateSchema.parse(report.nextState);
+        return prevState;
+      };
+      if (!legacy) {
+        const baseline = await run("deliver", 0);
+        for (let id = 220; id < 430; id++) {
+          releases.unshift({ id, tag_name: String(id), prerelease: true });
+          expect(await run("skipped", 0)).toBe(baseline);
+        }
+      }
+      releases.unshift({ id: 430, tag_name: "stable", prerelease: false });
+      const committed = await run("deliver", 1);
+      expect(committed?.boundary?.[0]).toBe("430");
+      expect(committed?.seen).toEqual(["430"]);
+      expect(await run("skipped", 0)).toBe(committed);
+    });
+  }
+
+  test("OP-26 " + book.id + " baselines one page and reports exhaustion only on later runs", async () => {
+    const { params, releases, calls, ctx } = releasePages("org/app", false);
     const baseline = async () => {
       calls.length = 0;
       const first = await book.collect(ctx as any, null);

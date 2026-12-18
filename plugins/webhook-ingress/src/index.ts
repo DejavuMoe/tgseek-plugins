@@ -142,13 +142,13 @@ export default definePlugin({
     };
 
     // A pending attempt owns its receipt. A late completion cannot overwrite a replacement.
-    const reserve = (key: string, windowSec: number) => {
+    const reserve = (key: string) => {
       const map = receipts();
       const prev = map[key];
       if (prev?.pending) return null;
       const receipt: Receipt = {
         attempt: randomBytes(12).toString("hex"),
-        expires: Date.now() + Math.min(windowSec || PENDING_LEASE_SEC, PENDING_LEASE_SEC) * 1000,
+        expires: Date.now() + PENDING_LEASE_SEC * 1000,
         pending: true,
         goal: prev?.goal ?? false,
         notify: prev?.notify ?? false,
@@ -199,7 +199,7 @@ export default definePlugin({
       if (!current || current.secret !== endpoint.secret || !sameTarget(current, endpoint)) return Response.json({ error: "Endpoint changed" }, { status: 409 });
       const formatted = formatWebhookPayload(new TextDecoder().decode(rawBody), req.headers.get("content-type") ?? "", endpoint.title);
       const key = `${endpointId}:${sha256Hex(rawBody)}`;
-      const reservation = reserve(key, endpoint.dedupWindowSec);
+      const reservation = reserve(key);
       if (!reservation) return Response.json({ error: "Delivery busy" }, { status: 503 });
       const { receipt, previousExpiry } = reservation;
       const goal = endpoint.mode !== "notify" && !receipt.goal;

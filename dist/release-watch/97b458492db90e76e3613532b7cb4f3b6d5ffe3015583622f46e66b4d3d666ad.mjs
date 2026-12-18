@@ -10,6 +10,8 @@ var PAGE_SIZE = 20;
 var MAX_PAGES = 10;
 var MAX_REMEMBERED = PAGE_SIZE * MAX_PAGES;
 var MAX_REPORTED = 10;
+var MAX_CACHED_BOUNDARIES = 200;
+var boundaryCache = new Map;
 var ReleasesParams = z.object({
   repo: z.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository").describe("Public GitHub repository, owner/name"),
   includePrereleases: z.boolean().default(false).describe("Report pre-releases too"),
@@ -70,7 +72,17 @@ async function fetchPage(ctx, page) {
 async function collect(ctx, prev) {
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
-  const previousPage = prev?.boundary ? new Set(prev.boundary) : before;
+  const key = `${params.repo.toLowerCase()}:${params.includePrereleases ? "1" : "0"}`;
+  const anchor = JSON.stringify({ b: prev?.boundary ?? null, s: prev?.seen?.slice(0, 5) ?? [] });
+  if (!before)
+    boundaryCache.delete(key);
+  const cached = boundaryCache.get(key);
+  const stopIds = new Set(prev?.boundary ?? before);
+  if (cached?.anchor === anchor) {
+    for (const id of cached.ids)
+      stopIds.add(id);
+  }
+  const legacyEmpty = !prev?.boundary && before?.size === 0;
   const boundary = [];
   const releases = [];
   const seen = new Set;
@@ -87,11 +99,15 @@ async function collect(ctx, prev) {
         releases.push(release);
       seen.add(release.id);
     }
-    const legacyEmpty = !prev?.boundary && before?.size === 0 && !releases.length;
-    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some((r) => previousPage?.has(r.id))) {
+    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some((r) => stopIds.has(r.id))) {
       incomplete = false;
       break;
     }
+  }
+  if (!incomplete && boundary.length) {
+    boundaryCache.set(key, { anchor, ids: new Set(boundary) });
+    if (boundaryCache.size > MAX_CACHED_BOUNDARIES)
+      boundaryCache.delete(boundaryCache.keys().next().value);
   }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];

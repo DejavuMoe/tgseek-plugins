@@ -16,6 +16,8 @@ const PAGE_SIZE = 20;
 const MAX_PAGES = 10;
 const MAX_REMEMBERED = PAGE_SIZE * MAX_PAGES;
 const MAX_REPORTED = 10;
+const MAX_CACHED_BOUNDARIES = 200;
+const boundaryCache = new Map<string, { anchor: string; ids: Set<string> }>();
 
 export const ReleasesParams = z.object({
   repo: z.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository").describe("Public GitHub repository, owner/name"),
@@ -105,8 +107,16 @@ async function fetchPage(ctx: PlaybookContext<ReleasesParams>, page: number) {
 export async function collect(ctx: PlaybookContext<ReleasesParams>, prev: ReleasesState | null) {
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
-  // A filtered prerelease still marks the page, but may later be published as stable.
-  const previousPage = prev?.boundary ? new Set(prev.boundary) : before;
+  // Skipped runs don't persist nextState. Reuse their page only for the same saved baseline.
+  const key = `${params.repo.toLowerCase()}:${params.includePrereleases ? "1" : "0"}`;
+  const anchor = JSON.stringify({ b: prev?.boundary ?? null, s: prev?.seen?.slice(0, 5) ?? [] });
+  if (!before) boundaryCache.delete(key);
+  const cached = boundaryCache.get(key);
+  const stopIds = new Set(prev?.boundary ?? before);
+  if (cached?.anchor === anchor) {
+    for (const id of cached.ids) stopIds.add(id);
+  }
+  const legacyEmpty = !prev?.boundary && before?.size === 0;
   const boundary: string[] = [];
   const releases: ReleaseSummary[] = [];
   const seen = new Set<string>();
@@ -120,12 +130,14 @@ export async function collect(ctx: PlaybookContext<ReleasesParams>, prev: Releas
       if (!seen.has(release.id)) releases.push(release);
       seen.add(release.id);
     }
-    // Legacy prerelease-only baselines have no IDs to look for beyond page one.
-    const legacyEmpty = !prev?.boundary && before?.size === 0 && !releases.length;
-    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some(r => previousPage?.has(r.id))) {
+    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some(r => stopIds.has(r.id))) {
       incomplete = false;
       break;
     }
+  }
+  if (!incomplete && boundary.length) {
+    boundaryCache.set(key, { anchor, ids: new Set(boundary) });
+    if (boundaryCache.size > MAX_CACHED_BOUNDARIES) boundaryCache.delete(boundaryCache.keys().next().value!);
   }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
