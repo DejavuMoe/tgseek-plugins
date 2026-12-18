@@ -786,7 +786,7 @@ function createOneBotInstance(ctx, deps = {}) {
             forgetRoute(key);
             continue;
           }
-          routes.set(key, route);
+          routes.set(key, { ...route, persistedAt: route.expiresAt - ROUTE_TTL_MS });
           if (typeof saved === "string")
             routeStorage(() => ctx.storage.set(key, route));
         }
@@ -804,12 +804,19 @@ function createOneBotInstance(ctx, deps = {}) {
       return;
     pruneRoutes();
     const key = `route:${selfId}:${id}`;
-    const previous = routes.get(key)?.kind;
-    const route = { kind: previous && previous !== kind ? "ambiguous" : kind, expiresAt: Date.now() + ROUTE_TTL_MS };
+    const now = Date.now();
+    const previous = routes.get(key);
+    const route = { kind: previous && previous.kind !== kind ? "ambiguous" : kind, expiresAt: now + ROUTE_TTL_MS };
+    const cached = { ...route, persistedAt: previous?.kind === route.kind ? previous.persistedAt : -Infinity };
     routes.delete(key);
-    routes.set(key, route);
+    routes.set(key, cached);
     pruneRoutes();
-    routeStorage(() => ctx.storage.set(key, route));
+    if (now - cached.persistedAt < 86400000)
+      return;
+    routeStorage(() => {
+      ctx.storage.set(key, route);
+      cached.persistedAt = now;
+    });
   }
   async function refreshGroups(connection = apiSocket) {
     const list = await call("get_group_list");
@@ -1343,7 +1350,7 @@ ${media.caption}` } }] : []
       if (mode === "links")
         throw new Error("QQ groups cannot restrict links only");
       const info = await call("get_group_info", { group_id: Number(chatId), no_cache: true });
-      const wholeBan = typeof info?.group_all_shut === "number" ? info.group_all_shut > 0 : info?.whole_ban ?? info?.is_whole_ban;
+      const wholeBan = Number.isFinite(info?.group_all_shut) ? info.group_all_shut !== 0 : info?.whole_ban ?? info?.is_whole_ban;
       if (wholeBan === true)
         return { wholeBan };
       if (typeof wholeBan !== "boolean") {

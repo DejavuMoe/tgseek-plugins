@@ -1,5 +1,5 @@
 import { vi, afterEach, describe, expect, test } from "bun:test";
-import { tick, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { tick, previewCases, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { buildCard, createFeishuInstance, FeishuConfig, feishuReactionEmoji, parseContent, textAfterMention as feishuAfterMention, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
 import { FeishuApi, decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf } from "../plugins/channel-feishu/src/frame.ts";
@@ -551,10 +551,10 @@ test("OP-08 startup rejects on abort", async () => {
   await tick();
   expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
 });
-test("OP-49 a final DM reply adopts a closed Markdown frame", async () => {
+test.each(previewCases)("OP-49 a final DM reply adopts the %s frame", async (_name, frame, answer) => {
   const { h, adapter } = setup();
-  await adapter.streamPort!.sendDraft("oc_p2p", 1, { text: "Hello **wor**", format: "markdown" });
-  expect(await adapter.port.send("oc_p2p", { text: "Hello **world**", format: "markdown" }, { replyTo: "m1" })).toBe("om_1");
+  await adapter.streamPort!.sendDraft("oc_p2p", 1, { text: frame, format: "markdown" });
+  expect(await adapter.port.send("oc_p2p", { text: answer, format: "markdown" }, { replyTo: "m1" })).toBe("om_1");
   expect(h.callsTo("/messages")).toHaveLength(1);
   expect(h.callsTo("/reply")).toHaveLength(0);
   expect(h.callsTo("/cards/card_1")[0]!.method).toBe("PUT");

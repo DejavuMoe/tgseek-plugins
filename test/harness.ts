@@ -9,6 +9,15 @@ import type { ChannelAdapter, ChannelInstanceContext } from "@tgseek/sdk";
 const immediate = setImmediate;
 export const tick = () => new Promise<void>((resolve) => immediate(resolve));
 
+// Frames as completed by the host before they reach a Markdown adapter.
+export const previewCases = [
+  ["closed span", "Hello **wor**", "Hello **world**"],
+  ["mid-link", "Hello docs", "Hello [docs](https://example.com/a) and [spec](https://example.com/b)."],
+  ["CJK link", "请看文档", "请看[文档](https://example.com/doc)里的说明。"],
+  ["partial table", "| Col A | Col B |\n| --- | --", "```\nCol A | Col B\n------+------\nval1  | val2\n```"],
+  ["1700-character cap", "word ".repeat(340) + "…", "word ".repeat(360) + "done"],
+] as const;
+
 export async function checkPreviewExpiry(adapter: ChannelAdapter, chatId: string, deletions: () => RecordedCall[]) {
   vi.useFakeTimers({ now: 0 });
   try {

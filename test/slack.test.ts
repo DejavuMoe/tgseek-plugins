@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { tick, checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { tick, previewCases, checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createSlackInstance, decodeSlackText, textAfterMention as slackAfterMention, SlackConfig, verifySlackSignature, type SlackModeration } from "../plugins/channel-slack/src/index.ts";
 import { hmacHex } from "../lib/common.ts";
 import { toSlackMrkdwn } from "../lib/markdown.ts";
@@ -385,10 +385,10 @@ test("OP-08 startup rejects on abort", async () => {
   await tick();
   expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
 });
-test("OP-49 a final DM reply adopts a closed Markdown frame", async () => {
+test.each(previewCases)("OP-49 a final DM reply adopts the %s frame", async (_name, frame, answer) => {
   const { h, adapter } = setup();
-  await adapter.streamPort!.sendDraft("U1", 1, { text: "Hello **wor**", format: "markdown" });
-  expect(await adapter.port.send("U1", { text: "Hello **world**", format: "markdown" }, { replyTo: "m1" })).toBe("1001.0001");
+  await adapter.streamPort!.sendDraft("U1", 1, { text: frame, format: "markdown" });
+  expect(await adapter.port.send("U1", { text: answer, format: "markdown" }, { replyTo: "m1" })).toBe("1001.0001");
   expect(h.callsTo("chat.postMessage")).toHaveLength(1);
   expect(h.callsTo("chat.update")[0]!.body.ts).toBe("1001.0001");
   await adapter.stop();

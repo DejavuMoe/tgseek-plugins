@@ -312,9 +312,15 @@ function reactionList(names) {
   }
   return out;
 }
+function comparableText(text) {
+  return text.replace(/\[([^\[\]\n]*)\]\([^)\n]*(?:\)|$)/g, "$1").replace(/<https?:\/\/[^<>|\s]+\|([^<>]*)>/gi, "$1").replace(/ \(https?:\/\/[^)\s]+(?:\)|$)/gi, "").replace(/\[([^\[\]\n]*)\]?$/, "$1").replace(/^[ \t|:]*-[ \t|:+-]*$/gm, " ").replace(/[*_~`]/g, "").replace(/[|\s]+/g, " ").trim();
+}
 function matchesPreview(partial, finalText) {
-  const prefix = partial.trimEnd().replace(/ \u258C$/, "").replace(/[*_~`\])>|\s]+$/, "");
-  return prefix.length > 0 && finalText.startsWith(prefix);
+  const frame = partial.trimEnd().replace(/\u258C$/, "").trim();
+  if (frame === "|")
+    return /^(?:```\n)?[^|\n]*\|[^\n]*\n[ |:]*-/.test(finalText);
+  const prefix = comparableText(frame).replace(/(?:\u2026|\.\.\.)$/, "").trimEnd();
+  return prefix.length > 0 && comparableText(finalText).startsWith(prefix);
 }
 
 // lib/markdown.ts

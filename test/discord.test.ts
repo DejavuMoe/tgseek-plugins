@@ -1,6 +1,6 @@
 import { vi, afterEach, describe, expect, test } from "bun:test";
 import { ChannelToolResult, PluginToolError } from "./sdk-mock.ts";
-import { tick, checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { tick, previewCases, checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { DiscordRest } from "../plugins/channel-discord/src/rest.ts";
 import { createDiscordInstance, DiscordConfig, verifyInteraction, type DiscordModeration } from "../plugins/channel-discord/src/index.ts";
 import { toHex } from "../lib/common.ts";
@@ -591,10 +591,10 @@ describe("a command after a mention (textAfterMention)", () => {
   });
 });
 
-test("OP-49 a final DM reply adopts a closed Markdown frame", async () => {
+test.each(previewCases)("OP-49 a final DM reply adopts the %s frame", async (_name, frame, answer) => {
   const { h, adapter } = setup();
-  await adapter.streamPort!.sendDraft(ANN.id, 1, { text: "Hello **wor**", format: "markdown" });
-  expect(await adapter.port.send(ANN.id, { text: "Hello **world**", format: "markdown" }, { replyTo: "m1" })).toBe("500000000000000001");
+  await adapter.streamPort!.sendDraft(ANN.id, 1, { text: frame, format: "markdown" });
+  expect(await adapter.port.send(ANN.id, { text: answer, format: "markdown" }, { replyTo: "m1" })).toBe("500000000000000001");
   expect(h.callsTo("/channels/700000000000000007/messages")).toHaveLength(1);
   expect(h.callsTo("/messages/500000000000000001")[0]!.method).toBe("PATCH");
   await adapter.stop();

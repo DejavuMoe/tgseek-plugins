@@ -414,10 +414,25 @@ export interface DraftPreview {
   extra?: Record<string, unknown>;
 }
 
+function comparableText(text: string): string {
+  // A half-written link is just its label until Markdown, Slack or plain text adds the address.
+  return text
+    .replace(/\[([^\[\]\n]*)\]\([^)\n]*(?:\)|$)/g, "$1")
+    .replace(/<https?:\/\/[^<>|\s]+\|([^<>]*)>/gi, "$1")
+    .replace(/ \(https?:\/\/[^)\s]+(?:\)|$)/gi, "")
+    .replace(/\[([^\[\]\n]*)\]?$/, "$1")
+    .replace(/^[ \t|:]*-[ \t|:+-]*$/gm, " ")
+    .replace(/[*_~`]/g, "")
+    .replace(/[|\s]+/g, " ")
+    .trim();
+}
+
 export function matchesPreview(partial: string, finalText: string): boolean {
-  // completeMarkdown closes unfinished spans before the next chunk arrives.
-  const prefix = partial.trimEnd().replace(/ ▌$/, "").replace(/[*_~`\])>|\s]+$/, "");
-  return prefix.length > 0 && finalText.startsWith(prefix);
+  const frame = partial.trimEnd().replace(/▌$/, "").trim();
+  // A lone opening pipe can only match a table, including the host's fenced rendering.
+  if (frame === "|") return /^(?:```\n)?[^|\n]*\|[^\n]*\n[ |:]*-/.test(finalText);
+  const prefix = comparableText(frame).replace(/(?:…|\.\.\.)$/, "").trimEnd();
+  return prefix.length > 0 && comparableText(finalText).startsWith(prefix);
 }
 
 export class DraftPreviews {

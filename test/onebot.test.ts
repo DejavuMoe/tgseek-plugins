@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { PluginStorageError, type ChannelSocketHandlers } from "@tgseek/sdk";
 import { tick, FakeSocket, harness, until, type Harness } from "./harness.ts";
 import { createOneBotInstance, OneBotConfig, renderOptions, tokenOf, verifyOneBotSignature, type OneBotModeration } from "../plugins/channel-onebot/src/index.ts";
@@ -705,6 +705,33 @@ test("OP-07 expire old routes and evict least recently used routes before modera
   expect(h.storage.has(`lock:${GROUP}`)).toBe(true);
 });
 
+test("OP-07 busy routes refresh storage daily and persist a changed kind immediately", async () => {
+  const { adapter, h } = setup();
+  const key = `route:${SELF}:${GROUP}`;
+  const writes: unknown[] = [];
+  const set = h.ctx.storage.set;
+  h.ctx.storage.set = (k, value) => {
+    if (k === key) writes.push(value);
+    set(k, value);
+  };
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    const impl = reverse(adapter)!;
+    await until(() => h.statuses.length);
+    for (const hour of [1, 12, 25]) {
+      setSystemTime(now + hour * 3_600_000);
+      impl.event(groupMessage(42, "hello", hour));
+      await tick();
+      expect(writes).toHaveLength(hour < 24 ? 1 : 2);
+    }
+    impl.event({ post_type: "message", message_type: "private", user_id: GROUP, message_id: 30, message: "hello" });
+    await tick();
+    expect(writes).toHaveLength(3);
+    expect(h.storage.get(key)).toMatchObject({ kind: "ambiguous" });
+  } finally { setSystemTime(); }
+});
+
 test("OP-07 storage write failure keeps inbound delivery and in-memory DM routing", async () => {
   const { adapter, h } = setup();
   const set = h.ctx.storage.set;
@@ -761,10 +788,11 @@ test("OP-36 reply to unrelated message cannot press latest prompt", async () => 
   expect((await until(() => h.events[0])).type).toBe("message");
 });
 
-test.each([{ group_all_shut: 1 }, { whole_ban: true }, { is_whole_ban: true }])("OP-46 preserve pre-existing mute %j", async info => {
+test.each([{ group_all_shut: -1 }, { group_all_shut: 1 }, { group_all_shut: 1730000000 }, { whole_ban: true }, { is_whole_ban: true }])("OP-46 preserve pre-existing mute %j", async info => {
   const { adapter } = setup();
   const impl = reverse(adapter, action => action === "get_group_info" ? info : null)!;
   const prior = await adapter.modPort!.lockChat!(String(GROUP), "all");
+  expect(prior).toEqual({ wholeBan: true });
   await adapter.modPort!.unlockChat!(String(GROUP), prior);
   expect(impl.actions()).not.toContain("set_group_whole_ban");
 });

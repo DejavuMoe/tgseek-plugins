@@ -89,16 +89,45 @@ test("OP-38 only stable sessions reset reconnect delays", () => {
 
 test("OP-49 completeMarkdown closers and cursor do not break matching", () => {
   expect(common.matchesPreview("Hello **wor** ▌  ", "Hello **world**")).toBe(true);
+  expect(common.matchesPreview("Hello **wor…** ▌", "Hello **world**")).toBe(true);
   expect(common.matchesPreview("`cod`", "`code`")).toBe(true);
   expect(common.matchesPreview("[docs](https://ex)", "[docs](https://example.org)")).toBe(true);
   expect(common.matchesPreview("** ▌", "unrelated")).toBe(false);
+  expect(common.matchesPreview("| ▌", "Scheduled alert: meeting")).toBe(false);
+  expect(common.matchesPreview("| ▌", "Col A | Col B\n------+------\nval1  | val2")).toBe(true);
+});
+
+test.each([
+  "Hello [docs](https://example.com/a) and [spec](https://example.com/b).",
+  "请看[文档](https://example.com/doc)里的说明。",
+  "| Col A | Col B |\n| --- | --- |\n| val1 | val2 |",
+])("OP-49 every partial frame of %s", answer => {
+  const plain = answer.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)");
+  for (let end = 1; end <= answer.length; end++) {
+    // completeMarkdown holds back an unfinished address, leaving its label.
+    const frame = answer.slice(0, end).replace(/\[([^\]\n]*)\](?:\([^)\n]*)?$/, "$1").trim();
+    expect(common.matchesPreview(frame + " ▌", answer), frame).toBe(true);
+    expect(common.matchesPreview(frame, plain), frame).toBe(true);
+  }
+});
+
+test("OP-49 a capped preview keeps its entire comparable prefix", () => {
+  const answer = "word ".repeat(360);
+  for (const suffix of ["…", "..."]) {
+    const frame = answer.slice(0, 1700) + suffix + " ▌";
+    expect(common.matchesPreview(frame, answer)).toBe(true);
+    expect(common.matchesPreview(frame, answer.slice(0, 1695) + "other")).toBe(false);
+  }
 });
 
 test("OP-49 adopt only matching preview text", async () => {
   const previews = new DraftPreviews(100, async () => {});
-  previews.put("x", undefined, { messageId: "1", draftId: 1, lastText: "abc", lastEditAt: 0 });
-  expect(await previews.take("x", undefined, "other")).toBeUndefined();
-  expect((await previews.take("x"))?.messageId).toBe("1");
+  for (const empty of ["", "  ", " ▌", "… ▌", "..."]) expect(common.matchesPreview(empty, "other")).toBe(false);
+  previews.put("x", undefined, { messageId: "1", draftId: 1, lastText: "Hello docs ▌", lastEditAt: 0 });
+  for (const notice of ["Reminder: standup", "Alert: build failed", "Scheduled alert: meeting", "Hello team. Hello docs."]) {
+    expect(await previews.take("x", undefined, notice)).toBeUndefined();
+  }
+  expect((await previews.take("x", undefined, "Hello [docs](https://example.com)"))?.messageId).toBe("1");
 });
 
 test("OP-08 an already cancelled or early-exiting loop rejects startup", async () => {

@@ -44,8 +44,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
       "sha256": "0aa4e06fc94d60803106dd281842bbd843ebc1c91abf5d348b430defb091449d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/6cb9c795a2db63a2f80c643fa0c0b08007aadb652dfcdac1afa2971f0bdade7d.mjs",
-      "bundleSha256": "6cb9c795a2db63a2f80c643fa0c0b08007aadb652dfcdac1afa2971f0bdade7d"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/0de700053d27d76e44d2c66b1f8f162e8e0f1d245d4ce6a205f4f845a8af7725.mjs",
+      "bundleSha256": "0de700053d27d76e44d2c66b1f8f162e8e0f1d245d4ce6a205f4f845a8af7725"
     },
     {
       "id": "channel-feishu",
@@ -92,8 +92,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
       "sha256": "9121973caf901092adae5d677bc610ce33052d2271cd5f5b0cf83e2737aa19c0",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/34f82a4e9664f2295c3ee20923f93a897a25342dc40b4b0196ae76b83131ace9.mjs",
-      "bundleSha256": "34f82a4e9664f2295c3ee20923f93a897a25342dc40b4b0196ae76b83131ace9"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/927aa420eb0deea7b3fec5d53b1cdfc5dad9af4c8a1ea87bcb22eafb1b32dc38.mjs",
+      "bundleSha256": "927aa420eb0deea7b3fec5d53b1cdfc5dad9af4c8a1ea87bcb22eafb1b32dc38"
     },
     {
       "id": "channel-onebot",
@@ -135,8 +135,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
       "sha256": "0d991320bd39d33fd37b96efd55de50b137c2ee5320a40449d1b1890adaf7401",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/cad8f1cf1e85a27c431fcb58e33042909ea67e30f242a7369340a2c70a7f3e69.mjs",
-      "bundleSha256": "cad8f1cf1e85a27c431fcb58e33042909ea67e30f242a7369340a2c70a7f3e69"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/cb270026c117e810ff4fb2ed043ee98ad9390901b52cc5dd39ccc4fcd87d4bc7.mjs",
+      "bundleSha256": "cb270026c117e810ff4fb2ed043ee98ad9390901b52cc5dd39ccc4fcd87d4bc7"
     },
     {
       "id": "channel-slack",
@@ -178,8 +178,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
       "sha256": "6f565cd2419895e6b949f17c4fa7669d167441234d6485198389be564cf6b094",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/3cd47e7ba82ea904a69a770a8176130f8419237d47bd95c2e11c09d142f7dd13.mjs",
-      "bundleSha256": "3cd47e7ba82ea904a69a770a8176130f8419237d47bd95c2e11c09d142f7dd13"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/f0fdf889cacf529f934ada7e86d301a8cde386a4f43e1b6ed6111905e6648401.mjs",
+      "bundleSha256": "f0fdf889cacf529f934ada7e86d301a8cde386a4f43e1b6ed6111905e6648401"
     },
     {
       "id": "channel-telegram",
@@ -229,8 +229,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
       "sha256": "45dcbdfe4c895c45a4d0b856931fcea43c40b35e7977cc818e4c588d8360af88",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c68bd778f1725d3942aa7055e3616686b0114da34b299b6f0f8e8a30d1f76bcb.mjs",
-      "bundleSha256": "c68bd778f1725d3942aa7055e3616686b0114da34b299b6f0f8e8a30d1f76bcb"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/bd45483db52d9a5bd0dec5eb43827fdec9e97023aa92c3889673dd75ab1c7d40.mjs",
+      "bundleSha256": "bd45483db52d9a5bd0dec5eb43827fdec9e97023aa92c3889673dd75ab1c7d40"
     },
     {
       "id": "channel-wecom",

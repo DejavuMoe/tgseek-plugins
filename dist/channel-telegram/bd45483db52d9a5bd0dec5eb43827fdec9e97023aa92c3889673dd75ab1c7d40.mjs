@@ -1395,6 +1395,7 @@ function createTelegramInstance(ctx) {
   async function pollLoop(signal) {
     let offset = ctx.storage.get("offset");
     let failures = 0;
+    let skippedStatus;
     let rejected;
     while (!signal.aborted) {
       try {
@@ -1410,6 +1411,11 @@ function createTelegramInstance(ctx) {
             signal.throwIfAborted();
             try {
               await handleUpdate(update, signal);
+              if (skippedStatus && connected && !signal.aborted) {
+                skippedStatus = undefined;
+                ctx.reportStatus(connected);
+                failures = 0;
+              }
             } catch (err) {
               if (signal.aborted || err instanceof Error && err.name === "AbortError") {
                 rejected = undefined;
@@ -1421,8 +1427,8 @@ function createTelegramInstance(ctx) {
                 throw err;
               ctx.log.error("telegram skipped update after repeated delivery failures", { updateId: update.update_id, err: errorMessage(err) });
               const problem = { code: "update_skipped", message: `Skipped update ${update.update_id} after three delivery failures. Check the channel logs.` };
-              connected = { ...connected, problems: [...me?.can_read_all_group_messages === false ? [GROUP_PRIVACY_PROBLEM] : [], problem] };
-              ctx.reportStatus(connected);
+              skippedStatus = { ...connected, problems: [...me?.can_read_all_group_messages === false ? [GROUP_PRIVACY_PROBLEM] : [], problem] };
+              ctx.reportStatus(skippedStatus);
               failures = 0;
             }
             rejected = undefined;
@@ -1437,7 +1443,7 @@ function createTelegramInstance(ctx) {
           }
         }
         if (failures > 0 && connected && !signal.aborted)
-          ctx.reportStatus(connected);
+          ctx.reportStatus(skippedStatus ?? connected);
         failures = 0;
       } catch (err) {
         if (signal.aborted)

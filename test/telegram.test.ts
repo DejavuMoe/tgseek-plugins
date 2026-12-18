@@ -1306,12 +1306,15 @@ test("OP-19 rejected update is retried without skipping its prefix", async () =>
 
 test("OP-19 skip only the update rejected three times and report the loss", async () => {
   const message = { date: 1, chat: { id: 5, type: "private" }, from: { id: 5, is_bot: false, first_name: "A" }, text: "poll" };
-  const { adapter, h } = setup({}, { getUpdates: body => {
-    if (body.offset === 44) h.abort();
-    return {
-      ok: true, result: [42, 43].map(update_id => ({ update_id, message: { ...message, message_id: update_id } })),
-    };
-  } });
+  const { adapter, h } = setup({}, {
+    getMe: () => ({ ok: true, result: { ...ME, can_read_all_group_messages: false } }),
+    getUpdates: body => {
+      if (body.offset === 44) h.abort();
+      return {
+        ok: true, result: [42, 43].map(update_id => ({ update_id, message: { ...message, message_id: update_id } })),
+      };
+    },
+  });
   const seen: string[] = [];
   h.storage.set("offset", 42);
   vi.useFakeTimers();
@@ -1332,6 +1335,8 @@ test("OP-19 skip only the update rejected three times and report the loss", asyn
   expect(h.storage.get("offset")).toBe(44);
   expect(h.logs.some(l => l.level === "error" && l.msg.includes("skipped"))).toBe(true);
   expect(h.statuses.some(s => s.state === "connected" && JSON.stringify(s.problems)?.includes("update_skipped"))).toBe(true);
+  expect(h.statuses.at(-1)).toEqual(h.statuses[0]!);
+  expect(h.statuses.at(-1)).toMatchObject({ problems: [{ code: "group_privacy" }] });
 });
 
 test("OP-18 only photo format refusal permits document fallback", async () => {

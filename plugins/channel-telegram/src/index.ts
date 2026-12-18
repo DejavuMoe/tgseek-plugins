@@ -381,6 +381,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   async function pollLoop(signal: AbortSignal): Promise<void> {
     let offset = ctx.storage.get<number>("offset");
     let failures = 0;
+    let skippedStatus: Record<string, unknown> | undefined;
     let rejected: { id: number; attempts: number } | undefined;
     while (!signal.aborted) {
       try {
@@ -396,6 +397,11 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
             signal.throwIfAborted();
             try {
               await handleUpdate(update, signal);
+              if (skippedStatus && connected && !signal.aborted) {
+                skippedStatus = undefined;
+                ctx.reportStatus(connected);
+                failures = 0;
+              }
             } catch (err) {
               if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
                 rejected = undefined;
@@ -405,8 +411,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
               if (++rejected.attempts < 3) throw err;
               ctx.log.error("telegram skipped update after repeated delivery failures", { updateId: update.update_id, err: errorMessage(err) });
               const problem = { code: "update_skipped", message: `Skipped update ${update.update_id} after three delivery failures. Check the channel logs.` };
-              connected = { ...connected, problems: [...(me?.can_read_all_group_messages === false ? [GROUP_PRIVACY_PROBLEM] : []), problem] };
-              ctx.reportStatus(connected);
+              skippedStatus = { ...connected, problems: [...(me?.can_read_all_group_messages === false ? [GROUP_PRIVACY_PROBLEM] : []), problem] };
+              ctx.reportStatus(skippedStatus);
               failures = 0;
             }
             rejected = undefined;
@@ -419,7 +425,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
             offset = next;
           }
         }
-        if (failures > 0 && connected && !signal.aborted) ctx.reportStatus(connected);
+        if (failures > 0 && connected && !signal.aborted) ctx.reportStatus(skippedStatus ?? connected);
         failures = 0;
       } catch (err) {
         if (signal.aborted) return;
