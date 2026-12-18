@@ -63,6 +63,18 @@ const ctx: NormalizeContext = {
 };
 
 describe("normalization", () => {
+  test("text_link targets are trimmed, unique and bounded across text and caption entities", () => {
+    const link = (url: unknown) => ({ type: "text_link", offset: 0, length: 1, url });
+    const message = (fields: object) => (normalizeUpdate({ update_id: 1, message: {
+      message_id: 1, date: 1, chat: { id: 5, type: "private" }, from: { id: 5, first_name: "Ann" }, ...fields,
+    } } as any, ctx)[0] as any).message;
+    expect(message({ text: "plain" })).not.toHaveProperty("links");
+    expect(message({ text: "x", entities: [link(" https://a.test "), link("https://a.test"), link(" "), link(1),
+      { ...link("https://ignored.test"), type: "url" }], caption_entities: [link("https://b.test")] }).links)
+      .toEqual(["https://a.test", "https://b.test"]);
+    expect(message({ text: "x", entities: Array.from({ length: 51 }, (_, i) => link(`https://a.test/${i}`)) }).links).toHaveLength(50);
+  });
+
   test("group text with mention, reply and forum topic", () => {
     const [event] = normalizeUpdate({
       update_id: 1,
@@ -87,11 +99,13 @@ describe("normalization", () => {
       message: {
         message_id: 8, date: 1, chat: { id: 5, type: "private", first_name: "Ann" }, from: { id: 5, is_bot: false, first_name: "Ann" },
         caption: "look", photo: [{ file_id: "small", file_unique_id: "a", width: 10, height: 10 }, { file_id: "big", file_unique_id: "b", width: 99, height: 99 }],
+        caption_entities: [{ type: "text_link", offset: 0, length: 4, url: "https://photo.test" }],
       },
     } as any, ctx);
     const m = (event as any).message;
     expect(m.chatType).toBe("private");
     expect(m.kind).toBe("caption");
+    expect(m.links).toEqual(["https://photo.test"]);
     expect(m.images).toHaveLength(1);
     expect(new TextDecoder().decode(await m.images[0].load())).toBe("big");
   });
@@ -959,14 +973,14 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.7.1");
+    expect(manifest.version).toBe("2.8.0");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.7.1");
-    expect(Bun.semver.order(item.minCoreVersion, "0.6.9")).toBeGreaterThanOrEqual(0);
+    expect(item.version).toBe("2.8.0");
+    expect(item.minCoreVersion).toBe("0.6.13");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
     mod.default.setup({ channel: (d: unknown) => drivers.push(d) });

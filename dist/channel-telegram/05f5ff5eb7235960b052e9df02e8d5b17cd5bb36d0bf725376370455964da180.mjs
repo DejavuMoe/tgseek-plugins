@@ -139,6 +139,19 @@ class Inbound {
     }
   }
 }
+function inboundLinks(targets) {
+  const links = new Set;
+  for (const target of targets) {
+    if (typeof target !== "string")
+      continue;
+    const url = target.trim();
+    if (url)
+      links.add(url);
+    if (links.size === 50)
+      break;
+  }
+  return links.size ? { links: [...links] } : {};
+}
 var MAX_REACTIONS = 20;
 var MAX_REACTION_CHARS = 64;
 function reactionList(names) {
@@ -408,6 +421,14 @@ function imagesOf(msg, ctx) {
   }
   return [];
 }
+function* textLinks(msg) {
+  for (const entities of [msg.entities, msg.caption_entities]) {
+    for (const entity of entities ?? []) {
+      if (entity.type === "text_link")
+        yield entity.url;
+    }
+  }
+}
 function mentionsBot(text, entities, me) {
   if (!text || !entities)
     return false;
@@ -498,6 +519,7 @@ function normalizeMessage(msg, ctx, opts) {
     sender: messageSender(msg, ctx),
     kind,
     text: body ?? placeholder ?? "",
+    ...inboundLinks(textLinks(msg)),
     ...replyTo ? { replyTo } : {},
     ...forwardedFrom ? { forwardedFrom } : {},
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),
@@ -1796,7 +1818,7 @@ var src_default = definePlugin({
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   names: { "zh-CN": "Telegram \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8F6E\u8BE2\u6216 Webhook \u63A5\u5165 Telegram \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u79C1\u804A\u6D41\u5F0F\u8349\u7A3F\u3001\u6309\u94AE\u3001\u5A92\u4F53\u3001\u6295\u7968\u3001\u5165\u7FA4\u9A8C\u8BC1\u548C\u7FA4\u7BA1\u7406\u3002" },
-  version: "2.7.1",
+  version: "2.8.0",
   risk: "elevated",
   category: "channel",
   permissions: {

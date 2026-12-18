@@ -6,7 +6,7 @@
 import type {
   ChatType, InboundAction, InboundAttachment, InboundAttachmentKind, InboundImage, InboundMessage, InboundReaction, InboundReplyTarget, InboundSender,
 } from "@tgseek/sdk";
-import { reactionList } from "../../../lib/common.ts";
+import { inboundLinks, reactionList } from "../../../lib/common.ts";
 import { isThread, type DAttachment, type DChannel, type DInteraction, type DMessage, type DReactionEvent, type DUser } from "./rest.ts";
 
 export interface DiscordNormalizeContext {
@@ -129,6 +129,15 @@ export function textAfterMention(content: string | undefined, selfId: string | u
   return lead && lead[1] === selfId ? content!.slice(lead[0].length).trimStart() : undefined;
 }
 
+function* maskedLinks(content: string) {
+  // Skip fenced and inline code. A new opening bracket always starts a fresh label.
+  const text = content.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, "\n");
+  const link = /\[[^\[\]\r\n]+\]\((?:<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()[\]]|\([^()\s<>]*\))+))\)/gi;
+  for (const match of text.matchAll(link)) {
+    yield match[1] ?? match[2];
+  }
+}
+
 export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, edit: boolean): InboundMessage | null {
   if (!msg.author || msg.author.id === ctx.selfId) return null;
   // Only default (0), reply (19) and forwarded messages carry user content.
@@ -159,6 +168,7 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
     sender: senderOf(msg.author, msg.member?.nick, Boolean(msg.webhook_id)),
     kind: content ? "text" : "media",
     text,
+    ...inboundLinks(maskedLinks(content)),
     ...(replyTo ? { replyTo } : {}),
     ...(forwarded ? { forwardedFrom: { kind: "chat" as const, ...(msg.message_reference?.channel_id ? { chatId: msg.message_reference.channel_id } : {}) } } : {}),
     mentionsSelf,

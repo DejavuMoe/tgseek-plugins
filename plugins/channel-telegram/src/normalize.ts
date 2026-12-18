@@ -19,7 +19,7 @@ import type {
   MessageKind,
   ServiceMessageKind,
 } from "@tgseek/sdk";
-import { reactionList } from "../../../lib/common.ts";
+import { inboundLinks, reactionList } from "../../../lib/common.ts";
 import { STICKER_SET_NAME } from "./api.ts";
 import type {
   TgCallbackQuery, TgChat, TgChatMember, TgChatMemberUpdated, TgEntity, TgMessage, TgMessageReactionUpdated, TgReactionType, TgUpdate, TgUser,
@@ -197,6 +197,14 @@ export function imagesOf(msg: TgMessage, ctx: Pick<NormalizeContext, "image">): 
   return [];
 }
 
+function* textLinks(msg: TgMessage) {
+  for (const entities of [msg.entities, msg.caption_entities]) {
+    for (const entity of entities ?? []) {
+      if (entity.type === "text_link") yield entity.url;
+    }
+  }
+}
+
 /** True when the entities @-mention the bot (by username or as a text mention). */
 export function mentionsBot(text: string | undefined, entities: TgEntity[] | undefined, me: NormalizeContext["me"]): boolean {
   if (!text || !entities) return false;
@@ -295,6 +303,7 @@ export function normalizeMessage(msg: TgMessage, ctx: NormalizeContext, opts: { 
     sender: messageSender(msg, ctx),
     kind,
     text: body ?? placeholder ?? "",
+    ...inboundLinks(textLinks(msg)),
     ...(replyTo ? { replyTo } : {}),
     ...(forwardedFrom ? { forwardedFrom } : {}),
     mentionsSelf: mentionsBot(msg.text ?? msg.caption, msg.entities ?? msg.caption_entities, ctx.me),

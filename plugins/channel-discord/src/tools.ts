@@ -7,7 +7,7 @@
  * arguments. RBAC (`anyOf`, `scopes`) is enforced by the host executor before
  * `execute` runs.
  */
-import { defineChannelTool, PluginToolError, z, type ChannelToolSpec, type ToolContext } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z, type ChannelToolSpec, type ToolContext } from "@tgseek/sdk";
 import { CHANNEL, DiscordApiError, isThread, PERM, type DChannel, type DGuild, type DMessage, type DRole, type DiscordRest } from "./rest.ts";
 
 /** Names of every native tool, as listed in `permissions.tools`. */
@@ -58,6 +58,22 @@ export function createDiscordTools(deps: DiscordToolDeps): ChannelToolSpec[] {
     }
   }
 
+  /** Only the POST can leave delivery in doubt. Lookups and validation happen before this point. */
+  async function postText<T extends { id: string }>(targetScopeKey: string, label: string, send: () => Promise<T>, data: (sent: T) => unknown) {
+    let sent: T;
+    try {
+      sent = await send();
+      if (typeof sent?.id !== "string" || !sent.id) throw new Error("Missing Discord receipt");
+    } catch (err) {
+      if (err instanceof DiscordApiError && err.status >= 400 && err.status < 500) {
+        throw new PluginToolError(`Discord refused to ${label}: ${err.description}`);
+      }
+      return new ChannelToolResult({ ok: false, uncertain: true, error: "Discord did not confirm delivery. Do not retry." },
+        { targetScopeKey, kind: "text", certainty: "uncertain" });
+    }
+    return new ChannelToolResult(data(sent), { targetScopeKey, kind: "text", certainty: "sent" });
+  }
+
   /** A thread of the current conversation: from arguments or the trigger's thread, checked against its parent. */
   async function threadOf(ctx: ToolContext, id: string | undefined): Promise<DChannel> {
     const threadId = id ?? ctx.turn?.threadId;
@@ -94,19 +110,21 @@ export function createDiscordTools(deps: DiscordToolDeps): ChannelToolSpec[] {
         const parent = await deps.resolveChannel(chatId);
         if (!parent?.guild_id) throw new PluginToolError("Threads can only be created in a server channel.");
         const archive = args.auto_archive_minutes ? { auto_archive_duration: args.auto_archive_minutes } : {};
-        let thread: DChannel;
+        const created = (thread: DChannel) => ({ ok: true, action: "created", threadId: thread.id, name: thread.name ?? args.name });
         if (parent.type === CHANNEL.GUILD_FORUM || parent.type === CHANNEL.GUILD_MEDIA) {
-          thread = await call("create the post", () => rest.post<DChannel>(`/channels/${chatId}/threads`, {
+          return postText(ctx.chat.scopeKey, "create the post", () => rest.post<DChannel>(`/channels/${chatId}/threads`, {
             name: args.name, ...archive, message: { content: args.initial_message ?? args.name, allowed_mentions: { parse: [] } },
-          }, { reason: "tgseek: create thread" }));
-        } else if (args.message_id) {
+          }, { reason: "tgseek: create thread" }), created);
+        }
+        let thread: DChannel;
+        if (args.message_id) {
           thread = await call("create the thread", () => rest.post<DChannel>(`/channels/${chatId}/messages/${args.message_id}/threads`, { name: args.name, ...archive }, { reason: "tgseek: create thread" }));
         } else {
           thread = await call("create the thread", () => rest.post<DChannel>(`/channels/${chatId}/threads`, {
             name: args.name, ...archive, type: args.private ? CHANNEL.PRIVATE_THREAD : CHANNEL.PUBLIC_THREAD,
           }, { reason: "tgseek: create thread" }));
         }
-        return { ok: true, action: "created", threadId: thread.id, name: thread.name ?? args.name };
+        return created(thread);
       }
       const thread = await threadOf(ctx, args.thread_id);
       if (args.action === "rename") {
@@ -193,9 +211,19 @@ export function createDiscordTools(deps: DiscordToolDeps): ChannelToolSpec[] {
         ...(args.footer ? { footer: { text: args.footer } } : {}),
       };
       const channelId = await call("send the embed", () => deps.targetChannel(ctx.chat.chatId, ctx.turn?.threadId));
-      const sent = await call("send the embed", () => rest.post<DMessage>(`/channels/${channelId}/messages`, { embeds: [embed], allowed_mentions: { parse: [] } }));
-      deps.remember(sent.id, channelId);
-      return { ok: true, messageId: sent.id };
+      // DMs are scoped by peer id and threads by parent channel, as in inbound normalization.
+      let targetScopeKey = ctx.chat.scopeKey;
+      if (ctx.chat.type !== "dm" && channelId !== ctx.chat.chatId) {
+        const channel = await call("resolve the target", () => deps.resolveChannel(channelId));
+        const parentId = channel && isThread(channel.type) ? channel.parent_id : undefined;
+        targetScopeKey = `${deps.instanceId}:chat:${parentId ?? channelId}`;
+      }
+      return postText(targetScopeKey, "send the embed", () => rest.post<DMessage>(`/channels/${channelId}/messages`, {
+        embeds: [embed], allowed_mentions: { parse: [] },
+      }), (sent) => {
+        deps.remember(sent.id, channelId);
+        return { ok: true, messageId: sent.id };
+      });
     },
   });
 

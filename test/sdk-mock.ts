@@ -12,6 +12,11 @@ import { z } from "zod";
 export class ChannelFormatError extends Error {
   override name = "ChannelFormatError";
 }
+const CHANNEL_TOOL_RESULT_BRAND = Symbol.for("tgseek.ChannelToolResult");
+export class ChannelToolResult {
+  readonly [CHANNEL_TOOL_RESULT_BRAND] = true;
+  constructor(readonly data: unknown, readonly post: import("@tgseek/sdk").ChannelToolResult["post"]) {}
+}
 export class PlaybookAbortError extends Error {
   override name = "PlaybookAbortError";
   constructor(message: string, readonly coverageGaps: unknown[] = []) {
@@ -58,6 +63,7 @@ export const sdk = {
   PLUGIN_CATEGORIES: ["channel", "security", "monitoring", "productivity", "utility", "general"],
   SECRET_NAME_RE: /^[a-z0-9][a-z0-9_-]{1,47}$/,
   ChannelFormatError,
+  ChannelToolResult,
   PlaybookAbortError,
   PluginToolError,
   PluginStorageError,

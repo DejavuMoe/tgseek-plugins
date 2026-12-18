@@ -58,7 +58,11 @@ export class DiscordRest {
       }
       if (res.status === 204) return undefined as T;
       // The body is read once: a 429 that is not waited for is reported below with what Discord said.
-      const raw = await res.text();
+      const raw = await res.text().catch((err) => {
+        // A lost response body cannot undo an explicit refusal.
+        if (res.status >= 400 && res.status < 500) throw new DiscordApiError(route, res.status, undefined, `HTTP ${res.status}`);
+        throw err;
+      });
       let data: unknown = null;
       try { data = raw ? JSON.parse(raw) : null; } catch { /* non-JSON */ }
       if (res.status === 429 && attempt < 3) {

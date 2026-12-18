@@ -18,6 +18,7 @@
 import {
   defineChannelDriver,
   definePlugin,
+  sha256Hex,
   z,
   type ButtonRows,
   type ChannelAdapter,
@@ -114,6 +115,7 @@ interface OneBotEvent {
   time?: number;
   message_type?: "private" | "group";
   sub_type?: string;
+  anonymous?: { id?: number | string; flag?: string; name?: string } | null;
   message_id?: number | string;
   user_id?: number | string;
   group_id?: number | string;
@@ -353,10 +355,13 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   }
 
   async function onMessage(ev: OneBotEvent): Promise<void> {
-    if (ev.user_id === undefined || ev.message_id === undefined) return;
-    const userId = String(ev.user_id);
-    if (selfId && userId === selfId) return;
     const isGroup = ev.message_type === "group" && ev.group_id !== undefined;
+    const anonymous = isGroup && (ev.sub_type === "anonymous" || ev.anonymous != null);
+    // A flag can contain arbitrary characters and is only a grouping key, never a QQ account.
+    const id = anonymous ? ev.anonymous?.id ?? (ev.anonymous?.flag ? sha256Hex(ev.anonymous.flag) : ev.user_id) : ev.user_id;
+    if (id === undefined || ev.message_id === undefined) return;
+    const userId = String(id);
+    if (!anonymous && selfId && userId === selfId) return;
     const chatId = isGroup ? String(ev.group_id) : userId;
     const chatType: ChatType = isGroup ? "group" : "private";
     if (isGroup && !groups.has(chatId)) groups.set(chatId, chatId);
@@ -364,11 +369,11 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     const nameOf = (qq: string) => (qq === selfId ? selfName : names.get(qq));
     const parsed = describe(segments, selfId, nameOf);
     const afterMention = textAfterMention(segments, selfId, nameOf);
-    const name = senderName(ev);
+    const name = anonymous ? ev.anonymous?.name || ev.sender?.nickname || "Anonymous" : senderName(ev);
 
     // Numeric replies press the listed options.
     const choice = numericChoice(segments.filter((s) => s.type === "text").map((s) => s.data.text ?? "").join(""));
-    if (choice !== null) {
+    if (!anonymous && choice !== null) {
       const prompt = findPrompt(chatId, userId, choice, parsed.replyId, !isGroup);
       if (prompt) {
         const actionId = `ob:${++actionSeq}:${Date.now().toString(36)}`;
@@ -383,7 +388,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     }
 
     const muteKey = `${chatId}:${userId}`;
-    const mutedUntil = isGroup ? softMuted.get(muteKey) : undefined;
+    const mutedUntil = isGroup && !anonymous ? softMuted.get(muteKey) : undefined;
     if (mutedUntil !== undefined) {
       if (mutedUntil > Date.now()) {
         await call("delete_msg", { message_id: Number(ev.message_id) }).catch(() => undefined);
@@ -422,7 +427,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       chatTitle: isGroup ? (groups.get(chatId) ?? chatId) : name,
       chatUsername: null,
       messageId: String(ev.message_id),
-      sender: { id: userId, name, isBot: false, kind: ev.sub_type === "anonymous" ? "anonymous_admin" : "user" },
+      sender: { id: userId, name, isBot: false, kind: anonymous ? "anonymous_member" : "user" },
       kind: (parsed.images.length || parsed.attachments.length) && !segments.some((s) => s.type === "text" && s.data.text?.trim()) ? "media" : "text",
       text: parsed.text || "[图片]",
       ...(replyTo ? { replyTo } : {}),
@@ -907,7 +912,7 @@ export default definePlugin({
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
   names: { "zh-CN": "QQ 通道（OneBot v11）" },
   descriptions: { "zh-CN": "通过正向或反向 WebSocket、HTTP 接入 OneBot v11 机器人，支持数字选项回复、入群验证、群管理和图片收发。" },
-  version: "2.0.3",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

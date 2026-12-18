@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { ChannelToolResult, PluginToolError } from "./sdk-mock.ts";
 import { checkDraftPreviews, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createDiscordInstance, DiscordConfig, verifyInteraction, type DiscordModeration } from "../plugins/channel-discord/src/index.ts";
 import { toHex } from "../lib/common.ts";
@@ -125,6 +126,26 @@ describe("Interactions endpoint (Ed25519)", () => {
 });
 
 describe("gateway", () => {
+  test("masked HTTP links include angle destinations, skip code and stop at 50 unique targets", async () => {
+    const { h, adapter, sockets } = setup();
+    const started = adapter.start(async (e) => void h.events.push(e));
+    const ws = await connect(sockets);
+    await started;
+    const send = async (content: string) => {
+      const index = h.events.length;
+      ws.receive(JSON.stringify({ op: 0, s: index + 3, t: "MESSAGE_CREATE", d: {
+        id: String(index), channel_id: CHANNEL, guild_id: GUILD, author: ANN, content,
+      } }));
+      return (await until(() => h.events[index])).message;
+    };
+    expect((await send("[broken [a](https://a.test) [b](<http://b.test>) [again](https://a.test) [x](ftp://x.test)")).links)
+      .toEqual(["https://a.test", "http://b.test"]);
+    expect(await send("plain https://a.test")).not.toHaveProperty("links");
+    expect(await send("`[x](http://a.test)`\n```\n[x](http://b.test)\n```")).not.toHaveProperty("links");
+    expect((await send(Array.from({ length: 51 }, (_, i) => `[x](https://a.test/${i})`).join(" "))).links).toHaveLength(50);
+    await adapter.stop();
+  });
+
   test("identify, READY, messages, member joins and gateway interactions", async () => {
     const { h, adapter, sockets } = setup();
     const started = adapter.start(async (e) => void h.events.push(e));
@@ -217,7 +238,7 @@ describe("outbound", () => {
     const { h, adapter } = setup();
     const long = `act:${"z".repeat(120)}`;
     await adapter.port.send(CHANNEL, { text: "**hi**", format: "markdown" }, {
-      replyTo: "m1", silent: true, buttons: [[{ text: "Yes", data: "vf:a:b:1" }, { text: "Long", data: long }, { text: "Web", url: "https://example.com" }]],
+      replyTo: "m1", silent: true, buttons: [[{ text: "Yes", data: "vf:a:b:1" }, { text: "Long", data: long }, { text: "", url: "https://example.com" }]],
     });
     const body = h.callsTo(`/channels/${CHANNEL}/messages`)[0]!.body;
     expect(body.content).toBe("**hi**");
@@ -227,7 +248,7 @@ describe("outbound", () => {
     expect(buttons[0]).toMatchObject({ type: 2, custom_id: "vf:a:b:1" });
     expect(buttons[1].custom_id.length).toBeLessThanOrEqual(100);
     expect(buttons[1].custom_id).toMatch(/^x:/);
-    expect(buttons[2]).toMatchObject({ style: 5, url: "https://example.com" });
+    expect(buttons[2]).toMatchObject({ style: 5, label: "…", url: "https://example.com" });
   });
 
   test("draft flushes the newest frame at the deadline and cancels on final, abort or stop", async () => {
@@ -392,7 +413,7 @@ describe("native tools", () => {
   function toolCtx(over: { chatId?: string; type?: string; instanceId?: string; isOwner?: boolean; turn?: Record<string, string> } = {}) {
     return {
       caller: { id: ANN.id, name: "Ann", isOwner: over.isOwner ?? false, capabilities: ["chat", "mod"] },
-      chat: { scopeKey: `inst1:chat:${over.chatId ?? CHANNEL}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? CHANNEL, title: "G" },
+      chat: { scopeKey: `inst1:${over.type ?? "chat"}:${over.chatId ?? CHANNEL}`, type: over.type ?? "chat", instanceId: over.instanceId ?? "inst1", chatId: over.chatId ?? CHANNEL, title: "G" },
       isOwnerDm: false,
       ...(over.turn ? { turn: over.turn } : {}),
       signal: new AbortController().signal,
@@ -448,8 +469,20 @@ describe("native tools", () => {
       [`GET /channels/${FORUM}`]: () => ({ id: FORUM, type: 15, guild_id: GUILD, name: "ideas" }),
       [`POST /channels/${FORUM}/threads`]: () => ({ id: "200000000000000031", type: 11, parent_id: FORUM, name: "Idea" }),
     });
-    await run("discord_manage_thread", { action: "create", name: "Idea", initial_message: "Details" }, toolCtx({ chatId: FORUM }));
+    const result = await run("discord_manage_thread", { action: "create", name: "Idea", initial_message: "Details" }, toolCtx({ chatId: FORUM }));
+    expect(result).toBeInstanceOf(ChannelToolResult);
+    expect(result).toMatchObject({ data: { ok: true, threadId: "200000000000000031" }, post: { kind: "text", certainty: "sent", targetScopeKey: `inst1:chat:${FORUM}` } });
     expect(h.callsTo(`/channels/${FORUM}/threads`)[0]!.body.message).toEqual({ content: "Details", allowed_mentions: { parse: [] } });
+  });
+
+  test("a forum post may have arrived despite a gateway error", async () => {
+    const { h, run } = tools({
+      [`GET /channels/${CHANNEL}`]: () => ({ id: CHANNEL, type: 15, guild_id: GUILD }),
+      [`POST /channels/${CHANNEL}/threads`]: () => new Response(null, { status: 502 }),
+    });
+    const result = await run("discord_manage_thread", { action: "create", name: "Idea" });
+    expect(result).toMatchObject({ data: { ok: false, uncertain: true }, post: { kind: "text", certainty: "uncertain" } });
+    expect(h.callsTo(`/channels/${CHANNEL}/threads`)).toHaveLength(1);
   });
 
   test("discord_manage_role adds and removes roles; privileged roles need an owner", async () => {
@@ -472,14 +505,59 @@ describe("native tools", () => {
     const result = await run("discord_send_embed", {
       title: "Release", description: "**v2**", color: "#5865F2", url: "https://example.com", fields: [{ name: "A", value: "1", inline: true }], footer: "tgseek",
     }, toolCtx({ turn: { threadId: THREAD } }));
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toBeInstanceOf(ChannelToolResult);
+    expect(result).toMatchObject({ data: { ok: true, messageId: "500000000000000001" }, post: { kind: "text", certainty: "sent", targetScopeKey: `inst1:chat:${CHANNEL}` } });
     const body = h.callsTo(`/channels/${THREAD}/messages`)[0]!.body;
     expect(body.embeds[0]).toEqual({ title: "Release", description: "**v2**", url: "https://example.com", color: 0x5865f2, fields: [{ name: "A", value: "1", inline: true }], footer: { text: "tgseek" } });
     expect(body.allowed_mentions).toEqual({ parse: [] });
-    await run("discord_send_embed", { description: "hi" }, toolCtx({ chatId: ANN.id, type: "dm" }));
+    const dm = await run("discord_send_embed", { description: "hi" }, toolCtx({ chatId: ANN.id, type: "dm" }));
+    expect(dm).toMatchObject({ post: { targetScopeKey: `inst1:dm:${ANN.id}` } });
     expect(h.callsTo("/users/@me/channels")).toHaveLength(1);
     await expect(run("discord_send_embed", { footer: "only" })).rejects.toThrow(/at least/);
     await expect(run("discord_send_embed", { title: "x", color: "blue" })).rejects.toThrow(/RRGGBB/);
+  });
+
+  test("embed receipts follow the resolved Discord channel or thread parent on the same instance", async () => {
+    const other = "200000000000000099";
+    const { run } = tools({
+      [`GET /channels/${THREAD}`]: () => ({ id: THREAD, type: 11, parent_id: other, guild_id: GUILD }),
+      [`GET /channels/${other}`]: () => ({ id: other, type: 0, guild_id: GUILD }),
+    });
+    for (const threadId of [THREAD, other]) {
+      const result = await run("discord_send_embed", { title: "hi" }, toolCtx({ turn: { threadId } }));
+      expect(result).toMatchObject({ post: { targetScopeKey: `inst1:chat:${other}`, kind: "text", certainty: "sent" } });
+    }
+  });
+
+  test("ambiguous embed sends return a single uncertain receipt without retrying", async () => {
+    for (const answer of [
+      () => { throw new DOMException("timeout", "AbortError"); },
+      () => new Response("unavailable", { status: 503 }),
+      () => new Response("truncated"),
+    ]) {
+      const { h, run } = tools({ [`POST /channels/${CHANNEL}/messages`]: answer });
+      const result = await run("discord_send_embed", { title: "hi" });
+      expect(result).toBeInstanceOf(ChannelToolResult);
+      expect(result).toMatchObject({
+        data: { ok: false, uncertain: true, error: expect.any(String) },
+        post: { targetScopeKey: `inst1:chat:${CHANNEL}`, kind: "text", certainty: "uncertain" },
+      });
+      expect(h.callsTo(`/channels/${CHANNEL}/messages`)).toHaveLength(1);
+    }
+  });
+
+  test("Discord refusals and failures before posting still throw", async () => {
+    const { run } = tools({ [`POST /channels/${CHANNEL}/messages`]: () => Response.json({ message: "Forbidden" }, { status: 403 }) });
+    await expect(run("discord_send_embed", { title: "hi" })).rejects.toThrow(PluginToolError);
+    const interrupted = tools({ [`POST /channels/${CHANNEL}/messages`]: () => {
+      const response = new Response(null, { status: 403 });
+      response.text = async () => { throw new Error("body interrupted"); };
+      return response;
+    } });
+    await expect(interrupted.run("discord_send_embed", { title: "hi" })).rejects.toThrow(/403/);
+    const lookup = tools({ [`GET /channels/${CHANNEL}`]: () => new Response(null, { status: 502 }) });
+    await expect(lookup.run("discord_send_embed", { title: "hi" })).rejects.toThrow(PluginToolError);
+    expect(lookup.h.callsTo(`/channels/${CHANNEL}/messages`)).toHaveLength(0);
   });
 });
 

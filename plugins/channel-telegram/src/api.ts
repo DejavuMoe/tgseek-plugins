@@ -152,6 +152,7 @@ export interface TgEntity {
   type: string;
   offset: number;
   length: number;
+  url?: string;
   user?: TgUser;
 }
 

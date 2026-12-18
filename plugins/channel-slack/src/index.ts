@@ -31,7 +31,7 @@ import {
 } from "@tgseek/sdk";
 import {
   backoffMs, DraftPreviews, errorMessage, hmacHex, Inbound, json, openSocket, readCapped, safeEqual, sleep, type ChannelWebSocketLike,
-  reactionList, socketClosed, socketOpened, socketText, text, TtlMap,
+  inboundLinks, reactionList, socketClosed, socketOpened, socketText, text, TtlMap,
 } from "../../../lib/common.ts";
 import { slackPlain, toSlackMrkdwn } from "../../../lib/markdown.ts";
 import {
@@ -95,6 +95,12 @@ export function decodeSlackText(raw: string, userName: (id: string) => string | 
     .replace(/<((?:https?|mailto):[^|>]+)\|([^>]+)>/g, "$2 ($1)")
     .replace(/<((?:https?|mailto):[^>]+)>/g, "$1")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+function* slackLinks(raw: string) {
+  for (const match of raw.matchAll(/<(https?:\/\/[^\s<>|]+)(?:\|[^<>]*)?>/gi)) {
+    yield match[1]!.replace(/&amp;/g, "&");
+  }
 }
 
 /**
@@ -285,6 +291,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       sender: { id: event.user, name: userDisplayName(author, event.user), ...(author?.name ? { username: author.name } : {}), isBot: Boolean(author?.is_bot), kind: "user" },
       kind: body ? "text" : "media",
       text: textValue,
+      ...inboundLinks(slackLinks(event.text ?? "")),
       mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
       ...(afterMention !== undefined ? { textAfterMention: afterMention } : {}),
       ...(edit ? { isEdit: true } : {}),
@@ -407,7 +414,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     const out: unknown[] = [{ type: "section", text: { type: "mrkdwn", text: textValue || " " } }];
     buttons.forEach((row, r) => {
       const elements = row.slice(0, 25).flatMap((b, i): unknown[] => {
-        const label = { type: "plain_text", text: b.text.slice(0, 75) || "·", emoji: true };
+        const label = { type: "plain_text", text: b.text.slice(0, 75) || "…", emoji: true };
         if (b.url) return [{ type: "button", text: label, url: b.url, action_id: `tgseek_url_${r}_${i}` }];
         if (b.data !== undefined) return [{ type: "button", text: label, value: b.data.slice(0, 2000), action_id: `tgseek_${r}_${i}` }];
         return [];
@@ -776,7 +783,7 @@ export default definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack 通道" },
   descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和话题。" },
-  version: "2.1.3",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {

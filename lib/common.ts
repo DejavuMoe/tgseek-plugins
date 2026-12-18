@@ -294,6 +294,18 @@ export class Inbound {
   }
 }
 
+/** The core checks the first 50 distinct link targets, including hidden ones. */
+export function inboundLinks(targets: Iterable<string | undefined>): { links?: string[] } {
+  const links = new Set<string>();
+  for (const target of targets) {
+    if (typeof target !== "string") continue;
+    const url = target.trim();
+    if (url) links.add(url);
+    if (links.size === 50) break;
+  }
+  return links.size ? { links: [...links] } : {};
+}
+
 /** Most reactions one inbound reaction event carries, and the longest one (the core's limits). */
 export const MAX_REACTIONS = 20;
 export const MAX_REACTION_CHARS = 64;

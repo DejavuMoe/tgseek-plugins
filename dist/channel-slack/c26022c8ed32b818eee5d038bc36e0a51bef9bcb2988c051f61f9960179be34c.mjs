@@ -225,6 +225,19 @@ class Inbound {
     }
   }
 }
+function inboundLinks(targets) {
+  const links = new Set;
+  for (const target of targets) {
+    if (typeof target !== "string")
+      continue;
+    const url = target.trim();
+    if (url)
+      links.add(url);
+    if (links.size === 50)
+      break;
+  }
+  return links.size ? { links: [...links] } : {};
+}
 var MAX_REACTIONS = 20;
 var MAX_REACTION_CHARS = 64;
 function reactionList(names) {
@@ -539,6 +552,11 @@ async function verifySlackSignature(secret, timestamp, body, signature, nowSec =
 function decodeSlackText(raw, userName) {
   return raw.replace(/<@([UW][A-Z0-9]+)(?:\|([^>]+))?>/g, (_m, id, label) => `@${label ?? userName(id) ?? id}`).replace(/<#([CG][A-Z0-9]+)(?:\|([^>]*))?>/g, (_m, id, label) => `#${label || id}`).replace(/<!(here|channel|everyone)(?:\|[^>]*)?>/g, "@$1").replace(/<!subteam\^[A-Z0-9]+(?:\|([^>]+))?>/g, (_m, label) => label ?? "@group").replace(/<((?:https?|mailto):[^|>]+)\|([^>]+)>/g, "$2 ($1)").replace(/<((?:https?|mailto):[^>]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
+function* slackLinks(raw) {
+  for (const match of raw.matchAll(/<(https?:\/\/[^\s<>|]+)(?:\|[^<>]*)?>/gi)) {
+    yield match[1].replace(/&amp;/g, "&");
+  }
+}
 function textAfterMention(raw, selfId, userName) {
   const lead = selfId ? /^<@([UW][A-Z0-9]+)(?:\|[^>]+)?>/.exec(raw) : null;
   return lead && lead[1] === selfId ? decodeSlackText(raw.slice(lead[0].length), userName).trimStart() : undefined;
@@ -767,6 +785,7 @@ function createSlackInstance(ctx, deps = {}) {
       sender: { id: event.user, name: userDisplayName(author, event.user), ...author?.name ? { username: author.name } : {}, isBot: Boolean(author?.is_bot), kind: "user" },
       kind: body ? "text" : "media",
       text: textValue,
+      ...inboundLinks(slackLinks(event.text ?? "")),
       mentionsSelf: Boolean(me && (event.text ?? "").includes(`<@${me.userId}`)),
       ...afterMention !== undefined ? { textAfterMention: afterMention } : {},
       ...edit ? { isEdit: true } : {},
@@ -898,7 +917,7 @@ function createSlackInstance(ctx, deps = {}) {
     const out = [{ type: "section", text: { type: "mrkdwn", text: textValue || " " } }];
     buttons.forEach((row, r) => {
       const elements = row.slice(0, 25).flatMap((b, i) => {
-        const label = { type: "plain_text", text: b.text.slice(0, 75) || "\xB7", emoji: true };
+        const label = { type: "plain_text", text: b.text.slice(0, 75) || "\u2026", emoji: true };
         if (b.url)
           return [{ type: "button", text: label, url: b.url, action_id: `tgseek_url_${r}_${i}` }];
         if (b.data !== undefined)
@@ -1297,7 +1316,7 @@ var src_default = definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u8BDD\u9898\u3002" },
-  version: "2.1.3",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {

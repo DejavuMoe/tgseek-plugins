@@ -156,6 +156,28 @@ describe("reverse WebSocket: events and outbound", () => {
     expect(adapter.isRunning!()).toBe(false);
   });
 
+  test("anonymous group senders are members grouped by anonymous id or flag, never admins", async () => {
+    const { h, adapter } = setup();
+    await adapter.start(async (e) => void h.events.push(e));
+    const impl = reverse(adapter)!;
+    await until(() => impl.actions().includes("get_group_list"));
+    const sender = async (extra: object) => {
+      const index = h.events.length;
+      impl.event({ ...groupMessage(42, "hello", index + 1), ...extra });
+      return (await until(() => h.events[index])).message.sender;
+    };
+    await adapter.port.send(String(GROUP), { text: "Confirm?", format: "plain" }, { buttons: [[{ text: "Yes", data: "act:valid" }]] });
+    expect(await sender({ sub_type: "anonymous", anonymous: { id: 17, flag: "x" }, message: "1" })).toMatchObject({ kind: "anonymous_member", id: "17" });
+    expect(await sender({ user_id: undefined, anonymous: { id: 17 } })).toMatchObject({ kind: "anonymous_member", id: "17" });
+    const byFlag = await sender({ anonymous: { flag: "abc: /+" } });
+    expect(byFlag.kind).toBe("anonymous_member");
+    expect(byFlag.id).toMatch(/^[a-zA-Z0-9_.@!+=-]{1,128}$/);
+    expect((await sender({ anonymous: { flag: "abc: /+" } })).id).toBe(byFlag.id);
+    expect((await sender({ anonymous: { flag: "other" } })).id).not.toBe(byFlag.id);
+    expect(await sender({ sub_type: "anonymous" })).toMatchObject({ kind: "anonymous_member", id: "42" });
+    expect(await sender({ anonymous: null })).toMatchObject({ kind: "user", id: "42" });
+  });
+
   test("group message with CQ codes: mention, reply context and images", async () => {
     const { h, adapter } = setup();
     await adapter.start(async (e) => void h.events.push(e));

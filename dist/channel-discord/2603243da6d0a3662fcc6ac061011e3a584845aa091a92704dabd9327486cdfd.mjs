@@ -210,6 +210,19 @@ class Inbound {
     }
   }
 }
+function inboundLinks(targets) {
+  const links = new Set;
+  for (const target of targets) {
+    if (typeof target !== "string")
+      continue;
+    const url = target.trim();
+    if (url)
+      links.add(url);
+    if (links.size === 50)
+      break;
+  }
+  return links.size ? { links: [...links] } : {};
+}
 var MAX_REACTIONS = 20;
 var MAX_REACTION_CHARS = 64;
 function reactionList(names) {
@@ -573,7 +586,11 @@ class DiscordRest {
       }
       if (res.status === 204)
         return;
-      const raw = await res.text();
+      const raw = await res.text().catch((err) => {
+        if (res.status >= 400 && res.status < 500)
+          throw new DiscordApiError(route, res.status, undefined, `HTTP ${res.status}`);
+        throw err;
+      });
       let data = null;
       try {
         data = raw ? JSON.parse(raw) : null;
@@ -748,6 +765,14 @@ function textAfterMention(content, selfId) {
   const lead = selfId && content ? /^<@!?(\d+)>/.exec(content) : null;
   return lead && lead[1] === selfId ? content.slice(lead[0].length).trimStart() : undefined;
 }
+function* maskedLinks(content) {
+  const text = content.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, `
+`);
+  const link = /\[[^\[\]\r\n]+\]\((?:<(https?:\/\/[^\s<>]+)>|(https?:\/\/(?:[^\s<>()[\]]|\([^()\s<>]*\))+))\)/gi;
+  for (const match of text.matchAll(link)) {
+    yield match[1] ?? match[2];
+  }
+}
 function normalizeMessage(msg, ctx, edit) {
   if (!msg.author || msg.author.id === ctx.selfId)
     return null;
@@ -778,6 +803,7 @@ function normalizeMessage(msg, ctx, edit) {
     sender: senderOf(msg.author, msg.member?.nick, Boolean(msg.webhook_id)),
     kind: content ? "text" : "media",
     text,
+    ...inboundLinks(maskedLinks(content)),
     ...replyTo ? { replyTo } : {},
     ...forwarded ? { forwardedFrom: { kind: "chat", ...msg.message_reference?.channel_id ? { chatId: msg.message_reference.channel_id } : {} } } : {},
     mentionsSelf,
@@ -834,7 +860,7 @@ function normalizeInteraction(interaction, ctx) {
 }
 
 // plugins/channel-discord/src/tools.ts
-import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
 var DISCORD_TOOL_NAMES = ["discord_manage_role", "discord_manage_thread", "discord_send_embed"];
 var PRIVILEGED = PERM.ADMINISTRATOR | PERM.MANAGE_GUILD | PERM.MANAGE_ROLES | PERM.MANAGE_CHANNELS | PERM.MANAGE_WEBHOOKS | PERM.BAN_MEMBERS | PERM.KICK_MEMBERS | PERM.MODERATE_MEMBERS | PERM.MANAGE_MESSAGES | PERM.MANAGE_THREADS;
 var snowflake = z.string().trim().regex(/^\d{15,22}$/, "a Discord id");
@@ -862,6 +888,20 @@ function createDiscordTools(deps) {
         throw new PluginToolError(`Discord refused to ${label}: ${err.description}`);
       throw err;
     }
+  }
+  async function postText(targetScopeKey, label, send, data) {
+    let sent;
+    try {
+      sent = await send();
+      if (typeof sent?.id !== "string" || !sent.id)
+        throw new Error("Missing Discord receipt");
+    } catch (err) {
+      if (err instanceof DiscordApiError && err.status >= 400 && err.status < 500) {
+        throw new PluginToolError(`Discord refused to ${label}: ${err.description}`);
+      }
+      return new ChannelToolResult({ ok: false, uncertain: true, error: "Discord did not confirm delivery. Do not retry." }, { targetScopeKey, kind: "text", certainty: "uncertain" });
+    }
+    return new ChannelToolResult(data(sent), { targetScopeKey, kind: "text", certainty: "sent" });
   }
   async function threadOf(ctx, id) {
     const threadId = id ?? ctx.turn?.threadId;
@@ -898,14 +938,16 @@ function createDiscordTools(deps) {
         if (!parent?.guild_id)
           throw new PluginToolError("Threads can only be created in a server channel.");
         const archive = args.auto_archive_minutes ? { auto_archive_duration: args.auto_archive_minutes } : {};
-        let thread;
+        const created = (thread) => ({ ok: true, action: "created", threadId: thread.id, name: thread.name ?? args.name });
         if (parent.type === CHANNEL.GUILD_FORUM || parent.type === CHANNEL.GUILD_MEDIA) {
-          thread = await call("create the post", () => rest.post(`/channels/${chatId}/threads`, {
+          return postText(ctx.chat.scopeKey, "create the post", () => rest.post(`/channels/${chatId}/threads`, {
             name: args.name,
             ...archive,
             message: { content: args.initial_message ?? args.name, allowed_mentions: { parse: [] } }
-          }, { reason: "tgseek: create thread" }));
-        } else if (args.message_id) {
+          }, { reason: "tgseek: create thread" }), created);
+        }
+        let thread;
+        if (args.message_id) {
           thread = await call("create the thread", () => rest.post(`/channels/${chatId}/messages/${args.message_id}/threads`, { name: args.name, ...archive }, { reason: "tgseek: create thread" }));
         } else {
           thread = await call("create the thread", () => rest.post(`/channels/${chatId}/threads`, {
@@ -914,7 +956,7 @@ function createDiscordTools(deps) {
             type: args.private ? CHANNEL.PRIVATE_THREAD : CHANNEL.PUBLIC_THREAD
           }, { reason: "tgseek: create thread" }));
         }
-        return { ok: true, action: "created", threadId: thread.id, name: thread.name ?? args.name };
+        return created(thread);
       }
       const thread = await threadOf(ctx, args.thread_id);
       if (args.action === "rename") {
@@ -1004,9 +1046,19 @@ function createDiscordTools(deps) {
         ...args.footer ? { footer: { text: args.footer } } : {}
       };
       const channelId = await call("send the embed", () => deps.targetChannel(ctx.chat.chatId, ctx.turn?.threadId));
-      const sent = await call("send the embed", () => rest.post(`/channels/${channelId}/messages`, { embeds: [embed], allowed_mentions: { parse: [] } }));
-      deps.remember(sent.id, channelId);
-      return { ok: true, messageId: sent.id };
+      let targetScopeKey = ctx.chat.scopeKey;
+      if (ctx.chat.type !== "dm" && channelId !== ctx.chat.chatId) {
+        const channel = await call("resolve the target", () => deps.resolveChannel(channelId));
+        const parentId = channel && isThread(channel.type) ? channel.parent_id : undefined;
+        targetScopeKey = `${deps.instanceId}:chat:${parentId ?? channelId}`;
+      }
+      return postText(targetScopeKey, "send the embed", () => rest.post(`/channels/${channelId}/messages`, {
+        embeds: [embed],
+        allowed_mentions: { parse: [] }
+      }), (sent) => {
+        deps.remember(sent.id, channelId);
+        return { ok: true, messageId: sent.id };
+      });
     }
   });
   return [manageRole, manageThread, sendEmbed];
@@ -1202,7 +1254,7 @@ function createDiscordInstance(ctx, deps = {}) {
     return buttons.slice(0, 5).map((row) => ({
       type: 1,
       components: row.slice(0, 5).flatMap((b) => {
-        const label = b.text.slice(0, 80) || "\xB7";
+        const label = b.text.slice(0, 80) || "\u2026";
         if (b.url)
           return [{ type: 2, style: 5, label, url: b.url }];
         if (b.data !== undefined)
@@ -1767,7 +1819,7 @@ var src_default = definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Gateway \u548C Interactions \u63A5\u5165 Discord \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u3001\u9644\u4EF6\u548C\u6295\u7968\u3002" },
-  version: "2.1.5",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {

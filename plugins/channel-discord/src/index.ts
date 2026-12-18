@@ -246,7 +246,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     return buttons.slice(0, 5).map((row) => ({
       type: 1,
       components: row.slice(0, 5).flatMap((b): unknown[] => {
-        const label = b.text.slice(0, 80) || "·";
+        const label = b.text.slice(0, 80) || "…";
         if (b.url) return [{ type: 2, style: 5, label, url: b.url }];
         if (b.data !== undefined) return [{ type: 2, style: row.length === 1 ? 1 : 2, label, custom_id: customId(b.data) }];
         return [];
@@ -804,7 +804,7 @@ export default definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord 通道" },
   descriptions: { "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。" },
-  version: "2.1.5",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {

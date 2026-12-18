@@ -853,7 +853,7 @@ export default definePlugin({
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   names: { "zh-CN": "Telegram 通道" },
   descriptions: { "zh-CN": "通过长轮询或 Webhook 接入 Telegram 机器人，支持私聊流式草稿、按钮、媒体、投票、入群验证和群管理。" },
-  version: "2.7.1",
+  version: "2.8.0",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -81,6 +81,20 @@ describe("request signatures (HMAC-SHA256)", () => {
 });
 
 describe("events and interactivity webhook", () => {
+  test("mrkdwn links expose unique HTTP targets without labels or Slack escaping", async () => {
+    const { h, adapter } = setup({ mode: "events", signingSecret: "sign" });
+    await adapter.start(async (e) => void h.events.push(e));
+    const send = async (text: string, id: number) => {
+      const msg = { channel: "C1", user: "U1", ts: `1700000000.00000${id}`, text };
+      await adapter.handleWebhook!(await signed(JSON.stringify(messageEvent(msg, `Ev${id}`))));
+      return (await until(() => h.events[id - 1])).message;
+    };
+    expect((await send("<https://a.test|A> <http://b.test?a=1&amp;b=2|B> <https://a.test> <https://c.test> <mailto:x@y.test|mail>", 1)).links)
+      .toEqual(["https://a.test", "http://b.test?a=1&b=2", "https://c.test"]);
+    expect(await send("plain <@UBOT>", 2)).not.toHaveProperty("links");
+    expect((await send(Array.from({ length: 51 }, (_, i) => `<https://a.test/${i}|x>`).join(" "), 3)).links).toHaveLength(50);
+  });
+
   test("messages, threads, mentions, files and dedup of app_mention", async () => {
     const { h, adapter } = setup({ mode: "events", signingSecret: "sign" });
     await adapter.start(async (e) => void h.events.push(e));
@@ -182,14 +196,14 @@ describe("outbound", () => {
   test("mrkdwn conversion, Block Kit buttons, threads and DMs", async () => {
     const { h, adapter } = setup();
     await adapter.port.send("C1", { text: "**bold** [docs](https://d.io) a<b", format: "markdown" }, {
-      threadId: "1.1", buttons: [[{ text: "Yes", data: "vf:C1:U1:1" }, { text: "Docs", url: "https://d.io" }]],
+      threadId: "1.1", buttons: [[{ text: "Yes", data: "vf:C1:U1:1" }, { text: "", url: "https://d.io" }]],
     });
     const post = h.callsTo("chat.postMessage")[0]!.body;
     expect(post.text).toBe("*bold* <https://d.io|docs> a&lt;b");
     expect(post.thread_ts).toBe("1.1");
     const blocks = JSON.parse(post.blocks);
     expect(blocks[1].elements[0]).toMatchObject({ type: "button", value: "vf:C1:U1:1" });
-    expect(blocks[1].elements[1]).toMatchObject({ type: "button", url: "https://d.io" });
+    expect(blocks[1].elements[1]).toMatchObject({ type: "button", text: { text: "…" }, url: "https://d.io" });
     await adapter.port.send("U77", { text: "dm", format: "plain" });
     expect(h.callsTo("conversations.open")[0]!.body.users).toBe("U77");
     expect(h.callsTo("chat.postMessage")[1]!.body.channel).toBe("D123");
