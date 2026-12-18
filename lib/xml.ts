@@ -1,8 +1,9 @@
 /** Check one balanced XML root without resolving external entities. Sitemap containers have element-only content. */
 export function xmlRoot(xml: string, visitSitemap?: (name: string, depth: number, body: string) => void): string {
-  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/y;
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\s[^\[>]*(?:\[[\s\S]*?\]\s*)?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\p{L}\p{N}_:.-]+)((?:\s+[\p{L}\p{N}_:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/uy;
   const stack: Array<{ name: string; start: number }> = [];
   let root = "";
+  let doctype = false;
   const invalid = () => { throw new Error("Invalid or incomplete XML"); };
   while (token.lastIndex < xml.length) {
     const match = token.exec(xml);
@@ -11,6 +12,11 @@ export function xmlRoot(xml: string, visitSitemap?: (name: string, depth: number
     const name = match[2];
     if (!name) {
       if (raw.startsWith("<!--") || raw.startsWith("<?")) continue;
+      if (raw.startsWith("<!DOCTYPE")) {
+        if (root || doctype) invalid();
+        doctype = true;
+        continue;
+      }
       if (raw.trim() && (!stack.length || (visitSitemap && stack.length <= 2))) invalid();
       continue;
     }

@@ -28,6 +28,7 @@ export const ReleasesState = z.object({
   version: z.literal(1),
   repo: z.string(),
   seen: z.array(z.string()).max(MAX_REMEMBERED),
+  boundary: z.array(z.string()).max(PAGE_SIZE).optional(),
 });
 export type ReleasesState = z.output<typeof ReleasesState>;
 
@@ -43,6 +44,7 @@ export interface ReleaseSummary {
 
 export interface ReleasesCollected {
   firstRun: boolean;
+  boundary: string[];
   releases: ReleaseSummary[];
   fresh: ReleaseSummary[];
 }
@@ -103,24 +105,31 @@ async function fetchPage(ctx: PlaybookContext<ReleasesParams>, page: number) {
 export async function collect(ctx: PlaybookContext<ReleasesParams>, prev: ReleasesState | null) {
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
+  // A filtered prerelease still marks the page, but may later be published as stable.
+  const previousPage = prev?.boundary ? new Set(prev.boundary) : before;
+  const boundary: string[] = [];
   const releases: ReleaseSummary[] = [];
   const seen = new Set<string>();
   let incomplete = true;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const data = await fetchPage(ctx, page);
-    const batch = parseReleases(data, params.includePrereleases);
+    const batch = parseReleases(data, true);
     for (const release of batch) {
+      if (page === 1) boundary.push(release.id);
+      if (release.prerelease && !params.includePrereleases) continue;
       if (!seen.has(release.id)) releases.push(release);
       seen.add(release.id);
     }
-    if (data.length < PAGE_SIZE || batch.some(r => before?.has(r.id))) {
+    // Legacy prerelease-only baselines have no IDs to look for beyond page one.
+    const legacyEmpty = !prev?.boundary && before?.size === 0 && !releases.length;
+    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some(r => previousPage?.has(r.id))) {
       incomplete = false;
       break;
     }
   }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
-  return { collected: { firstRun: before === null, releases, fresh } satisfies ReleasesCollected, coverageGaps };
+  return { collected: { firstRun: before === null, boundary, releases, fresh } satisfies ReleasesCollected, coverageGaps };
 }
 
 function firstLines(notes: string, max = 3): string[] {
@@ -138,7 +147,7 @@ export function renderReleases(
 ) {
   const { params, now, timeZone } = ctx;
   const remembered = [...collected.releases.map((r) => r.id), ...(collected.firstRun ? [] : prev?.seen ?? [])];
-  const nextState: ReleasesState = { version: 1, repo: params.repo, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED) };
+  const nextState: ReleasesState = { version: 1, repo: params.repo, boundary: collected.boundary, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? params.repo, 80);
   if (collected.firstRun) {
     const latest = collected.releases[0];

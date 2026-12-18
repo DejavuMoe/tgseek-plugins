@@ -21,7 +21,7 @@
  * is skipped too, and a copy the knowledge base already has is kept.
  */
 import { sha256Hex, z, type PluginKbDocument, type PluginKbFetchContext, type PluginKbFetchResult, type PluginKbImporter } from "@tgseek/sdk";
-import { xmlRoot } from "../../feed-watch/src/xml.ts";
+import { xmlRoot } from "../../../lib/xml.ts";
 import { MAX_SEGMENT, takeWindow, contentHash, decodeEntities, docPath, errorMessage, forgetOthers, isTooLarge, isUnchanged, mapPool, pathKey, remember } from "./common.ts";
 
 /** Largest page read; a bigger one is skipped without failing the run. */
@@ -76,8 +76,9 @@ function withSuffix(path: string, suffix: string): string {
 }
 
 /** `<loc>` values of a sitemap (`<url>`) or a sitemap index (`<sitemap>`). */
-export function parseSitemap(xml: string): { index: boolean; locations: string[] } {
+export function parseSitemap(xml: string) {
   const locations: string[] = [];
+  let complete = true;
   let entry: string | undefined;
   let loc: string | undefined;
   const root = xmlRoot(xml, (name, depth, body) => {
@@ -86,20 +87,20 @@ export function parseSitemap(xml: string): { index: boolean; locations: string[]
     if (depth === 2 && name === "loc") {
       const value = body.trim();
       const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(value);
-      if (loc || (!cdata && value.includes("<"))) throw new Error("Invalid sitemap location");
+      if (loc !== undefined || (!cdata && value.includes("<"))) throw new Error("Invalid sitemap location");
       loc = (cdata ? cdata[1]! : decodeEntities(value)).trim();
-      if (!/^https?:\/\//i.test(loc) || /\s/.test(loc) || !normalize(loc)) throw new Error("Invalid sitemap URL");
     }
     if (depth === 1) {
-      if (!loc || (entry && name !== entry)) throw new Error("Invalid sitemap entry");
+      if (loc === undefined || (entry && name !== entry)) throw new Error("Invalid sitemap entry");
       entry = name;
-      locations.push(loc);
+      if (/^https?:\/\//i.test(loc) && !/\s/.test(loc) && normalize(loc)) locations.push(loc);
+      else complete = false;
       loc = undefined;
     }
   });
   const index = root === "sitemapindex";
   if ((!index && root !== "urlset") || (entry && entry !== (index ? "sitemap" : "url"))) throw new Error("Invalid sitemap");
-  return { index, locations };
+  return { index, locations, complete };
 }
 
 /** A response that is an HTML document (the read-only client does not expose the content type). */
@@ -172,7 +173,9 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
         fail("sitemap", address, "redirected to another host");
         return null;
       }
-      return parseSitemap(res.text);
+      const map = parseSitemap(res.text);
+      if (!map.complete) fail("sitemap entry", address, "invalid location URL");
+      return map;
     } catch (err) {
       fail("sitemap", address, errorMessage(err));
       return null;
@@ -220,6 +223,7 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
     const key = pathKey(webDocPath(url) ?? "");
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
+  candidates.sort((a, b) => a.href < b.href ? -1 : a.href > b.href ? 1 : 0);
   const window = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
   const outcomes = await mapPool(window, PARALLEL, signal, async (url): Promise<Outcome> => {
     let path = webDocPath(url);

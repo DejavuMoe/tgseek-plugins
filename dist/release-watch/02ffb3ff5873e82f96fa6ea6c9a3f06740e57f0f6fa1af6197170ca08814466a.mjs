@@ -18,7 +18,8 @@ var ReleasesParams = z.object({
 var ReleasesState = z.object({
   version: z.literal(1),
   repo: z.string(),
-  seen: z.array(z.string()).max(MAX_REMEMBERED)
+  seen: z.array(z.string()).max(MAX_REMEMBERED),
+  boundary: z.array(z.string()).max(PAGE_SIZE).optional()
 });
 function parseReleases(data, includePrereleases) {
   if (!Array.isArray(data))
@@ -69,25 +70,32 @@ async function fetchPage(ctx, page) {
 async function collect(ctx, prev) {
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
+  const previousPage = prev?.boundary ? new Set(prev.boundary) : before;
+  const boundary = [];
   const releases = [];
   const seen = new Set;
   let incomplete = true;
   for (let page = 1;page <= MAX_PAGES; page++) {
     const data = await fetchPage(ctx, page);
-    const batch = parseReleases(data, params.includePrereleases);
+    const batch = parseReleases(data, true);
     for (const release of batch) {
+      if (page === 1)
+        boundary.push(release.id);
+      if (release.prerelease && !params.includePrereleases)
+        continue;
       if (!seen.has(release.id))
         releases.push(release);
       seen.add(release.id);
     }
-    if (data.length < PAGE_SIZE || batch.some((r) => before?.has(r.id))) {
+    const legacyEmpty = !prev?.boundary && before?.size === 0 && !releases.length;
+    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some((r) => previousPage?.has(r.id))) {
       incomplete = false;
       break;
     }
   }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
-  return { collected: { firstRun: before === null, releases, fresh }, coverageGaps };
+  return { collected: { firstRun: before === null, boundary, releases, fresh }, coverageGaps };
 }
 function firstLines(notes, max = 3) {
   return notes.split(/\r?\n/).map((line) => line.replace(/^[#>*\-\s]+/, "").trim()).filter(Boolean).slice(0, max);
@@ -95,7 +103,7 @@ function firstLines(notes, max = 3) {
 function renderReleases(ctx, collected, prev) {
   const { params, now, timeZone } = ctx;
   const remembered = [...collected.releases.map((r) => r.id), ...collected.firstRun ? [] : prev?.seen ?? []];
-  const nextState = { version: 1, repo: params.repo, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED) };
+  const nextState = { version: 1, repo: params.repo, boundary: collected.boundary, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? params.repo, 80);
   if (collected.firstRun) {
     const latest = collected.releases[0];

@@ -290,6 +290,48 @@ test("OP-21 title update preserves transport", async () => {
   expect(await h.update({ title: "new" })).toMatchObject({ mode: "goal", authMode: "hmac-sha256" });
 });
 
+test("receipts follow the target across endpoint edits", async () => {
+  const h = await endpoint();
+  await h.post("same");
+  await h.update({ title: "new" });
+  expect(await (await h.post("same")).json()).toMatchObject({ deduplicated: true });
+  await h.update({ scopeKey: "tg-main:chat:-1002" });
+  await h.post("same");
+  expect(h.sentMarkdown.at(-1)?.scopeKey).toBe("tg-main:chat:-1002");
+  await h.update({ webhookTag: "changed" });
+  await h.post("same");
+  expect(h.emittedGoals.at(-1)?.tag).toBe("changed");
+  await h.update({ mode: "goal" });
+  expect(await (await h.post("same")).json()).toMatchObject({ deduplicated: false, goalsWoken: 1 });
+});
+
+test("pending deliveries have a short lease independent of completed receipts", async () => {
+  for (const dedupWindowSec of [0, 30, 86_400]) {
+    const h = await endpoint({ mode: "notify", dedupWindowSec });
+    const gate = Promise.withResolvers<void>();
+    h.failing.next = true;
+    h.failing.wait = gate.promise;
+    const start = Date.now();
+    const old = h.post("same");
+    await h.failing.started.promise;
+    const receipt = () => Object.values(h.kv.get("dedup") as Record<string, { expires: number }>)[0]!;
+    const lease = dedupWindowSec === 30 ? 30_000 : 120_000;
+    expect(receipt().expires).toBeGreaterThanOrEqual(start + lease);
+    expect(receipt().expires).toBeLessThanOrEqual(Date.now() + lease);
+    expect((await h.post("same")).status).toBe(503);
+    receipt().expires = Date.now() - 1;
+    expect((await h.post("same")).ok).toBe(true);
+    gate.resolve();
+    await expect(old).rejects.toThrow("channel not connected");
+    if (dedupWindowSec) {
+      const expiry = receipt().expires;
+      expect(expiry).toBeGreaterThanOrEqual(start + dedupWindowSec * 1000);
+      expect(await (await h.post("same")).json()).toMatchObject({ deduplicated: true });
+      expect(receipt().expires).toBe(expiry);
+    }
+  }
+});
+
 test("OP-22 signed BOM bytes survive authentication", async () => {
   const h = await endpoint({ authMode: "hmac-sha256" });
   expect((await h.post("\uFEFFhello")).status).toBe(200);

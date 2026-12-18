@@ -242,7 +242,8 @@ interface ClientOptions {
 
 class NotionClient {
   private nextAt = 0;
-  private readonly deadline = Date.now() + 10 * 60_000;
+  // Leave the core time to commit partial progress before its ten-minute timeout.
+  private readonly deadline = Date.now() + 10 * 60_000 - 45_000;
   requests = 0;
 
   constructor(

@@ -8,7 +8,7 @@
  * before. The baseline is committed by the core only after the report was
  * delivered.
  */
-import { xmlRoot } from "./xml.ts";
+import { xmlRoot } from "../../../lib/xml.ts";
 import { definePlaybook, formatLocal, mdLink, mdText, PlaybookAbortError, sha256Hex, z, type PlaybookContext } from "@tgseek/sdk";
 
 export const FEED_PLAYBOOK_ID = "feed-watch-rss";
@@ -64,7 +64,7 @@ function textOf(fragment: string | undefined): string {
   if (!fragment) return "";
   // CDATA usually wraps HTML (`<![CDATA[First <b>post</b>]]>`): unwrap it and strip the markup like the rest.
   const raw = fragment.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
-  return decodeEntities(raw.replace(/<[a-zA-Z/!][^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+  return decodeEntities(raw.replace(/<[\p{L}_:/!][^>]*>/gu, " ")).replace(/\s+/g, " ").trim();
 }
 
 function tag(block: string, name: string): string | undefined {
@@ -134,7 +134,8 @@ export async function collect(ctx: PlaybookContext<FeedParams>, prev: FeedState 
   // Only as many entries as are remembered are watched: the rest of a long feed would look new on every run.
   const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
-  const fresh = before ? feed.entries.filter((e) => !before.has(key(e))) : [];
+  const fresh = before ? feed.entries.filter(({ id }) =>
+    !before.has(key(id)) && (id.length <= 300 || !before.has(key(id.slice(0, 300))))) : [];
   return {
     collected: { firstRun: before === null, feedTitle: feed.title, entries: feed.entries, fresh } satisfies FeedCollected,
     coverageGaps: [],
@@ -142,8 +143,8 @@ export async function collect(ctx: PlaybookContext<FeedParams>, prev: FeedState 
 }
 
 /** Stored key of an entry: a short digest keeps the state small. */
-function key(entry: FeedEntry): string {
-  return sha256Hex(entry.id).slice(0, 24);
+function key(id: string): string {
+  return sha256Hex(id).slice(0, 24);
 }
 
 export function renderFeed(
@@ -152,8 +153,15 @@ export function renderFeed(
   prev: FeedState | null,
 ) {
   const { params, now, timeZone } = ctx;
-  const seen = [...collected.entries.map(key), ...(prev && prev.url === params.url ? prev.seen : [])];
-  const nextState: FeedState = { version: 1, url: params.url, seen: [...new Set(seen)].slice(0, MAX_REMEMBERED) };
+  // Retire migrated prefixes so later GUIDs with the same prefix remain distinct.
+  const previous = new Set(prev?.url === params.url ? prev.seen : []);
+  const seen = new Set<string>();
+  for (const { id } of collected.entries) {
+    if (id.length > 300) previous.delete(key(id.slice(0, 300)));
+    seen.add(key(id));
+  }
+  for (const id of previous) seen.add(id);
+  const nextState: FeedState = { version: 1, url: params.url, seen: [...seen].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? (collected.feedTitle || new URL(params.url).host), 80);
   if (collected.firstRun) {
     const lines = [

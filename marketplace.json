@@ -349,8 +349,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/feed-watch/plugin.json",
       "sha256": "a7e74e1b087d900e7d01500803c3838abe2a3f59ed12b0d66e7142b35f41476e",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/1a3b90f997d0e578f20902edad3d7f8916b87e17f349c306b95201096eec36ce.mjs",
-      "bundleSha256": "1a3b90f997d0e578f20902edad3d7f8916b87e17f349c306b95201096eec36ce"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/9dbc1c24e33b2cca9f4a0650debd5de44bcd6f40335bf192c0ff37561563a788.mjs",
+      "bundleSha256": "9dbc1c24e33b2cca9f4a0650debd5de44bcd6f40335bf192c0ff37561563a788"
     },
     {
       "id": "github-watch",
@@ -460,8 +460,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/kb-sync/plugin.json",
       "sha256": "9a281a7a9445a0ade0c0bba6fbd705ad7506847c26978c78bd49ef481fc136da",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/kb-sync/f39201658f3dd9bc2ce06ff3e6a80575585114d27793899b55baf0036e5f9332.mjs",
-      "bundleSha256": "f39201658f3dd9bc2ce06ff3e6a80575585114d27793899b55baf0036e5f9332"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/kb-sync/c8d12b2982122e9ddd64eff3eea1286dbc55d98b2803c2aa291ed59e8220597a.mjs",
+      "bundleSha256": "c8d12b2982122e9ddd64eff3eea1286dbc55d98b2803c2aa291ed59e8220597a"
     },
     {
       "id": "release-watch",
@@ -494,8 +494,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
       "sha256": "9b48ebd323b7960b73b336b09cbb323429186b0d451db39d40a5ea4608f7395d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/5ed2a9b9a13e588b07c2050417b0d08b97e2d5b7c406bd438ee434fb3f814af2.mjs",
-      "bundleSha256": "5ed2a9b9a13e588b07c2050417b0d08b97e2d5b7c406bd438ee434fb3f814af2",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/02ffb3ff5873e82f96fa6ea6c9a3f06740e57f0f6fa1af6197170ca08814466a.mjs",
+      "bundleSha256": "02ffb3ff5873e82f96fa6ea6c9a3f06740e57f0f6fa1af6197170ca08814466a",
       "deprecated": true,
       "replacedBy": "feed-watch"
     },
@@ -530,8 +530,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/rss-watch/plugin.json",
       "sha256": "b6c2e1d26589192a980eaafc804073c1d595d85ed0c33120d186f99a03e8cf42",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/73ea4e8981f398582058692aad4cca7554001812266d4c0f362831f294bcad22.mjs",
-      "bundleSha256": "73ea4e8981f398582058692aad4cca7554001812266d4c0f362831f294bcad22",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/c036cfa2d07706f46b002e7f6350f63d841cf385e46c0c86f3f5bd7214c1226a.mjs",
+      "bundleSha256": "c036cfa2d07706f46b002e7f6350f63d841cf385e46c0c86f3f5bd7214c1226a",
       "deprecated": true,
       "replacedBy": "feed-watch"
     },
@@ -572,8 +572,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/webhook-ingress/plugin.json",
       "sha256": "07d2b3939f7d88371aa1a75da3817f7b1f755d703ec957fb66a8aebf4b88957b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/1121432b80b596486b47ba51f636f72f3c2ff06278f7bc497982074c881ca34b.mjs",
-      "bundleSha256": "1121432b80b596486b47ba51f636f72f3c2ff06278f7bc497982074c881ca34b"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/webhook-ingress/502cc78a22d6aa84e1c312ad9b7ff045f4df204628b3467ed3fc4312654d1d64.mjs",
+      "bundleSha256": "502cc78a22d6aa84e1c312ad9b7ff045f4df204628b3467ed3fc4312654d1d64"
     }
   ],
   "retired": [

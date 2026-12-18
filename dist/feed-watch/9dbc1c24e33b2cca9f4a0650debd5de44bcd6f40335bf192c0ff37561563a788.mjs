@@ -2,11 +2,12 @@
 // plugins/feed-watch/src/index.ts
 import { definePlugin } from "@tgseek/sdk";
 
-// plugins/feed-watch/src/xml.ts
+// lib/xml.ts
 function xmlRoot(xml, visitSitemap) {
-  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/y;
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\s[^\[>]*(?:\[[\s\S]*?\]\s*)?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\p{L}\p{N}_:.-]+)((?:\s+[\p{L}\p{N}_:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/uy;
   const stack = [];
   let root = "";
+  let doctype = false;
   const invalid = () => {
     throw new Error("Invalid or incomplete XML");
   };
@@ -19,6 +20,12 @@ function xmlRoot(xml, visitSitemap) {
     if (!name) {
       if (raw.startsWith("<!--") || raw.startsWith("<?"))
         continue;
+      if (raw.startsWith("<!DOCTYPE")) {
+        if (root || doctype)
+          invalid();
+        doctype = true;
+        continue;
+      }
       if (raw.trim() && (!stack.length || visitSitemap && stack.length <= 2))
         invalid();
       continue;
@@ -73,7 +80,7 @@ function textOf(fragment) {
   if (!fragment)
     return "";
   const raw = fragment.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
-  return decodeEntities(raw.replace(/<[a-zA-Z/!][^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+  return decodeEntities(raw.replace(/<[\p{L}_:/!][^>]*>/gu, " ")).replace(/\s+/g, " ").trim();
 }
 function tag(block, name) {
   const re = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, "i");
@@ -139,19 +146,27 @@ async function collect(ctx, prev) {
   const parsed = parseFeed(res.text);
   const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
-  const fresh = before ? feed.entries.filter((e) => !before.has(key(e))) : [];
+  const fresh = before ? feed.entries.filter(({ id }) => !before.has(key(id)) && (id.length <= 300 || !before.has(key(id.slice(0, 300))))) : [];
   return {
     collected: { firstRun: before === null, feedTitle: feed.title, entries: feed.entries, fresh },
     coverageGaps: []
   };
 }
-function key(entry) {
-  return sha256Hex(entry.id).slice(0, 24);
+function key(id) {
+  return sha256Hex(id).slice(0, 24);
 }
 function renderFeed(ctx, collected, prev) {
   const { params, now, timeZone } = ctx;
-  const seen = [...collected.entries.map(key), ...prev && prev.url === params.url ? prev.seen : []];
-  const nextState = { version: 1, url: params.url, seen: [...new Set(seen)].slice(0, MAX_REMEMBERED) };
+  const previous = new Set(prev?.url === params.url ? prev.seen : []);
+  const seen = new Set;
+  for (const { id } of collected.entries) {
+    if (id.length > 300)
+      previous.delete(key(id.slice(0, 300)));
+    seen.add(key(id));
+  }
+  for (const id of previous)
+    seen.add(id);
+  const nextState = { version: 1, url: params.url, seen: [...seen].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? (collected.feedTitle || new URL(params.url).host), 80);
   if (collected.firstRun) {
     const lines = [
@@ -208,7 +223,8 @@ var ReleasesParams = z2.object({
 var ReleasesState = z2.object({
   version: z2.literal(1),
   repo: z2.string(),
-  seen: z2.array(z2.string()).max(MAX_REMEMBERED2)
+  seen: z2.array(z2.string()).max(MAX_REMEMBERED2),
+  boundary: z2.array(z2.string()).max(PAGE_SIZE).optional()
 });
 function parseReleases(data, includePrereleases) {
   if (!Array.isArray(data))
@@ -259,25 +275,32 @@ async function fetchPage(ctx, page) {
 async function collect2(ctx, prev) {
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
+  const previousPage = prev?.boundary ? new Set(prev.boundary) : before;
+  const boundary = [];
   const releases = [];
   const seen = new Set;
   let incomplete = true;
   for (let page = 1;page <= MAX_PAGES; page++) {
     const data = await fetchPage(ctx, page);
-    const batch = parseReleases(data, params.includePrereleases);
+    const batch = parseReleases(data, true);
     for (const release of batch) {
+      if (page === 1)
+        boundary.push(release.id);
+      if (release.prerelease && !params.includePrereleases)
+        continue;
       if (!seen.has(release.id))
         releases.push(release);
       seen.add(release.id);
     }
-    if (data.length < PAGE_SIZE || batch.some((r) => before?.has(r.id))) {
+    const legacyEmpty = !prev?.boundary && before?.size === 0 && !releases.length;
+    if (!before || legacyEmpty || data.length < PAGE_SIZE || batch.some((r) => previousPage?.has(r.id))) {
       incomplete = false;
       break;
     }
   }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
-  return { collected: { firstRun: before === null, releases, fresh }, coverageGaps };
+  return { collected: { firstRun: before === null, boundary, releases, fresh }, coverageGaps };
 }
 function firstLines(notes, max = 3) {
   return notes.split(/\r?\n/).map((line) => line.replace(/^[#>*\-\s]+/, "").trim()).filter(Boolean).slice(0, max);
@@ -285,7 +308,7 @@ function firstLines(notes, max = 3) {
 function renderReleases(ctx, collected, prev) {
   const { params, now, timeZone } = ctx;
   const remembered = [...collected.releases.map((r) => r.id), ...collected.firstRun ? [] : prev?.seen ?? []];
-  const nextState = { version: 1, repo: params.repo, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED2) };
+  const nextState = { version: 1, repo: params.repo, boundary: collected.boundary, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED2) };
   const name = mdText2(params.title ?? params.repo, 80);
   if (collected.firstRun) {
     const latest = collected.releases[0];

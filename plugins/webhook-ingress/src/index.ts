@@ -8,6 +8,7 @@ const RECENT_KEY = "recent";
 const DEDUP_KEY = "dedup";
 const MAX_ENDPOINTS = 50;
 const STORAGE_BUDGET = 56_000;
+const PENDING_LEASE_SEC = 120;
 
 interface Receipt {
   expires: number;
@@ -40,6 +41,10 @@ export interface WebhookDeliveryRecord {
   notified: boolean;
   deduplicated: boolean;
   preview: string;
+}
+
+function sameTarget(a: WebhookEndpoint, b: WebhookEndpoint): boolean {
+  return a.mode === b.mode && a.scopeKey === b.scopeKey && a.webhookTag === b.webhookTag;
 }
 
 const configSchema = z.object({
@@ -143,7 +148,7 @@ export default definePlugin({
       if (prev?.pending) return null;
       const receipt: Receipt = {
         attempt: randomBytes(12).toString("hex"),
-        expires: prev?.expires ?? Date.now() + (windowSec || 60) * 1000,
+        expires: Date.now() + Math.min(windowSec || PENDING_LEASE_SEC, PENDING_LEASE_SEC) * 1000,
         pending: true,
         goal: prev?.goal ?? false,
         notify: prev?.notify ?? false,
@@ -159,7 +164,7 @@ export default definePlugin({
       }
       if (bytes > STORAGE_BUDGET) return null;
       api.storage.set(DEDUP_KEY, map);
-      return receipt;
+      return { receipt, previousExpiry: prev?.expires };
     };
 
     // ---- inbound HTTP handler: /webhooks/plugin/webhook-ingress/<endpointId> ----
@@ -190,11 +195,13 @@ export default definePlugin({
         });
       }
 
-      if (loadEndpoints()[endpointId]?.secret !== endpoint.secret) return Response.json({ error: "Endpoint changed" }, { status: 409 });
+      const current = loadEndpoints()[endpointId];
+      if (!current || current.secret !== endpoint.secret || !sameTarget(current, endpoint)) return Response.json({ error: "Endpoint changed" }, { status: 409 });
       const formatted = formatWebhookPayload(new TextDecoder().decode(rawBody), req.headers.get("content-type") ?? "", endpoint.title);
       const key = `${endpointId}:${sha256Hex(rawBody)}`;
-      const receipt = reserve(key, endpoint.dedupWindowSec);
-      if (!receipt) return Response.json({ error: "Delivery busy" }, { status: 503 });
+      const reservation = reserve(key, endpoint.dedupWindowSec);
+      if (!reservation) return Response.json({ error: "Delivery busy" }, { status: 503 });
+      const { receipt, previousExpiry } = reservation;
       const goal = endpoint.mode !== "notify" && !receipt.goal;
       const notify = endpoint.mode !== "goal" && !receipt.notify;
       const deduplicated = !goal && !notify;
@@ -215,7 +222,7 @@ export default definePlugin({
           const partial = endpoint.mode === "both" && receipt.goal && !receipt.notify;
           const ttl = partial ? endpoint.dedupWindowSec || 60 : endpoint.dedupWindowSec;
           if (!ttl || (!receipt.goal && !receipt.notify)) delete map[key];
-          else map[key] = { ...receipt, pending: false, expires: deduplicated ? receipt.expires : Date.now() + ttl * 1000 };
+          else map[key] = { ...receipt, pending: false, expires: deduplicated ? previousExpiry! : Date.now() + ttl * 1000 };
           api.storage.set(DEDUP_KEY, map);
         }
       }
@@ -289,7 +296,7 @@ export default definePlugin({
           dedupWindowSec: args.dedupWindowSec ?? existing?.dedupWindowSec ?? api.config.defaultDedupSec,
           createdAt: existing?.createdAt ?? Date.now(),
         };
-        if (!existing) api.storage.set(DEDUP_KEY, receipts(args.id));
+        if (!existing || !sameTarget(existing, next)) api.storage.set(DEDUP_KEY, receipts(args.id));
         endpoints[args.id] = next;
         saveEndpoints(endpoints);
 

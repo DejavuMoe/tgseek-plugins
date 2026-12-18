@@ -486,7 +486,7 @@ class NotionClient {
   signal;
   options;
   nextAt = 0;
-  deadline = Date.now() + 10 * 60000;
+  deadline = Date.now() + 10 * 60000 - 45000;
   requests = 0;
   constructor(http, secret, signal, options) {
     this.http = http;
@@ -668,11 +668,12 @@ ${rendered.markdown}` : rendered.markdown,
 // plugins/kb-sync/src/web.ts
 import { sha256Hex as sha256Hex4, z as z3 } from "@tgseek/sdk";
 
-// plugins/feed-watch/src/xml.ts
+// lib/xml.ts
 function xmlRoot(xml, visitSitemap) {
-  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/y;
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\s[^\[>]*(?:\[[\s\S]*?\]\s*)?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\p{L}\p{N}_:.-]+)((?:\s+[\p{L}\p{N}_:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/uy;
   const stack = [];
   let root = "";
+  let doctype = false;
   const invalid = () => {
     throw new Error("Invalid or incomplete XML");
   };
@@ -685,6 +686,12 @@ function xmlRoot(xml, visitSitemap) {
     if (!name) {
       if (raw.startsWith("<!--") || raw.startsWith("<?"))
         continue;
+      if (raw.startsWith("<!DOCTYPE")) {
+        if (root || doctype)
+          invalid();
+        doctype = true;
+        continue;
+      }
       if (raw.trim() && (!stack.length || visitSitemap && stack.length <= 2))
         invalid();
       continue;
@@ -748,6 +755,7 @@ function withSuffix(path, suffix) {
 }
 function parseSitemap(xml) {
   const locations = [];
+  let complete = true;
   let entry;
   let loc;
   const root = xmlRoot(xml, (name, depth, body) => {
@@ -758,24 +766,25 @@ function parseSitemap(xml) {
     if (depth === 2 && name === "loc") {
       const value = body.trim();
       const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(value);
-      if (loc || !cdata && value.includes("<"))
+      if (loc !== undefined || !cdata && value.includes("<"))
         throw new Error("Invalid sitemap location");
       loc = (cdata ? cdata[1] : decodeEntities(value)).trim();
-      if (!/^https?:\/\//i.test(loc) || /\s/.test(loc) || !normalize(loc))
-        throw new Error("Invalid sitemap URL");
     }
     if (depth === 1) {
-      if (!loc || entry && name !== entry)
+      if (loc === undefined || entry && name !== entry)
         throw new Error("Invalid sitemap entry");
       entry = name;
-      locations.push(loc);
+      if (/^https?:\/\//i.test(loc) && !/\s/.test(loc) && normalize(loc))
+        locations.push(loc);
+      else
+        complete = false;
       loc = undefined;
     }
   });
   const index = root === "sitemapindex";
   if (!index && root !== "urlset" || entry && entry !== (index ? "sitemap" : "url"))
     throw new Error("Invalid sitemap");
-  return { index, locations };
+  return { index, locations, complete };
 }
 function looksLikeHtml(text) {
   const head = text.slice(0, 4096).replace(/^\uFEFF/, "").trimStart().toLowerCase();
@@ -837,7 +846,10 @@ async function fetchWeb(source, ctx) {
         fail("sitemap", address, "redirected to another host");
         return null;
       }
-      return parseSitemap(res.text);
+      const map = parseSitemap(res.text);
+      if (!map.complete)
+        fail("sitemap entry", address, "invalid location URL");
+      return map;
     } catch (err) {
       fail("sitemap", address, errorMessage(err));
       return null;
@@ -883,6 +895,7 @@ async function fetchWeb(source, ctx) {
     const key = pathKey(webDocPath(url) ?? "");
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
+  candidates.sort((a, b) => a.href < b.href ? -1 : a.href > b.href ? 1 : 0);
   const window = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
   const outcomes = await mapPool(window, PARALLEL2, signal, async (url) => {
     let path = webDocPath(url);

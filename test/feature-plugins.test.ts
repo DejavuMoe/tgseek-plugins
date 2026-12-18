@@ -4,7 +4,7 @@ import { httpJsonWatch } from "../plugins/http-json-watch/src/template.ts";
 import { githubSecurityWatch } from "../plugins/github-watch/src/template.ts";
 import { parseFeed, rssWatch } from "../plugins/rss-watch/src/index.ts";
 import { parseReleases, releaseWatch } from "../plugins/release-watch/src/index.ts";
-import { PlaybookAbortError } from "./sdk-mock.ts";
+import { PlaybookAbortError, sdk } from "./sdk-mock.ts";
 
 const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog &amp; News</title>
 <item><title><![CDATA[First <b>post</b>]]></title><link>https://example.com/1</link><guid>id-1</guid><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item>
@@ -20,6 +20,13 @@ function playbookCtx(params: Record<string, unknown>, http: Record<string, unkno
 }
 
 describe("rss-watch", () => {
+  test("RSS 0.91 accepts a DOCTYPE and Unicode names without resolving entities", () => {
+    const feed = parseFeed('<!DOCTYPE rss PUBLIC "-//Netscape Communications//DTD RSS 0.91//EN" "http://example.org/rss.dtd">' +
+      '<rss version="0.91"><channel><描述 语言="中文"/><item><title><重点>新闻</重点> &external;</title></item></channel></rss>');
+    expect(feed.entries[0]?.title).toBe("新闻 &external;");
+    expect(() => parseFeed("<rss><!DOCTYPE rss></rss>")).toThrow();
+  });
+
   test("parses RSS 2.0 and Atom; unsafe links are dropped", () => {
     const rss = parseFeed(RSS);
     expect(rss.title).toBe("Blog & News");
@@ -136,16 +143,49 @@ test("OP-25 unsupported confirmations remain eligible for review", async () => {
 });
 
 for (const book of [releaseWatch, releasesPlaybook]) {
-  test("OP-26 " + book.id + " paginates past prereleases and reports exhaustion", async () => {
+  test("OP-26 " + book.id + " baselines one page and reports exhaustion only on later runs", async () => {
     const params = book.paramsSchema.parse({ repo: "org/app" });
-    const full = Array.from({ length: 20 }, (_, id) => ({ id, tag_name: String(id), prerelease: true }));
-    let endless = false;
-    const ctx = playbookCtx(params, { getJson: async (url: string) => ({
-      ok: true, data: !endless && new URL(url).searchParams.get("page") === "2" ? [{ tag_name: "stable" }] : full,
-    }) });
-    expect((await book.collect(ctx as any, null)).collected.releases[0]?.tag).toBe("stable");
-    endless = true;
-    expect((await book.collect(ctx as any, null)).coverageGaps?.length).toBeGreaterThan(0);
+    const releases = Array.from({ length: 220 }, (_, id) => ({ id, tag_name: String(id), prerelease: false }));
+    const calls: number[] = [];
+    const ctx = playbookCtx(params, { getJson: async (url: string) => {
+      const page = Number(new URL(url).searchParams.get("page") ?? 1);
+      calls.push(page);
+      return { ok: true, data: releases.slice((page - 1) * 20, page * 20) };
+    } });
+    const baseline = async () => {
+      calls.length = 0;
+      const first = await book.collect(ctx as any, null);
+      expect(calls).toEqual([1]);
+      expect(first.coverageGaps).toEqual([]);
+      const report = await (book.render as any)(ctx, { collected: first.collected, prevState: null });
+      expect(report.outcome).toBe("deliver");
+      return book.stateSchema.parse(report.nextState);
+    };
+    const stable = await baseline();
+    expect(stable.seen).toHaveLength(20);
+    calls.length = 0;
+    const exhausted = await book.collect(ctx as any, { ...stable, boundary: ["old"], seen: ["old"] });
+    expect(calls).toHaveLength(10);
+    expect(exhausted.coverageGaps).toHaveLength(1);
+
+    for (const release of releases) release.prerelease = true;
+    const prereleases = await baseline();
+    expect(prereleases.seen).toEqual([]);
+    calls.length = 0;
+    const quiet = await book.collect(ctx as any, prereleases);
+    expect(calls).toEqual([1]);
+    expect(quiet.coverageGaps).toEqual([]);
+    expect(quiet.collected.fresh).toEqual([]);
+    const legacy = await book.collect(ctx as any, { version: 1, repo: params.repo, seen: [] });
+    expect(legacy.coverageGaps).toEqual([]);
+    expect(prereleases.boundary).toEqual(legacy.collected.boundary);
+    releases[0]!.prerelease = false;
+    releases.unshift(...releases.slice(200));
+    calls.length = 0;
+    const promoted = await book.collect(ctx as any, prereleases);
+    expect(calls).toEqual([1, 2]);
+    expect(promoted.coverageGaps).toEqual([]);
+    expect(promoted.collected.fresh.map(r => r.id)).toEqual(["0"]);
     ctx.http.getJson = async () => ({ ok: true, data: {} });
     await expect(book.collect(ctx as any, null)).rejects.toThrow();
   });
@@ -155,6 +195,19 @@ for (const book of [rssWatch, feedPlaybook]) {
   const params = book.paramsSchema.parse({ url: "https://x.test" });
   const feed = (ids: string[]) => "<rss><channel>" + ids.map(id => "<item><guid>" + id + "</guid></item>").join("") + "</channel></rss>";
   const context = (text: string) => playbookCtx(params, { getText: async () => ({ ok: true, text }) }) as any;
+
+  test("OP-27 " + book.id + " migrates clipped GUIDs without re-announcing them", async () => {
+    const prefix = "a".repeat(300);
+    const digest = (id: string) => sdk.sha256Hex(id).slice(0, 24);
+    const prevState = { version: 1 as const, url: params.url, seen: [digest(prefix)] };
+    const ctx = context(feed([prefix + "1"]));
+    const { collected } = await book.collect(ctx, prevState);
+    expect(collected.fresh).toEqual([]);
+    const { nextState } = await (book.render as any)(ctx, { collected, prevState });
+    expect(nextState.seen).toEqual([digest(prefix + "1")]);
+    const next = await book.collect(context(feed([prefix + "1", prefix + "2"])), nextState);
+    expect(next.collected.fresh.map(e => e.id)).toEqual([prefix + "2"]);
+  });
 
   test("OP-27 " + book.id + " distinct long GUIDs and repeated entries", async () => {
     const long = "a".repeat(301);

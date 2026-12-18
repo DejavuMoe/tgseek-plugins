@@ -206,9 +206,33 @@ describe("kb-sync: web", () => {
   }
 
   test("parses sitemaps and sitemap indexes", () => {
-    expect(parseSitemap(SITEMAP_INDEX)).toEqual({ index: true, locations: ["https://docs.example.com/sitemap-docs.xml", "https://evil.example.net/sitemap.xml"] });
+    expect(parseSitemap(SITEMAP_INDEX)).toEqual({ index: true, complete: true, locations: ["https://docs.example.com/sitemap-docs.xml", "https://evil.example.net/sitemap.xml"] });
     expect(parseSitemap("<urlset><url><loc><![CDATA[ https://a.example/x?a=1&b=2 ]]></loc></url><url><loc>https://a.example/y?a=1&amp;b=2</loc></url></urlset>"))
-      .toEqual({ index: false, locations: ["https://a.example/x?a=1&b=2", "https://a.example/y?a=1&b=2"] });
+      .toEqual({ index: false, complete: true, locations: ["https://a.example/x?a=1&b=2", "https://a.example/y?a=1&b=2"] });
+    expect(parseSitemap("<!DOCTYPE urlset [<!ELEMENT urlset ANY>]><urlset/>").complete).toBe(true);
+    expect(() => parseSitemap("<urlset><url><loc>bad</loc></url><sitemap><loc>https://x.test</loc></sitemap></urlset>")).toThrow();
+  });
+
+  test("invalid locations leave valid pages refreshable without pruning", async () => {
+    const a = "https://docs.example.com/a", b = "https://docs.example.com/b";
+    const source = importer.sourceSchema.parse({ sitemap: "https://docs.example.com/sitemap.xml" });
+    for (const bad of ["https://docs.example.com/a b", "ftp://docs.example.com/file"]) {
+      const f = site({ [a]: { text: "<html>A</html>" }, [b]: { text: "<html>B</html>" } }, [a, bad, b]);
+      const previous = new Map([["docs.example.com/old", "keep"]]);
+      const result = await importer.fetch(source, f.ctx(previous));
+      expect(result.complete).toBe(false);
+      expect(result.documents.map(d => d.sourceUrl)).toEqual([a, b]);
+      expect(commit(previous, result).get("docs.example.com/old")).toBe("keep");
+    }
+  });
+
+  test("sitemap rotation remains stable when entries change order", async () => {
+    const urls = ["https://docs.example.com/b", "https://docs.example.com/a"];
+    const f = site(Object.fromEntries(urls.map(url => [url, { text: "<html>ok</html>" }])), urls);
+    const source = importer.sourceSchema.parse({ sitemap: "https://docs.example.com/sitemap.xml", maxPages: 1 });
+    expect((await importer.fetch(source, f.ctx())).documents[0]?.path).toBe("docs.example.com/a");
+    urls.reverse();
+    expect((await importer.fetch(source, f.ctx())).documents[0]?.path).toBe("docs.example.com/b");
   });
 
   test("page paths are stable, unique per address and accepted by the core", () => {
@@ -251,9 +275,9 @@ describe("kb-sync: web", () => {
     const result = await importer.fetch(source, f.ctx());
     expect(result.complete).toBe(true);
     expect(result.documents.map((d) => [d.path, d.title, d.format, d.sourceUrl])).toEqual([
-      ["docs.example.com/start", "Start & more", "html", "https://docs.example.com/start"],
       ["docs.example.com/docs/a", "A", "html", "https://docs.example.com/docs/a"],
       [webDocPath(new URL("https://docs.example.com/docs/b?x=1&y=2"))!, "B", "html", "https://docs.example.com/docs/b?x=1&y=2"],
+      ["docs.example.com/start", "Start & more", "html", "https://docs.example.com/start"],
     ]);
     // Never requested: the foreign child sitemap, the foreign page, the page outside the prefix.
     const hosts = new Set(f.calls.map((c) => new URL(c.url).host));
@@ -938,15 +962,15 @@ describe("inventory integrity", () => {
   });
 
   test("OP-53 stop on Retry-After outside run deadline", async () => {
-    for (const after of [new Date(Date.now() + 3600000).toUTCString(), "3600"]) {
-      let first = true;
+    for (const after of [new Date(Date.now() + 3600000).toUTCString(), "570"]) {
       const f = fake(url => {
-        if (!first) return { body: url.pathname.includes("/pages/") ? {} : { results: [] } };
-        first = false;
+        if (url.pathname.includes("aaaaaaaa")) return { body: url.pathname.includes("/pages/") ? {} : { results: [] } };
         return { status: 429, headers: { "retry-after": after } };
       });
-      expect((await notion.fetch(source, f.ctx())).complete).toBe(false);
-      expect(f.calls).toHaveLength(1);
+      const result = await notion.fetch({ ...source, pages: [root, "b".repeat(32)] }, f.ctx());
+      expect(result.complete).toBe(false);
+      expect(result.documents.map(d => d.path)).toEqual([root]);
+      expect(f.calls).toHaveLength(3);
     }
   });
 });

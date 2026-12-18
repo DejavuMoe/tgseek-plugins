@@ -2,11 +2,12 @@
 // plugins/rss-watch/src/index.ts
 import { definePlaybook as definePlaybook2, definePlugin, z as z2 } from "@tgseek/sdk";
 
-// plugins/feed-watch/src/xml.ts
+// lib/xml.ts
 function xmlRoot(xml, visitSitemap) {
-  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/y;
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\s[^\[>]*(?:\[[\s\S]*?\]\s*)?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\p{L}\p{N}_:.-]+)((?:\s+[\p{L}\p{N}_:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/uy;
   const stack = [];
   let root = "";
+  let doctype = false;
   const invalid = () => {
     throw new Error("Invalid or incomplete XML");
   };
@@ -19,6 +20,12 @@ function xmlRoot(xml, visitSitemap) {
     if (!name) {
       if (raw.startsWith("<!--") || raw.startsWith("<?"))
         continue;
+      if (raw.startsWith("<!DOCTYPE")) {
+        if (root || doctype)
+          invalid();
+        doctype = true;
+        continue;
+      }
       if (raw.trim() && (!stack.length || visitSitemap && stack.length <= 2))
         invalid();
       continue;
@@ -73,7 +80,7 @@ function textOf(fragment) {
   if (!fragment)
     return "";
   const raw = fragment.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
-  return decodeEntities(raw.replace(/<[a-zA-Z/!][^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+  return decodeEntities(raw.replace(/<[\p{L}_:/!][^>]*>/gu, " ")).replace(/\s+/g, " ").trim();
 }
 function tag(block, name) {
   const re = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, "i");
@@ -139,19 +146,27 @@ async function collect(ctx, prev) {
   const parsed = parseFeed(res.text);
   const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
-  const fresh = before ? feed.entries.filter((e) => !before.has(key(e))) : [];
+  const fresh = before ? feed.entries.filter(({ id }) => !before.has(key(id)) && (id.length <= 300 || !before.has(key(id.slice(0, 300))))) : [];
   return {
     collected: { firstRun: before === null, feedTitle: feed.title, entries: feed.entries, fresh },
     coverageGaps: []
   };
 }
-function key(entry) {
-  return sha256Hex(entry.id).slice(0, 24);
+function key(id) {
+  return sha256Hex(id).slice(0, 24);
 }
 function renderFeed(ctx, collected, prev) {
   const { params, now, timeZone } = ctx;
-  const seen = [...collected.entries.map(key), ...prev && prev.url === params.url ? prev.seen : []];
-  const nextState = { version: 1, url: params.url, seen: [...new Set(seen)].slice(0, MAX_REMEMBERED) };
+  const previous = new Set(prev?.url === params.url ? prev.seen : []);
+  const seen = new Set;
+  for (const { id } of collected.entries) {
+    if (id.length > 300)
+      previous.delete(key(id.slice(0, 300)));
+    seen.add(key(id));
+  }
+  for (const id of previous)
+    seen.add(id);
+  const nextState = { version: 1, url: params.url, seen: [...seen].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? (collected.feedTitle || new URL(params.url).host), 80);
   if (collected.firstRun) {
     const lines = [
