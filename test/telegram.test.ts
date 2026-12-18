@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test, vi } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ChannelFormatError, PluginToolError } from "./sdk-mock.ts";
-import { harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { harness, tick, until, type Harness, type RecordedCall } from "./harness.ts";
 import plugin, {
   createTelegramInstance,
   escapeHtml,
@@ -413,21 +413,32 @@ describe("polling", () => {
     await adapter.stop();
   });
 
-  test("once polling works again after a failure, the status says connected again", async () => {
+  test("polling recovery restores the connected status and group privacy hint", async () => {
     let polls = 0;
+    const pending = Promise.withResolvers<void>();
     const { h, adapter } = setup({}, {
+      getMe: () => ({ ok: true, result: { ...ME, can_read_all_group_messages: false } }),
       getUpdates: async () => {
         if (++polls === 1) throw new Error("bad gateway");
-        await Bun.sleep(30);
+        if (polls > 2) await pending.promise;
         return { ok: true, result: [] };
       },
     });
-    await adapter.start(async () => undefined);
-    await until(() => h.statuses.length >= 3, 8_000);
-    expect(h.statuses.map((s) => s.state)).toEqual(["connected", "reconnecting", "connected"]);
-    expect(h.statuses[2]).toEqual(h.statuses[0]!);
-    await adapter.stop();
-  }, 10_000);
+    vi.useFakeTimers();
+    try {
+      await adapter.start(async () => undefined);
+      await tick();
+      vi.advanceTimersToNextTimer();
+      await tick();
+      expect(h.statuses.map((s) => s.state)).toEqual(["connected", "reconnecting", "connected"]);
+      expect(h.statuses[2]).toEqual(h.statuses[0]!);
+      expect(h.statuses[2]).toMatchObject({ problems: [{ code: "group_privacy" }] });
+    } finally {
+      pending.resolve();
+      await adapter.stop();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("outbound", () => {

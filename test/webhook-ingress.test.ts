@@ -9,7 +9,7 @@ function createHarness(config: Record<string, unknown> = {}) {
   const tools = new Map<string, any>();
   let webhookHandler: ((req: Request) => Response | Promise<Response>) | undefined;
   const sentMarkdown: Array<{ scopeKey: string; markdown: string }> = [];
-  const failing = { next: false };
+  const failing = { next: false, started: Promise.withResolvers<void>(), wait: Promise.resolve() };
   const emittedGoals: Array<{ tag: string; context: string }> = [];
 
   const parsedConfig = plugin.configSchema!.parse(config);
@@ -31,6 +31,8 @@ function createHarness(config: Record<string, unknown> = {}) {
       async sendMarkdown(scopeKey: string, markdown: string) {
         if (failing.next) {
           failing.next = false;
+          failing.started.resolve();
+          await failing.wait;
           throw new Error("channel not connected");
         }
         sentMarkdown.push({ scopeKey, markdown });
@@ -186,6 +188,25 @@ describe("webhook-ingress plugin", () => {
     expect(sentMarkdown).toHaveLength(1);
     // Once it was delivered, the same body is a duplicate again.
     expect(await (await post()).json()).toMatchObject({ notified: false, deduplicated: true });
+  });
+
+  test("a late failure does not erase the dedup record for a newer delivery", async () => {
+    const { tools, webhookHandler, ownerCtx, failing, sentMarkdown } = createHarness({ defaultDedupSec: 60 });
+    const create = tools.get("webhook_create");
+    const created = await create.execute(create.schema.parse({ id: "alerts", mode: "notify" }), ownerCtx);
+    const post = (body: string) => webhookHandler()(new Request("http://127.0.0.1/webhooks/plugin/webhook-ingress/alerts", {
+      method: "POST", headers: { authorization: `Bearer ${created.secret}` }, body,
+    }));
+    const first = Promise.withResolvers<void>();
+    failing.next = true;
+    failing.wait = first.promise;
+    const early = post("down");
+    await failing.started.promise;
+    expect(await (await post("up")).json()).toMatchObject({ notified: true });
+    first.resolve();
+    await expect(early).rejects.toThrow("channel not connected");
+    expect(await (await post("up")).json()).toMatchObject({ deduplicated: true });
+    expect(sentMarkdown).toHaveLength(1);
   });
 
   test("supports hmac-sha256 signature authentication and goal-only mode", async () => {

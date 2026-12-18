@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, test, vi } from "bun:test";
 import { DraftPreviews, MAX_REACTION_CHARS, MAX_REACTIONS, openSocket, reactionList, type ChannelWebSocketLike } from "../lib/common.ts";
 import { FakeSocket } from "./harness.ts";
 
@@ -42,18 +42,23 @@ test("adopting a preview waits for its in-flight edit", async () => {
   await update;
 });
 
-test("a preview that is still edited is not swept as abandoned; one left alone is", async () => {
+test("a preview that is still edited is not swept as abandoned; one left alone is", () => {
   const orphans: string[] = [];
   const previews = new DraftPreviews(0, async (_chat, preview) => void orphans.push(preview.messageId), 120);
-  previews.put("c", undefined, { messageId: "m1", draftId: 1, lastEditAt: Date.now(), lastText: "a" });
-  for (let i = 0; i < 4; i++) {
-    await Bun.sleep(60);
+  vi.useFakeTimers();
+  try {
+    previews.put("c", undefined, { messageId: "m1", draftId: 1, lastEditAt: Date.now(), lastText: "a" });
+    for (let i = 0; i < 4; i++) {
+      vi.advanceTimersByTime(60);
+      previews.touch("c");
+    }
+    expect(orphans).toEqual([]);
+    expect(previews.get("c")?.messageId).toBe("m1");
+    vi.advanceTimersByTime(120);
+    expect(orphans).toEqual(["m1"]);
     previews.touch("c");
+    expect(previews.get("c")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
   }
-  expect(orphans).toEqual([]);
-  expect(previews.get("c")?.messageId).toBe("m1");
-  await Bun.sleep(200);
-  expect(orphans).toEqual(["m1"]);
-  previews.touch("c");
-  expect(previews.get("c")).toBeUndefined();
 });

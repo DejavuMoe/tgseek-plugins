@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { checkDraftPreviews, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createSlackInstance, decodeSlackText, textAfterMention as slackAfterMention, SlackConfig, verifySlackSignature, type SlackModeration } from "../plugins/channel-slack/src/index.ts";
 import { hmacHex } from "../lib/common.ts";
 import { toSlackMrkdwn } from "../lib/markdown.ts";
@@ -212,6 +212,14 @@ describe("outbound", () => {
   test("draft flushes the newest frame at the deadline and cancels on final, abort or stop", async () => {
     const { h, adapter } = setup();
     await checkDraftPreviews(adapter, "C1", 1200, () => h.callsTo("chat.update").map((c) => c.body.text));
+  });
+
+  test("a streaming preview expires two minutes after its last edit", async () => {
+    const { h, adapter } = setup();
+    const deleted = await checkPreviewExpiry(adapter, "C1", () => h.callsTo("chat.delete"));
+    expect(h.callsTo("chat.postMessage")).toHaveLength(1);
+    expect(deleted.body).toMatchObject({ channel: "C1", ts: "1001.0001" });
+    expect(h.callsTo("chat.update").map((c) => c.body.ts)).toEqual([deleted.body.ts, deleted.body.ts]);
   });
 
   test("streaming preview via chat.update and adoption by the final message", async () => {

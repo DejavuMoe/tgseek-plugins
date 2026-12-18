@@ -5,10 +5,34 @@
 import { expect, vi } from "bun:test";
 import type { ChannelAdapter, ChannelInstanceContext } from "@tgseek/sdk";
 
+// Capture the real scheduler before tests install fake timers.
+const immediate = setImmediate;
+export const tick = () => new Promise<void>((resolve) => immediate(resolve));
+
+export async function checkPreviewExpiry(adapter: ChannelAdapter, chatId: string, deletions: () => RecordedCall[]) {
+  vi.useFakeTimers({ now: 0 });
+  try {
+    const draft = (text: string) => adapter.streamPort!.sendDraft(chatId, 1, { text, format: "markdown" });
+    await draft("A");
+    vi.advanceTimersByTime(90_000);
+    await draft("AB");
+    vi.advanceTimersByTime(60_000); // Past the first frame's two-minute deadline.
+    await tick();
+    expect(deletions()).toHaveLength(0);
+    await draft("ABC");
+    vi.advanceTimersByTime(119_999);
+    await tick();
+    expect(deletions()).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    await tick();
+    expect(deletions()).toHaveLength(1);
+    return deletions()[0]!;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 export async function checkDraftPreviews(adapter: ChannelAdapter, chatId: string, interval: number, edits: () => string[]) {
-  // Drain the mocked HTTP promises without advancing the virtual clock.
-  const immediate = setImmediate;
-  const tick = () => new Promise<void>((resolve) => immediate(resolve));
   vi.useFakeTimers({ now: 0 });
   try {
     const draft = (text: string, signal?: AbortSignal) =>

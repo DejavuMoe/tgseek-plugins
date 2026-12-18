@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ChannelToolResult, PluginToolError } from "./sdk-mock.ts";
-import { checkDraftPreviews, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { DiscordRest } from "../plugins/channel-discord/src/rest.ts";
 import { createDiscordInstance, DiscordConfig, verifyInteraction, type DiscordModeration } from "../plugins/channel-discord/src/index.ts";
 import { toHex } from "../lib/common.ts";
 import { textAfterMention as discordAfterMention } from "../plugins/channel-discord/src/normalize.ts";
@@ -234,6 +235,23 @@ describe("gateway", () => {
 });
 
 describe("outbound", () => {
+  test("a long 429 reports Discord's error without retrying or reading the body twice", async () => {
+    const { h } = setup({}, {
+      "GET /gateway/bot": () => Response.json({ retry_after: 60, code: 20028, message: "Rate limited" }, { status: 429 }),
+    });
+    await expect(new DiscordRest(h.ctx.http, TOKEN).get("/gateway/bot")).rejects.toMatchObject({
+      name: "DiscordApiError", status: 429, code: 20028, description: "Rate limited",
+    });
+    expect(h.callsTo("/gateway/bot")).toHaveLength(1);
+  });
+
+  test("a streaming preview expires two minutes after its last edit", async () => {
+    const { h, adapter } = setup();
+    const deleted = await checkPreviewExpiry(adapter, CHANNEL, () => h.calls.filter((c) => c.method === "DELETE"));
+    expect(h.callsTo(`/channels/${CHANNEL}/messages`)).toHaveLength(1);
+    expect(h.callsTo(deleted.url.pathname).map((c) => c.method)).toEqual(["PATCH", "PATCH", "DELETE"]);
+  });
+
   test("send: reply, buttons (url + custom_id alias), silent", async () => {
     const { h, adapter } = setup();
     const long = `act:${"z".repeat(120)}`;

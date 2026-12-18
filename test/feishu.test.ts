@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { buildCard, createFeishuInstance, FeishuConfig, feishuReactionEmoji, parseContent, textAfterMention as feishuAfterMention, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
 import { decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf } from "../plugins/channel-feishu/src/frame.ts";
@@ -297,6 +297,14 @@ describe("outbound", () => {
     expect(JSON.parse(final.body.card.data).body.elements[0].content).toBe("final");
   });
 
+  test("the sweep keeps an active CardKit preview and deletes it after two idle minutes", async () => {
+    const { h, adapter } = setup();
+    const deleted = await checkPreviewExpiry(adapter, "oc_group", () => h.calls.filter((c) => c.method === "DELETE"));
+    expect(h.callsTo("/open-apis/im/v1/messages")).toHaveLength(1);
+    expect(h.callsTo("/cards/card_1/elements/md/content").map((c) => c.body.content)).toEqual(["AB", "ABC"]);
+    expect(deleted.url.pathname).toBe("/open-apis/im/v1/messages/om_1");
+  });
+
   test("without CardKit the draft falls back to card edits", async () => {
     const { h, adapter } = setup({}, { "POST /open-apis/cardkit/v1/cards": () => ({ code: 99991672, msg: "no permission" }) });
     await adapter.streamPort!.sendDraft("oc_group", 1, { text: "a", format: "markdown" });
@@ -307,8 +315,8 @@ describe("outbound", () => {
 
   test("helpers", () => {
     // Ten mentions or more: "@_user_1" must not eat the beginning of "@_user_10".
-    const many = Array.from({ length: 11 }, (_, i) => ({ key: `@_user_${i + 1}`, name: `N${i + 1}` }));
-    expect(parseContent("text", JSON.stringify({ text: "@_user_1 @_user_10 @_user_11" }), many as any).text).toBe("@N1 @N10 @N11");
+    const many = Array.from({ length: 11 }, (_, i) => ({ key: `@_user_${i + 1}`, name: `N${i + 1}!` }));
+    expect(parseContent("text", JSON.stringify({ text: "@_user_1 @_user_10 @_user_11" }), many as any).text).toBe("@N1! @N10! @N11!");
     expect(parseContent("post", JSON.stringify({ zh_cn: { title: "T", content: [[{ tag: "text", text: "a " }, { tag: "a", text: "l", href: "https://x" }], [{ tag: "img", image_key: "k" }]] } })))
       .toEqual({ text: "T\na l (https://x)\n[图片]", imageKeys: ["k"], files: [] });
     expect(toFeishuMarkdown("`_x_` _y_")).toBe("`_x_` *y*");
