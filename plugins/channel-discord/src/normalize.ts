@@ -51,9 +51,9 @@ export function placeOf(channelId: string, ctx: Pick<DiscordNormalizeContext, "c
 /** Discord's "voice message" attachment flag. */
 const IS_VOICE_MESSAGE = 1 << 13;
 
-function kindOf(a: DAttachment): InboundAttachmentKind {
+function kindOf(a: DAttachment, flags = 0): InboundAttachmentKind {
   const type = a.content_type ?? "";
-  if (((a.flags ?? 0) & IS_VOICE_MESSAGE) !== 0) return "voice";
+  if (((a.flags ?? 0) & IS_VOICE_MESSAGE) !== 0 || ((flags & IS_VOICE_MESSAGE) !== 0 && type.startsWith("audio/"))) return "voice";
   if (type === "image/gif") return "animation";
   if (type.startsWith("audio/")) return "audio";
   if (type.startsWith("video/")) return "video";
@@ -68,12 +68,12 @@ function stickerUrl(sticker: { id: string; format_type?: number }): string | und
 }
 
 /** Non-image attachments and stickers as lazy loaders; images travel as `images`. */
-export function attachmentsOf(atts: DAttachment[] | undefined, stickers: DMessage["sticker_items"], ctx: Pick<DiscordNormalizeContext, "file">): InboundAttachment[] {
+export function attachmentsOf(atts: DAttachment[] | undefined, stickers: DMessage["sticker_items"], ctx: Pick<DiscordNormalizeContext, "file">, flags = 0): InboundAttachment[] {
   const out: InboundAttachment[] = [];
   for (const a of atts ?? []) {
     if (isImage(a) && a.content_type !== "image/gif") continue;
     out.push(ctx.file(a.url, {
-      kind: kindOf(a),
+      kind: kindOf(a, flags),
       filename: a.filename,
       size: a.size,
       ...(a.content_type ? { mime: a.content_type } : {}),
@@ -93,11 +93,11 @@ export function imageAttachments(atts: DAttachment[] | undefined): DAttachment[]
   return (atts ?? []).filter((a) => isImage(a) && a.content_type !== "image/gif");
 }
 
-function placeholder(msg: Pick<DMessage, "attachments" | "sticker_items">): string {
+function placeholder(msg: Pick<DMessage, "attachments" | "sticker_items" | "flags">): string {
   const atts = msg.attachments ?? [];
   if (atts.length) {
     if (atts.every((a) => a.content_type?.startsWith("image/"))) return "[图片]";
-    if (atts.length === 1 && ((atts[0]!.flags ?? 0) & IS_VOICE_MESSAGE) !== 0) return "[语音]";
+    if (atts.length === 1 && kindOf(atts[0]!, msg.flags) === "voice") return "[语音]";
     return `[文件 ${atts.map((a) => a.filename).join(", ")}]`;
   }
   if (msg.sticker_items?.length) return `[贴纸 ${msg.sticker_items[0]!.name}]`;
@@ -108,7 +108,7 @@ function replyOf(msg: DMessage, ctx: DiscordNormalizeContext): InboundReplyTarge
   const ref = msg.referenced_message;
   if (!ref || (msg.message_reference?.type ?? 0) !== 0) return undefined;
   const images = imageAttachments(ref.attachments).map(ctx.image);
-  const attachments = attachmentsOf(ref.attachments, ref.sticker_items, ctx);
+  const attachments = attachmentsOf(ref.attachments, ref.sticker_items, ctx, ref.flags);
   return {
     messageId: ref.id,
     sender: senderOf(ref.author, ref.member?.nick, Boolean(ref.webhook_id)),
@@ -145,14 +145,15 @@ export function normalizeMessage(msg: DMessage, ctx: DiscordNormalizeContext, ed
   const forwarded = msg.message_reference?.type === 1 ? msg.message_snapshots?.[0]?.message : undefined;
   const content = msg.content || forwarded?.content || "";
   const atts = msg.attachments?.length ? msg.attachments : (forwarded?.attachments ?? []);
-  const text = content || placeholder({ attachments: atts, sticker_items: msg.sticker_items });
+  const flags = msg.attachments?.length ? msg.flags : forwarded?.flags;
+  const text = content || placeholder({ flags, attachments: atts, sticker_items: msg.sticker_items });
   if (!text) return null;
   const dm = !msg.guild_id && ctx.channel(msg.channel_id)?.type !== 3;
   const place = dm
     ? { chatId: msg.author.id, chatType: "private" as const, title: displayName(msg.author) }
     : placeOf(msg.channel_id, ctx, msg.guild_id);
   const images = imageAttachments(atts).map(ctx.image);
-  const attachments = attachmentsOf(atts, msg.sticker_items, ctx);
+  const attachments = attachmentsOf(atts, msg.sticker_items, ctx, flags);
   const replyTo = replyOf(msg, ctx);
   const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
   const afterMention = mentionsSelf ? textAfterMention(msg.content, ctx.selfId) : undefined;

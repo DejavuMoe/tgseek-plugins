@@ -34,6 +34,35 @@ export function backoffMs(attempt: number, maxMs = 60_000): number {
   return Math.round(base / 2 + Math.random() * (base / 2));
 }
 
+/** Short-lived connections count as failures even when the handshake succeeded. */
+export class ReconnectBackoff {
+  private attempt = 0;
+  next(connectedAt: number | undefined, now = Date.now(), cap = 60_000, minimum = 0): number {
+    if (connectedAt !== undefined && now - connectedAt >= 60_000) this.attempt = 0;
+    const attempt = this.attempt++;
+    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+  }
+}
+
+/** Cancel a waiter without cancelling work shared with other callers. */
+export async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([promise, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+export function waitReady(first: Promise<void>, loop: Promise<void>, signal: AbortSignal): Promise<void> {
+  const exited = loop.then(() => { throw new Error("connection stopped before startup"); });
+  return abortable(Promise.race([first, exited]), signal);
+}
+
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -160,11 +189,36 @@ export function text(body: string, status = 200): Response {
 
 /** Reads a response with a size cap (images, files). */
 export async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes) throw new Error(`file is larger than ${maxBytes} bytes`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes) throw new Error(`file is larger than ${maxBytes} bytes`);
-  return bytes;
+  const tooLarge = new Error(`file is larger than ${maxBytes} bytes`);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    void res.body?.cancel().catch(() => {});
+    throw tooLarge;
+  }
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      if (value.byteLength) chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /** `api.github.com` matches itself, `*.example.com` any subdomain, `*` everything (mirrors the host's rule). */
@@ -236,6 +290,7 @@ export function socketOpened(socket: WebSocket, signal: AbortSignal, timeoutMs =
     const onError = () => fail(new Error("WebSocket connection failed"));
     const onClose = (ev: CloseEvent) => fail(new Error(`WebSocket closed during connect (${ev.code})`));
     const onAbort = () => fail(new Error("aborted"));
+    if (signal.aborted) return onAbort();
     socket.addEventListener("open", onOpen);
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
@@ -253,6 +308,7 @@ export function socketClosed(socket: WebSocket, signal: AbortSignal): Promise<nu
       try { socket.close(1000, "instance stopped"); } catch { /* ignore */ }
       resolve(1000);
     };
+    if (signal.aborted) return onAbort();
     socket.addEventListener("close", onClose, { once: true });
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -284,10 +340,15 @@ export class Inbound {
     this.sink = undefined;
   }
 
+  /** Pollers must see delivery failures before committing their cursor. */
+  async dispatch(event: InboundEvent): Promise<void> {
+    if (this.sink) await this.sink(event);
+    else if (!await this.ctx.inbound.dispatch(event)) throw new Error("inbound event was rejected");
+  }
+
   async emit(event: InboundEvent): Promise<void> {
     try {
-      if (this.sink) await this.sink(event);
-      else await this.ctx.inbound.dispatch(event);
+      await this.dispatch(event);
     } catch (err) {
       this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
     }
@@ -338,7 +399,7 @@ export function clip(value: string, max: number): string {
 /**
  * Keeps message-preview state for platforms that stream by editing a normal
  * message (Discord, Slack, Feishu fallback): `sendDraft` posts a preview and
- * edits it; the next final `send` into the same conversation adopts the
+ * edits it; a matching final `send` into the same conversation adopts the
  * preview (edits it into the final text) so the user never sees a duplicate.
  * Previews that are never adopted (an aborted turn) are deleted.
  */
@@ -351,6 +412,10 @@ export interface DraftPreview {
   editing?: Promise<unknown>;
   /** Platform-specific data (a CardKit card id, a sequence number). */
   extra?: Record<string, unknown>;
+}
+
+export function matchesPreview(partial: string, finalText: string): boolean {
+  return !!partial.trim() && finalText.startsWith(partial);
 }
 
 export class DraftPreviews {
@@ -427,10 +492,12 @@ export class DraftPreviews {
   }
 
   /** Removes and returns the preview a final message should replace. */
-  async take(chatId: string, threadId?: string): Promise<DraftPreview | undefined> {
+  async take(chatId: string, threadId?: string, replyTo?: string, finalText?: string): Promise<DraftPreview | undefined> {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview) return undefined;
+    if (!preview || replyTo !== undefined) return undefined;
+    // shortcut: final sends lack a draft ID, prefer an exact ID when the SDK supplies one.
+    if (finalText !== undefined && !matchesPreview(preview.lastText.replace(/ ▌$/, ""), finalText)) return undefined;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);

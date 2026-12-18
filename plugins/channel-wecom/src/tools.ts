@@ -6,7 +6,7 @@
  * arguments. RBAC (`anyOf`, `scopes`) is enforced by the host executor before
  * `execute` runs.
  */
-import { defineChannelTool, PluginToolError, z, type ChannelToolSpec } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z, type ChannelToolSpec } from "@tgseek/sdk";
 
 /** Names of every native tool, as listed in `permissions.tools`. */
 export const WECOM_TOOL_NAMES = ["wecom_send_card"] as const;
@@ -52,8 +52,11 @@ export function createWeComTools(deps: WeComToolDeps): ChannelToolSpec[] {
           ...(args.url ? { url: args.url } : {}),
           ...(args.button_text ? { buttonText: args.button_text } : {}),
         });
-        return { ok: true, messageId };
+        return new ChannelToolResult({ ok: true, messageId }, { kind: "text", certainty: "sent" });
       } catch (err) {
+        if (!(err instanceof Error && "errcode" in err && typeof err.errcode === "number" && err.errcode > 0)) {
+          return new ChannelToolResult({ ok: false, uncertain: true }, { kind: "text", certainty: "uncertain" });
+        }
         throw new PluginToolError(`WeCom refused the card message: ${err instanceof Error ? err.message : String(err)}`);
       }
     },

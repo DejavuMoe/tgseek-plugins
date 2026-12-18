@@ -26,6 +26,25 @@ function backoffMs(attempt, maxMs = 60000) {
   const base = Math.min(maxMs, 1000 * 2 ** Math.min(attempt, 16));
   return Math.round(base / 2 + Math.random() * (base / 2));
 }
+async function abortable(promise, signal) {
+  if (!signal)
+    return promise;
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([promise, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+function waitReady(first, loop, signal) {
+  const exited = loop.then(() => {
+    throw new Error("connection stopped before startup");
+  });
+  return abortable(Promise.race([first, exited]), signal);
+}
 function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
@@ -96,13 +115,39 @@ function text(body, status = 200) {
   return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 async function readCapped(res, maxBytes) {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  return bytes;
+  const tooLarge = new Error(`file is larger than ${maxBytes} bytes`);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    throw tooLarge;
+  }
+  if (!res.body)
+    return new Uint8Array;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      if (value.byteLength)
+        chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 function hostAllowed(patterns, host) {
   const name = host.toLowerCase().replace(/\.$/, "");
@@ -152,6 +197,8 @@ function socketOpened(socket, signal, timeoutMs = 20000) {
     const onError = () => fail(new Error("WebSocket connection failed"));
     const onClose = (ev) => fail(new Error(`WebSocket closed during connect (${ev.code})`));
     const onAbort = () => fail(new Error("aborted"));
+    if (signal.aborted)
+      return onAbort();
     socket.addEventListener("open", onOpen);
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
@@ -173,6 +220,8 @@ function socketClosed(socket, signal) {
       } catch {}
       resolve(1000);
     };
+    if (signal.aborted)
+      return onAbort();
     socket.addEventListener("close", onClose, { once: true });
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -199,12 +248,15 @@ class Inbound {
   detach() {
     this.sink = undefined;
   }
+  async dispatch(event) {
+    if (this.sink)
+      await this.sink(event);
+    else if (!await this.ctx.inbound.dispatch(event))
+      throw new Error("inbound event was rejected");
+  }
   async emit(event) {
     try {
-      if (this.sink)
-        await this.sink(event);
-      else
-        await this.ctx.inbound.dispatch(event);
+      await this.dispatch(event);
     } catch (err) {
       this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
     }
@@ -236,6 +288,10 @@ function reactionList(names) {
   }
   return out;
 }
+function matchesPreview(partial, finalText) {
+  return !!partial.trim() && finalText.startsWith(partial);
+}
+
 class DraftPreviews {
   minIntervalMs;
   onOrphan;
@@ -309,10 +365,12 @@ class DraftPreviews {
     if (this.previews.has(key))
       this.arm(key, chatId);
   }
-  async take(chatId, threadId) {
+  async take(chatId, threadId, replyTo, finalText) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview)
+    if (!preview || replyTo !== undefined)
+      return;
+    if (finalText !== undefined && !matchesPreview(preview.lastText.replace(/ \u258C$/, ""), finalText))
       return;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
@@ -387,7 +445,7 @@ class DiscordGateway {
         const fatal = FATAL_CLOSE.get(code);
         if (fatal) {
           this.fatal = fatal;
-          this.options.onStatus({ state: "error", error: fatal, closeCode: code });
+          this.options.onStatus({ state: "error", error: fatal, problems: [{ code: "gateway_fatal", message: fatal }], closeCode: code });
           for (const r of this.readyResolvers.splice(0))
             r.reject(new Error(fatal));
           return;
@@ -430,6 +488,8 @@ class DiscordGateway {
     const local = new AbortController;
     const signal = AbortSignal.any([outer, local.signal]);
     let heartbeat;
+    let handshake = setTimeout(() => socket.close(4000, "HELLO timeout"), 20000);
+    let hello = false;
     let acked = true;
     const beat = () => this.send({ op: OP.HEARTBEAT, d: this.seq });
     const stopBeat = () => {
@@ -437,6 +497,8 @@ class DiscordGateway {
       clearInterval(heartbeat);
     };
     const onMessage = async (ev) => {
+      if (signal.aborted)
+        return;
       let payload;
       try {
         payload = JSON.parse(socketText(ev.data));
@@ -447,6 +509,11 @@ class DiscordGateway {
         this.seq = payload.s;
       switch (payload.op) {
         case OP.HELLO: {
+          if (hello)
+            return;
+          hello = true;
+          clearTimeout(handshake);
+          handshake = setTimeout(() => socket.close(4000, "READY or RESUMED timeout"), 30000);
           const interval = Number(payload.d?.heartbeat_interval ?? 41250);
           heartbeat = setTimeout(() => {
             beat();
@@ -505,6 +572,9 @@ class DiscordGateway {
             this.options.log.warn("discord dispatch failed", { type, err: errorMessage(err) });
           }
           if (type === "READY" || type === "RESUMED") {
+            if (signal.aborted)
+              return;
+            clearTimeout(handshake);
             this.established = true;
             this.options.onStatus({ state: "connected", transport: "gateway" });
             for (const r of this.readyResolvers.splice(0))
@@ -521,6 +591,7 @@ class DiscordGateway {
       await socketOpened(socket, signal);
       return await socketClosed(socket, signal);
     } finally {
+      clearTimeout(handshake);
       stopBeat();
       local.abort();
       this.socket = undefined;
@@ -691,9 +762,9 @@ function placeOf(channelId, ctx, guildId) {
   };
 }
 var IS_VOICE_MESSAGE = 1 << 13;
-function kindOf(a) {
+function kindOf(a, flags = 0) {
   const type = a.content_type ?? "";
-  if (((a.flags ?? 0) & IS_VOICE_MESSAGE) !== 0)
+  if (((a.flags ?? 0) & IS_VOICE_MESSAGE) !== 0 || (flags & IS_VOICE_MESSAGE) !== 0 && type.startsWith("audio/"))
     return "voice";
   if (type === "image/gif")
     return "animation";
@@ -709,13 +780,13 @@ function stickerUrl(sticker) {
     return;
   return `https://media.discordapp.net/stickers/${sticker.id}.${format === 4 ? "gif" : "png"}`;
 }
-function attachmentsOf(atts, stickers, ctx) {
+function attachmentsOf(atts, stickers, ctx, flags = 0) {
   const out = [];
   for (const a of atts ?? []) {
     if (isImage(a) && a.content_type !== "image/gif")
       continue;
     out.push(ctx.file(a.url, {
-      kind: kindOf(a),
+      kind: kindOf(a, flags),
       filename: a.filename,
       size: a.size,
       ...a.content_type ? { mime: a.content_type } : {},
@@ -738,7 +809,7 @@ function placeholder(msg) {
   if (atts.length) {
     if (atts.every((a) => a.content_type?.startsWith("image/")))
       return "[\u56FE\u7247]";
-    if (atts.length === 1 && ((atts[0].flags ?? 0) & IS_VOICE_MESSAGE) !== 0)
+    if (atts.length === 1 && kindOf(atts[0], msg.flags) === "voice")
       return "[\u8BED\u97F3]";
     return `[\u6587\u4EF6 ${atts.map((a) => a.filename).join(", ")}]`;
   }
@@ -751,7 +822,7 @@ function replyOf(msg, ctx) {
   if (!ref || (msg.message_reference?.type ?? 0) !== 0)
     return;
   const images = imageAttachments(ref.attachments).map(ctx.image);
-  const attachments = attachmentsOf(ref.attachments, ref.sticker_items, ctx);
+  const attachments = attachmentsOf(ref.attachments, ref.sticker_items, ctx, ref.flags);
   return {
     messageId: ref.id,
     sender: senderOf(ref.author, ref.member?.nick, Boolean(ref.webhook_id)),
@@ -781,13 +852,14 @@ function normalizeMessage(msg, ctx, edit) {
   const forwarded = msg.message_reference?.type === 1 ? msg.message_snapshots?.[0]?.message : undefined;
   const content = msg.content || forwarded?.content || "";
   const atts = msg.attachments?.length ? msg.attachments : forwarded?.attachments ?? [];
-  const text = content || placeholder({ attachments: atts, sticker_items: msg.sticker_items });
+  const flags = msg.attachments?.length ? msg.flags : forwarded?.flags;
+  const text = content || placeholder({ flags, attachments: atts, sticker_items: msg.sticker_items });
   if (!text)
     return null;
   const dm = !msg.guild_id && ctx.channel(msg.channel_id)?.type !== 3;
   const place = dm ? { chatId: msg.author.id, chatType: "private", title: displayName(msg.author) } : placeOf(msg.channel_id, ctx, msg.guild_id);
   const images = imageAttachments(atts).map(ctx.image);
-  const attachments = attachmentsOf(atts, msg.sticker_items, ctx);
+  const attachments = attachmentsOf(atts, msg.sticker_items, ctx, flags);
   const replyTo = replyOf(msg, ctx);
   const mentionsSelf = Boolean(ctx.selfId && (msg.mentions ?? []).some((u) => u.id === ctx.selfId));
   const afterMention = mentionsSelf ? textAfterMention(msg.content, ctx.selfId) : undefined;
@@ -1456,7 +1528,7 @@ function createDiscordInstance(ctx, deps = {}) {
     async send(chatId, message, opts = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
       const rows = components(opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId);
+      const preview = await previews.take(chatId, opts.threadId, opts.replyTo, message.text);
       if (preview) {
         try {
           await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
@@ -1603,8 +1675,16 @@ function createDiscordInstance(ctx, deps = {}) {
         }) : undefined;
         if (!channel)
           return null;
+        if (channel.type === CHANNEL.DM) {
+          const peer = channel.recipients?.find((user) => user.id !== me?.id);
+          const chatId = peer?.id ?? [...dmChannels].find(([, id]) => id === channel.id)?.[0];
+          if (!chatId)
+            return null;
+          dmChannels.set(chatId, channel.id);
+          return { chatId, chatType: "private", title: peer?.username ?? chatId };
+        }
         const guild = channel.guild_id ? guilds.get(channel.guild_id) : undefined;
-        return { chatId: channel.id, chatType: channel.type === CHANNEL.DM ? "private" : "group", title: `${guild?.name ? `${guild.name} ` : ""}#${channel.name ?? channel.id}` };
+        return { chatId: channel.id, chatType: "group", title: `${guild?.name ? `${guild.name} ` : ""}#${channel.name ?? channel.id}` };
       },
       async getMember(chatId, userId, signal) {
         const guild = await guildOf(chatId);
@@ -1629,6 +1709,8 @@ function createDiscordInstance(ctx, deps = {}) {
           }
           if (batch.length < 1000)
             break;
+          if (page === 9)
+            throw new Error("Discord guild member list is incomplete");
           after = batch[batch.length - 1].user.id;
         }
         admins.set(guild.id, new Set(out.map((m) => m.id)));
@@ -1645,20 +1727,23 @@ function createDiscordInstance(ctx, deps = {}) {
   const modPort = {
     async mute(chatId, userId, untilMs) {
       const guild = await guildOf(chatId);
-      if (config.quarantineRoleId) {
+      if (config.quarantineRoleId && untilMs === undefined) {
         await rest.put(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, undefined, { reason: "tgseek: mute" });
         return;
       }
-      const until = Math.min(untilMs ?? Date.now() + MAX_TIMEOUT_MS, Date.now() + MAX_TIMEOUT_MS);
+      const now = Date.now();
+      const until = untilMs ?? now + MAX_TIMEOUT_MS;
+      if (!Number.isFinite(until) || until <= now || until > now + MAX_TIMEOUT_MS) {
+        throw new Error("Discord timeouts must end in the next 28 days");
+      }
       await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: new Date(until).toISOString() }, { reason: "tgseek: mute" });
     },
     async unmute(chatId, userId) {
       const guild = await guildOf(chatId);
+      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
       if (config.quarantineRoleId) {
         await rest.delete(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, { reason: "tgseek: unmute" });
-        return;
       }
-      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
     },
     async ban(chatId, userId, opts = {}) {
       const guild = await guildOf(chatId);
@@ -1745,14 +1830,17 @@ function createDiscordInstance(ctx, deps = {}) {
     } : {},
     isRunning: () => running,
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
       stopper = new AbortController;
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       const ready = gateway.ready();
-      loop = gateway.run(signal);
+      loop = gateway.run(signal).finally(() => {
+        running = false;
+      });
       let timer;
       try {
-        await Promise.race([ready, new Promise((_, reject) => {
+        await Promise.race([waitReady(ready, loop, signal), new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error("Discord gateway did not become ready within 60 s")), 60000);
         })]);
       } catch (err) {
@@ -1819,7 +1907,7 @@ var src_default = definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Gateway \u548C Interactions \u63A5\u5165 Discord \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u3001\u9644\u4EF6\u548C\u6295\u7968\u3002" },
-  version: "2.2.0",
+  version: "2.2.1",
   risk: "elevated",
   category: "channel",
   permissions: {

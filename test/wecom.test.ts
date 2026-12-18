@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { vi, afterEach, describe, expect, test } from "bun:test";
 import { createCipheriv, randomBytes } from "node:crypto";
-import { FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { tick, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import {
   createWeComInstance, decryptWeComCallback, decryptWeComMedia, encryptWeComCallback, parseWeComXml, splitBytes, stripMention,
   toWeComMarkdown, verifyWeComSignature, WeComConfig, weComSignature,
@@ -383,7 +383,7 @@ describe("SDK v2.1: files, media and native tools", () => {
     ws.receive(callback("r1", { msgid: "m1", chattype: "single", from: { userid: "ann" }, msgtype: "text", text: { content: "hi" } }));
     await until(() => h.events.length === 1);
     const result = await run({ title: "部署完成", description: "版本 v2\n全部通过", highlight: "100%", url: "https://ci.example.com/1", button_text: "查看" }, toolCtx("ann"));
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({ data: { ok: true }, post: { kind: "text", certainty: "sent" } });
     const reply = frames("aibot_respond_msg")[0];
     expect(reply.headers.req_id).toBe("r1");
     expect(reply.body.template_card).toMatchObject({
@@ -435,6 +435,15 @@ describe("SDK v2.1: files, media and native tools", () => {
     expect(h.callsTo("/cgi-bin/media/upload").map((c) => c.url.searchParams.get("type"))).toEqual(["image", "voice", "video", "file", "file"]);
   });
 
+  test("OP-12 missing card receipt reports uncertainty", async () => {
+    const { h, adapter } = app();
+    await adapter.start(() => {});
+    h.ctx.http.fetch = async () => Response.json({ errcode: 0 });
+    const tool = adapter.tools![0]!;
+    const result = await tool.execute(tool.schema.parse({ title: "hello" }) as never, toolCtx("ann"));
+    expect(result).toMatchObject({ post: { kind: "text", certainty: "uncertain" } });
+  });
+
   test("app: wecom_send_card sends a textcard with a link, otherwise a Markdown card", async () => {
     const { h, adapter } = app();
     await adapter.start(() => undefined);
@@ -448,4 +457,59 @@ describe("SDK v2.1: files, media and native tools", () => {
     await run({ title: "提醒", description: "明天开会" });
     expect(h.callsTo("/cgi-bin/message/send")[1]!.body).toMatchObject({ msgtype: "markdown", markdown: { content: "**提醒**\n明天开会" } });
   });
+});
+
+test("OP-08 startup rejects on abort", async () => {
+  const { h, adapter, sockets } = aibot();
+  const result = adapter.start(() => {}).then(() => "ready", () => "rejected");
+  await until(() => sockets[0]);
+  h.abort();
+  await adapter.stop();
+  await tick();
+  expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
+});
+
+test("OP-09 failed resubscription closes the failed socket", async () => {
+  const { adapter, ws, sockets } = await started();
+  vi.useFakeTimers();
+  try {
+    ws.close();
+    await tick();
+    vi.advanceTimersByTime(3000);
+    await tick();
+    const next = sockets[1]!;
+    next.onSend = data => next.receive(JSON.stringify({ headers: JSON.parse(String(data)).headers, errcode: 40001 }));
+    next.open();
+    await tick();
+    expect(next.readyState).toBe(3);
+  } finally { vi.useRealTimers(); await adapter.stop(); }
+});
+
+test("OP-10 stream and final stay on original callback", async () => {
+  const { h, adapter, ws, frames } = await started();
+  const msg = { text: "one", format: "plain" as const };
+  for (const id of ["a", "b"]) {
+    ws.receive(callback(id, { msgid: id, chattype: "single", from: { userid: "ann" }, msgtype: "text", text: { content: "hi" } }));
+    await until(() => h.events.length === (id === "a" ? 1 : 2));
+    await adapter.streamPort!.sendDraft("ann", 1, msg);
+  }
+  await adapter.port.send("ann", msg);
+  await adapter.port.send("ann", msg);
+  expect(frames("aibot_respond_msg").map(f => f.headers.req_id)).toEqual(["a", "a", "b"]);
+  await adapter.stop();
+});
+
+test("OP-13 require HTTP success, errcode and receipt", async () => {
+  const { h, adapter } = app();
+  await adapter.start(() => {});
+  for (const response of [Response.json({ errcode: 0, msgid: "bad" }, { status: 502 }), Response.json({ msgid: "bad" }), Response.json({ errcode: 0 })]) {
+    h.ctx.http.fetch = async () => response;
+    await expect(adapter.port.send("ann", { text: "a", format: "plain" })).rejects.toThrow();
+  }
+});
+
+test("OP-45 app document uses file upload", async () => {
+  const { h, adapter } = app();
+  await adapter.port.sendDocument!("ann", { name: "t.txt", bytes: new Uint8Array([1]) });
+  expect(h.callsTo("/message/send")[0]!.body.msgtype).toBe("file");
 });

@@ -82,7 +82,7 @@ export default definePlugin({
   description: "Connect WeCom (企业微信) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
   names: { "zh-CN": "企业微信通道" },
   descriptions: { "zh-CN": "通过长连接接入企业微信智能机器人，支持流式回复和模板卡片。也可通过 Webhook 和 REST API 接入自建应用。" },
-  version: "2.0.2",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

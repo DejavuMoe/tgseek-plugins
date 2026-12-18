@@ -24,7 +24,7 @@ import type {
   ButtonRows, ChannelAdapter, ChannelInstanceContext, ChannelMessagePort, InboundAttachment, InboundImage, InboundMessage, OutboundMessage, OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, clip, errorMessage, flatButtons, Inbound, isRawId, openSocket, readCapped, sleep, socketClosed, socketOpened, socketText, text, TtlMap, type ChannelWebSocketLike,
+  abortable, ReconnectBackoff, waitReady, clip, errorMessage, flatButtons, Inbound, isRawId, openSocket, readCapped, sleep, socketClosed, socketOpened, socketText, text, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { decryptWeComMedia } from "./crypto.ts";
 import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_PUSH_BYTES, MAX_STREAM_BYTES, newId, PLATFORM, render, splitBytes } from "./format.ts";
@@ -113,6 +113,8 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
   const repliesByMsg = new TtlMap<string, Reply>(REPLY_TTL_MS, 5000);
   const chatTypes = new Map<string, 1 | 2>();
   const pressed = new TtlMap<string, PressedCard>(ACTION_TTL_MS, 5000);
+  const drafts = new TtlMap<string, Reply>(REPLY_TTL_MS);
+  const activeDraft = new TtlMap<string, Reply>(REPLY_TTL_MS);
   const draftTimes = new TtlMap<string, number>(10 * 60_000, 5000);
   const pending = new Map<string, { cmd: string; resolve(frame: AiBotFrame): void; reject(err: Error): void; timer: ReturnType<typeof setTimeout> }>();
   let socket: WebSocket | undefined;
@@ -393,27 +395,43 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     if (!entry) return;
     pending.delete(reqId);
     clearTimeout(entry.timer);
-    if (frame.errcode && frame.errcode !== 0) entry.reject(new WeComAckError(entry.cmd, frame.errcode, frame.errmsg ?? ""));
+    if (typeof frame.errcode !== "number") entry.reject(new Error("missing WeCom acknowledgement"));
+    else if (frame.errcode !== 0) entry.reject(new WeComAckError(entry.cmd, frame.errcode, frame.errmsg ?? ""));
     else entry.resolve(frame);
   }
 
   // ---------------------------------------------------------------- connection
 
   async function connectionLoop(signal: AbortSignal, first: { resolve(): void; reject(err: Error): void }): Promise<void> {
-    let failures = 0;
+    const retry = new ReconnectBackoff();
     let settled = false;
     while (!signal.aborted) {
+      let connectedAt: number | undefined;
+      let cleanup: (() => void) | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       try {
         const ws = deps.connect ? deps.connect(config.wsUrl) : openSocket(config.wsUrl, {
           hosts: AIBOT_SOCKET_HOSTS, proxyMode: ctx.proxyMode, ws: (ctx as { ws?: ChannelWebSocketLike }).ws,
         });
         socket = ws;
-        ws.addEventListener("message", (ev) => onFrame(socketText((ev as MessageEvent).data)));
-        ws.addEventListener("close", () => rejectPending(new Error("the WeCom AI Bot long connection closed")));
+        const onMessage = (ev: MessageEvent) => {
+          if (socket === ws) onFrame(socketText(ev.data));
+        };
+        const onClose = () => {
+          if (socket === ws) rejectPending(new Error("the WeCom AI Bot long connection closed"));
+        };
+        ws.addEventListener("message", onMessage);
+        ws.addEventListener("close", onClose);
+        cleanup = () => {
+          ws.removeEventListener("message", onMessage);
+          ws.removeEventListener("close", onClose);
+          if (socket === ws) socket = undefined;
+          try { ws.close(); } catch { /* already closed */ }
+        };
         await socketOpened(ws, signal);
-        await request(ws, "aibot_subscribe", { bot_id: botId, secret });
-        failures = 0;
+        signal.throwIfAborted();
+        await abortable(request(ws, "aibot_subscribe", { bot_id: botId, secret }), signal);
+        connectedAt = Date.now();
         ctx.reportStatus({ state: "connected", transport: "aibot", account: botId });
         if (!settled) { settled = true; first.resolve(); }
         let awaitingPong = false;
@@ -430,21 +448,20 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
         await socketClosed(ws, signal);
       } catch (err) {
         if (signal.aborted) break;
-        failures++;
-        ctx.log.warn("wecom long connection failed", { err: errorMessage(err), failures });
+        ctx.log.warn("wecom long connection failed", { err: errorMessage(err) });
         if (!settled) {
           settled = true;
-          try { socket?.close(); } catch { /* ignore */ }
           first.reject(err instanceof Error ? err : new Error(String(err)));
           return;
         }
       } finally {
         clearInterval(heartbeat);
+        cleanup?.();
         rejectPending(new Error("the WeCom AI Bot long connection closed"));
       }
       if (signal.aborted) break;
       ctx.reportStatus({ state: "reconnecting", transport: "aibot" });
-      await sleep(backoffMs(failures, 60_000), signal).catch(() => undefined);
+      await sleep(retry.next(connectedAt, Date.now(), 60_000), signal).catch(() => undefined);
     }
   }
 
@@ -458,9 +475,16 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const content = render(message);
       const markdown = message.format === "markdown";
-      const reply = (opts.replyTo ? repliesByMsg.get(opts.replyTo) : undefined) ?? replies.get(chatId);
+      const reply = opts.replyTo ? repliesByMsg.get(opts.replyTo) : activeDraft.get(chatId) ?? replies.get(chatId);
       const consume = () => {
         if (!reply) return;
+        if (activeDraft.get(chatId) === reply) activeDraft.delete(chatId);
+        for (const [key, value] of drafts.entries()) {
+          if (value === reply) {
+            drafts.delete(key);
+            draftTimes.delete(key);
+          }
+        }
         if (replies.get(chatId) === reply) replies.delete(chatId);
         for (const [msgId, value] of repliesByMsg.entries()) if (value === reply) repliesByMsg.delete(msgId);
       };
@@ -544,9 +568,14 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     ...(config.streaming ? {
       streamPort: {
         async sendDraft(chatId: string, draftId: number, message: OutboundMessage) {
-          const reply = replies.get(chatId);
-          if (!reply) return false;
           const key = `${chatId}\u0000${draftId}`;
+          let reply = drafts.get(key);
+          if (!reply) {
+            reply = replies.get(chatId);
+            if (!reply || reply.streamId) return false;
+            drafts.set(key, reply);
+            activeDraft.set(chatId, reply);
+          }
           const last = draftTimes.get(key);
           if (last !== undefined && Date.now() - last < DRAFT_INTERVAL_MS) return true;
           draftTimes.set(key, Date.now());
@@ -561,16 +590,18 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
     isRunning: () => running,
 
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
       stopper = new AbortController();
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       const first = Promise.withResolvers<void>();
       loop = connectionLoop(signal, first);
       try {
-        await first.promise;
+        await waitReady(first.promise, loop, signal);
+        signal.throwIfAborted();
       } catch (err) {
         stopper.abort(err);
-        await loop.catch(() => undefined);
+        void loop?.catch(() => undefined);
         loop = undefined;
         inbound.detach();
         throw err;

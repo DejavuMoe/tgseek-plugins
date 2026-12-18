@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { tick, checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { createSlackInstance, decodeSlackText, textAfterMention as slackAfterMention, SlackConfig, verifySlackSignature, type SlackModeration } from "../plugins/channel-slack/src/index.ts";
 import { hmacHex } from "../lib/common.ts";
 import { toSlackMrkdwn } from "../lib/markdown.ts";
@@ -227,9 +227,9 @@ describe("outbound", () => {
     await adapter.streamPort!.sendDraft("C1", 1, { text: "draft", format: "markdown" });
     const ts = h.callsTo("chat.postMessage")[0]!;
     expect(ts.body.text).toBe("draft ▌");
-    const id = await adapter.port.send("C1", { text: "final", format: "markdown" });
+    const id = await adapter.port.send("C1", { text: "draft final", format: "markdown" });
     expect(id).toBe("1001.0001");
-    expect(h.callsTo("chat.update")[0]!.body).toMatchObject({ ts: "1001.0001", text: "final" });
+    expect(h.callsTo("chat.update")[0]!.body).toMatchObject({ ts: "1001.0001", text: "draft final" });
     expect(h.callsTo("chat.postMessage")).toHaveLength(1);
   });
 
@@ -374,4 +374,75 @@ describe("a command after a mention (textAfterMention)", () => {
     for (const raw of ["<@U1> /stop", "hi <@UBOT> /stop", "@seek /stop", "<!here> /stop", ""]) expect(slackAfterMention(raw, "UBOT", name)).toBeUndefined();
     expect(slackAfterMention("<@UBOT> /stop", undefined, name)).toBeUndefined();
   });
+});
+
+test("OP-08 startup rejects on abort", async () => {
+  const { h, adapter, sockets } = setup();
+  const result = adapter.start(() => {}).then(() => "ready", () => "rejected");
+  await until(() => sockets[0]);
+  h.abort();
+  await adapter.stop();
+  await tick();
+  expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
+});
+test("OP-49 a reply cannot take an unrelated draft", async () => {
+  const { adapter } = setup();
+  const msg = { text: "draft", format: "plain" as const };
+  await adapter.streamPort!.sendDraft("U1", 1, msg);
+  const other = await adapter.port.send("U1", msg, { replyTo: "123456789012345678" });
+  expect(other).not.toBe("1001.0001");
+  const notice = await adapter.port.send("U1", { ...msg, text: "unrelated notice" });
+  expect(notice).not.toBe("1001.0001");
+  expect(await adapter.port.send("U1", msg)).toBe("1001.0001");
+  await adapter.stop();
+});
+
+test("OP-14 equal timestamps remain isolated by channel", async () => {
+  const { h, adapter } = setup({}, { "chat.postMessage": body => ({ ok: true, ts: "1.1", channel: body.channel }) });
+  const msg = { text: "a", format: "plain" as const };
+  for (const chat of ["C1", "C2"]) {
+    await adapter.port.send(chat, msg);
+    await adapter.port.react!(chat, "1.1", "👍");
+  }
+  await adapter.port.edit!("C1", "1.1", msg);
+  await adapter.port.deleteMessage!("C1", "1.1");
+  expect(h.callsTo("chat.update")[0]!.body.channel).toBe("C1");
+  expect(h.callsTo("chat.delete")[0]!.body.channel).toBe("C1");
+  expect(h.callsTo("reactions.add")).toHaveLength(2);
+});
+
+test("OP-34 incomplete Slack administrators fail", async () => {
+  const { adapter } = setup({}, { "users.list": () => ({ ok: true, members: [], response_metadata: { next_cursor: "x" } }) });
+  await expect(adapter.port.directory!.listAdministrators!("C1")).rejects.toThrow();
+});
+
+test("OP-35 rejected ban preserves state", async () => {
+  const { adapter, h } = setup({}, { "conversations.kick": () => ({ ok: false, error: "denied" }) });
+  await expect(adapter.modPort!.ban("C1", "U1")).rejects.toThrow();
+  expect(h.storage.has("ban:C1:U1")).toBe(false);
+});
+
+test("OP-56 directory expires mutes before next message", async () => {
+  const { adapter } = setup();
+  await adapter.modPort!.mute("C1", "U1", Date.now() - 1);
+  expect(await adapter.port.directory!.getMember!("C1", "U1")).toMatchObject({ status: "member" });
+});
+
+test("OP-58 exact mention tokens only", async () => {
+  const { h, adapter } = setup({ mode: "events", signingSecret: "sign" });
+  await adapter.start(e => { h.events.push(e); });
+  for (const [i, text] of ["<@UBOT2>", "<@UBOT|label>"].entries()) {
+    await adapter.handleWebhook!(await signed(JSON.stringify(messageEvent({ channel: "C1", user: "U1", ts: "1." + i, text }, "ev" + i))));
+    expect((await until(() => h.events[i])).message.mentionsSelf).toBe(i === 1);
+  }
+});
+
+test("OP-08 cancellation during initial auth settles startup", async () => {
+  const gate = Promise.withResolvers<unknown>();
+  const { h, adapter } = setup({}, { "auth.test": () => gate.promise });
+  const started = adapter.start(() => {}).then(() => "ready", () => "rejected");
+  await tick();
+  h.abort();
+  await tick();
+  expect(await Promise.race([started, Promise.resolve("pending")])).toBe("rejected");
 });

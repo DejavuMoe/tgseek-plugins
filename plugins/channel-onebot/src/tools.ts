@@ -127,6 +127,9 @@ export function createOneBotTools(deps: OneBotToolDeps): ChannelToolSpec[] {
         await deps.call(action, params);
         return;
       } catch (err) {
+        if (!(err instanceof Error && err.name === "OneBotError" && /unknown action|action not supported|unsupported action|不支持的?操作/i.test(err.message))) {
+          throw new PluginToolError(`QQ poke was not confirmed: ${err instanceof Error ? err.message : String(err)}`);
+        }
         last = err;
       }
     }

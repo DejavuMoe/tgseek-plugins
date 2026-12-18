@@ -108,13 +108,39 @@ function text(body, status = 200) {
   return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 async function readCapped(res, maxBytes) {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  return bytes;
+  const tooLarge = new Error(`file is larger than ${maxBytes} bytes`);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    throw tooLarge;
+  }
+  if (!res.body)
+    return new Uint8Array;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      if (value.byteLength)
+        chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 class Inbound {
   ctx;
@@ -128,12 +154,15 @@ class Inbound {
   detach() {
     this.sink = undefined;
   }
+  async dispatch(event) {
+    if (this.sink)
+      await this.sink(event);
+    else if (!await this.ctx.inbound.dispatch(event))
+      throw new Error("inbound event was rejected");
+  }
   async emit(event) {
     try {
-      if (this.sink)
-        await this.sink(event);
-      else
-        await this.ctx.inbound.dispatch(event);
+      await this.dispatch(event);
     } catch (err) {
       this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
     }
@@ -654,7 +683,7 @@ function normalizeUpdate(update, ctx) {
 }
 
 // plugins/channel-telegram/src/tools.ts
-import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
 var TELEGRAM_TOOL_NAMES = [
   "tg_ban_sender_chat",
   "tg_delete_messages",
@@ -710,9 +739,23 @@ function createTelegramTools(api, instanceId) {
     try {
       return await api.call(method, { chat_id: chatIdOf(ctx), ...params }, { signal: ctx.signal });
     } catch (err) {
-      if (err instanceof TelegramApiError)
+      if (err instanceof TelegramApiError && (!method.startsWith("send") || err.code >= 400 && err.code < 500))
         throw new PluginToolError(`Telegram refused ${method}: ${err.description}`);
       throw err;
+    }
+  }
+  async function send(ctx, method, params, details) {
+    const kind = method === "sendChecklist" ? "text" : "media";
+    try {
+      const sent = await call(ctx, method, params);
+      if (!Number.isSafeInteger(sent?.message_id))
+        throw new Error("missing Telegram receipt");
+      const data = { ok: true, messageId: String(sent.message_id), ...details?.(sent) };
+      return new ChannelToolResult(data, { kind, certainty: "sent" });
+    } catch (err) {
+      if (err instanceof PluginToolError)
+        throw err;
+      return new ChannelToolResult({ ok: false, uncertain: true }, { kind, certainty: "uncertain" });
     }
   }
   const sendLocation = defineChannelTool({
@@ -726,13 +769,12 @@ function createTelegramTools(api, instanceId) {
     anyOf: ["chat"],
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
-      const sent = await call(ctx, "sendLocation", {
+      return send(ctx, "sendLocation", {
         latitude: args.latitude,
         longitude: args.longitude,
         ...args.live_period ? { live_period: args.live_period } : {},
         ...threadOf(ctx)
       });
-      return { ok: true, messageId: String(sent.message_id) };
     }
   });
   const sendDice = defineChannelTool({
@@ -744,8 +786,7 @@ function createTelegramTools(api, instanceId) {
     anyOf: ["chat"],
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
-      const sent = await call(ctx, "sendDice", { ...args.emoji ? { emoji: args.emoji } : {}, ...threadOf(ctx) });
-      return { ok: true, messageId: String(sent.message_id), emoji: sent.dice?.emoji ?? args.emoji ?? "\uD83C\uDFB2", value: sent.dice?.value ?? null };
+      return send(ctx, "sendDice", { ...args.emoji ? { emoji: args.emoji } : {}, ...threadOf(ctx) }, (sent) => ({ emoji: sent.dice?.emoji ?? args.emoji ?? "\uD83C\uDFB2", value: sent.dice?.value ?? null }));
     }
   });
   const deleteMessages = defineChannelTool({
@@ -759,7 +800,7 @@ function createTelegramTools(api, instanceId) {
     async execute(args, ctx) {
       const ids = [...new Set(args.message_ids)].sort((a, b) => a - b);
       await call(ctx, "deleteMessages", { message_ids: ids });
-      return { ok: true, deleted: ids.length };
+      return { ok: true, requested: ids.length };
     }
   });
   const banSenderChat = defineChannelTool({
@@ -1050,8 +1091,7 @@ function createTelegramTools(api, instanceId) {
         throw new PluginToolError("send requires number or emoji.");
       }
       const chosen = set.stickers[index];
-      const sent = await call(ctx, "sendSticker", { sticker: chosen.file_id, ...threadOf(ctx) });
-      return { ok: true, messageId: String(sent.message_id), set: set.name, number: index + 1, emoji: chosen.emoji ?? null };
+      return send(ctx, "sendSticker", { sticker: chosen.file_id, ...threadOf(ctx) }, () => ({ set: set.name, number: index + 1, emoji: chosen.emoji ?? null }));
     }
   });
   const sendChecklist = defineChannelTool({
@@ -1070,7 +1110,7 @@ function createTelegramTools(api, instanceId) {
       if (!args.business_connection_id) {
         throw new PluginToolError("Telegram only allows sending a checklist through a connected Business account. Provide business_connection_id.");
       }
-      const sent = await call(ctx, "sendChecklist", {
+      return send(ctx, "sendChecklist", {
         business_connection_id: args.business_connection_id,
         checklist: {
           title: args.title,
@@ -1078,8 +1118,7 @@ function createTelegramTools(api, instanceId) {
           ...args.others_can_add_tasks !== undefined ? { others_can_add_tasks: args.others_can_add_tasks } : {},
           ...args.others_can_mark_tasks_as_done !== undefined ? { others_can_mark_tasks_as_done: args.others_can_mark_tasks_as_done } : {}
         }
-      });
-      return { ok: true, messageId: String(sent.message_id), tasks: args.tasks.length };
+      }, () => ({ tasks: args.tasks.length }));
     }
   });
   return [
@@ -1183,12 +1222,11 @@ function createTelegramInstance(ctx) {
   const inbound = new Inbound(ctx);
   const aliases = new TtlMap(7 * 86400000, 20000);
   const seenUpdates = new TtlMap(10 * 60000, 1e4);
-  const draftUnsupported = new Set;
+  const draftUnsupported = new TtlMap(15 * 60000);
   const linkedChats = new TtlMap(10 * 60000, 2000);
   const unpinFailed = new TtlMap(86400000, 2000);
   const stoppedDrafts = new TtlMap(10 * 60000, 2000);
   const lastDraftAt = new Map;
-  let draftsDisabled = !config.streaming;
   let me;
   let running = false;
   let loop;
@@ -1304,10 +1342,18 @@ function createTelegramInstance(ctx) {
       throw new ChannelFormatError(err.description);
     throw err;
   }
-  async function handleUpdate(update) {
+  async function handleUpdate(update, signal) {
     if (seenUpdates.has(update.update_id))
       return;
     seenUpdates.set(update.update_id, true);
+    try {
+      await processUpdate(update, signal);
+    } catch (err) {
+      seenUpdates.delete(update.update_id);
+      throw err;
+    }
+  }
+  async function processUpdate(update, signal) {
     const stopped = update.stopped_message_generation;
     if (stopped) {
       if (stopped.chat && typeof stopped.draft_id === "number") {
@@ -1328,18 +1374,22 @@ function createTelegramInstance(ctx) {
         unpinFailed.set(chatId, true);
       }
     }
+    signal?.throwIfAborted();
     const sent = update.message ?? update.edited_message;
     if (sent?.sender_chat && sent.sender_chat.id !== sent.chat.id && sent.chat.type !== "channel" && sent.chat.type !== "private" && !sent.is_automatic_forward) {
       await learnLinkedChat(sent.chat.id, sent.sender_chat.id);
     }
+    signal?.throwIfAborted();
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
       await api.call("answerCallbackQuery", { callback_query_id: update.callback_query.id }).catch(() => {
         return;
       });
     }
-    for (const event of events)
-      await inbound.emit(event);
+    for (const event of events) {
+      signal?.throwIfAborted();
+      await inbound.dispatch(event);
+    }
   }
   let connected;
   async function pollLoop(signal) {
@@ -1352,15 +1402,25 @@ function createTelegramInstance(ctx) {
           timeout: config.pollTimeoutSec,
           allowed_updates: UPDATE_TYPES
         }, { signal });
-        if (failures > 0 && connected)
+        signal.throwIfAborted();
+        let next = offset;
+        try {
+          for (const update of updates) {
+            signal.throwIfAborted();
+            await handleUpdate(update, signal);
+            next = update.update_id + 1;
+            if (signal.aborted)
+              break;
+          }
+        } finally {
+          if (next !== undefined && next !== offset) {
+            ctx.storage.set("offset", next);
+            offset = next;
+          }
+        }
+        if (failures > 0 && connected && !signal.aborted)
           ctx.reportStatus(connected);
         failures = 0;
-        for (const update of updates) {
-          offset = update.update_id + 1;
-          await handleUpdate(update);
-        }
-        if (updates.length)
-          ctx.storage.set("offset", offset);
       } catch (err) {
         if (signal.aborted)
           return;
@@ -1504,6 +1564,8 @@ function createTelegramInstance(ctx) {
         try {
           return String((await api.call("sendPhoto", build("photo"))).message_id);
         } catch (err) {
+          if (!(err instanceof TelegramApiError && err.code === 400 && /PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_INVALID|photo (?:size|dimensions|format).*invalid|invalid photo|failed to process (?:the )?image/i.test(err.description)))
+            throw err;
           ctx.log.debug("telegram sendPhoto failed, sending as document", { err: errorMessage(err) });
         }
       }
@@ -1680,7 +1742,7 @@ function createTelegramInstance(ctx) {
     ...config.streaming ? {
       streamPort: {
         async sendDraft(chatId, draftId, message, opts = {}) {
-          if (draftsDisabled || draftUnsupported.has(chatId) || !/^\d+$/.test(chatId))
+          if (draftUnsupported.has(chatId) || !/^\d+$/.test(chatId))
             return false;
           const key = `${chatId}:${draftId}`;
           if (stoppedDrafts.has(key))
@@ -1712,10 +1774,9 @@ function createTelegramInstance(ctx) {
               lastDraftAt.delete(key);
               throw new ChannelFormatError(err.description);
             }
-            if (err instanceof TelegramApiError && err.code === 404)
-              draftsDisabled = true;
-            else if (err instanceof TelegramApiError && err.code === 400)
-              draftUnsupported.add(chatId);
+            if (err instanceof TelegramApiError && [400, 404].includes(err.code) && /(?:method|drafts?|sendMessageDraft).*(?:unavailable|not (?:available|supported|found)|unsupported|disabled)/i.test(err.description)) {
+              draftUnsupported.set(chatId, true);
+            }
             ctx.log.debug("telegram draft unavailable, falling back to typing", { err: errorMessage(err) });
             return false;
           }
@@ -1818,7 +1879,7 @@ var src_default = definePlugin({
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   names: { "zh-CN": "Telegram \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8F6E\u8BE2\u6216 Webhook \u63A5\u5165 Telegram \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u79C1\u804A\u6D41\u5F0F\u8349\u7A3F\u3001\u6309\u94AE\u3001\u5A92\u4F53\u3001\u6295\u7968\u3001\u5165\u7FA4\u9A8C\u8BC1\u548C\u7FA4\u7BA1\u7406\u3002" },
-  version: "2.8.0",
+  version: "2.8.1",
   risk: "elevated",
   category: "channel",
   permissions: {

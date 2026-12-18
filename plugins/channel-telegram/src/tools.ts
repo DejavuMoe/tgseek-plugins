@@ -6,7 +6,7 @@
  * context (`ctx.chat.chatId`), never from model arguments. RBAC (`anyOf`,
  * `scopes`) is enforced by the host executor before `execute` runs.
  */
-import { defineChannelTool, PluginToolError, z, type ChannelToolSpec, type ToolContext as PluginToolContext } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z, type ChannelToolSpec, type ToolContext as PluginToolContext } from "@tgseek/sdk";
 import { readCapped } from "../../../lib/common.ts";
 import {
   DICE_EMOJI,
@@ -85,8 +85,21 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     try {
       return await api.call<T>(method, { chat_id: chatIdOf(ctx), ...params }, { signal: ctx.signal });
     } catch (err) {
-      if (err instanceof TelegramApiError) throw new PluginToolError(`Telegram refused ${method}: ${err.description}`);
+      if (err instanceof TelegramApiError && (!method.startsWith("send") || (err.code >= 400 && err.code < 500))) throw new PluginToolError(`Telegram refused ${method}: ${err.description}`);
       throw err;
+    }
+  }
+
+  async function send(ctx: PluginToolContext, method: string, params: Record<string, unknown>, details?: (sent: TgMessage) => object) {
+    const kind = method === "sendChecklist" ? "text" : "media";
+    try {
+      const sent = await call<TgMessage>(ctx, method, params);
+      if (!Number.isSafeInteger(sent?.message_id)) throw new Error("missing Telegram receipt");
+      const data = { ok: true, messageId: String(sent.message_id), ...details?.(sent) };
+      return new ChannelToolResult(data, { kind, certainty: "sent" });
+    } catch (err) {
+      if (err instanceof PluginToolError) throw err;
+      return new ChannelToolResult({ ok: false, uncertain: true }, { kind, certainty: "uncertain" });
     }
   }
 
@@ -101,13 +114,12 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     anyOf: ["chat"],
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
-      const sent = await call<TgMessage>(ctx, "sendLocation", {
+      return send(ctx, "sendLocation", {
         latitude: args.latitude,
         longitude: args.longitude,
         ...(args.live_period ? { live_period: args.live_period } : {}),
         ...threadOf(ctx),
       });
-      return { ok: true, messageId: String(sent.message_id) };
     },
   });
 
@@ -120,8 +132,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     anyOf: ["chat"],
     scopes: ["chat", "dm"],
     async execute(args, ctx) {
-      const sent = await call<TgMessage>(ctx, "sendDice", { ...(args.emoji ? { emoji: args.emoji } : {}), ...threadOf(ctx) });
-      return { ok: true, messageId: String(sent.message_id), emoji: sent.dice?.emoji ?? args.emoji ?? "🎲", value: sent.dice?.value ?? null };
+      return send(ctx, "sendDice", { ...(args.emoji ? { emoji: args.emoji } : {}), ...threadOf(ctx) }, sent => ({ emoji: sent.dice?.emoji ?? args.emoji ?? "🎲", value: sent.dice?.value ?? null }));
     },
   });
 
@@ -136,7 +147,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
     async execute(args, ctx) {
       const ids = [...new Set(args.message_ids)].sort((a, b) => a - b);
       await call<boolean>(ctx, "deleteMessages", { message_ids: ids });
-      return { ok: true, deleted: ids.length };
+      return { ok: true, requested: ids.length };
     },
   });
 
@@ -437,8 +448,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
         throw new PluginToolError("send requires number or emoji.");
       }
       const chosen = set.stickers[index]!;
-      const sent = await call<TgMessage>(ctx, "sendSticker", { sticker: chosen.file_id, ...threadOf(ctx) });
-      return { ok: true, messageId: String(sent.message_id), set: set.name, number: index + 1, emoji: chosen.emoji ?? null };
+      return send(ctx, "sendSticker", { sticker: chosen.file_id, ...threadOf(ctx) }, () => ({ set: set.name, number: index + 1, emoji: chosen.emoji ?? null }));
     },
   });
 
@@ -460,7 +470,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
       if (!args.business_connection_id) {
         throw new PluginToolError("Telegram only allows sending a checklist through a connected Business account. Provide business_connection_id.");
       }
-      const sent = await call<TgMessage>(ctx, "sendChecklist", {
+      return send(ctx, "sendChecklist", {
         business_connection_id: args.business_connection_id,
         checklist: {
           title: args.title,
@@ -468,8 +478,7 @@ export function createTelegramTools(api: TelegramApi, instanceId: string): Chann
           ...(args.others_can_add_tasks !== undefined ? { others_can_add_tasks: args.others_can_add_tasks } : {}),
           ...(args.others_can_mark_tasks_as_done !== undefined ? { others_can_mark_tasks_as_done: args.others_can_mark_tasks_as_done } : {}),
         },
-      });
-      return { ok: true, messageId: String(sent.message_id), tasks: args.tasks.length };
+      }, () => ({ tasks: args.tasks.length }));
     },
   });
 

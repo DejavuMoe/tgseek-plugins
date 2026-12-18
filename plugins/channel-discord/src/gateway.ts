@@ -66,7 +66,7 @@ export class DiscordGateway {
         const fatal = FATAL_CLOSE.get(code);
         if (fatal) {
           this.fatal = fatal;
-          this.options.onStatus({ state: "error", error: fatal, closeCode: code });
+          this.options.onStatus({ state: "error", error: fatal, problems: [{ code: "gateway_fatal", message: fatal }], closeCode: code });
           for (const r of this.readyResolvers.splice(0)) r.reject(new Error(fatal));
           return;
         }
@@ -107,11 +107,14 @@ export class DiscordGateway {
     const local = new AbortController();
     const signal = AbortSignal.any([outer, local.signal]);
     let heartbeat: ReturnType<typeof setTimeout> | undefined;
+    let handshake = setTimeout(() => socket.close(4000, "HELLO timeout"), 20_000);
+    let hello = false;
     let acked = true;
     const beat = () => this.send({ op: OP.HEARTBEAT, d: this.seq });
     const stopBeat = () => { clearTimeout(heartbeat); clearInterval(heartbeat); };
 
     const onMessage = async (ev: MessageEvent) => {
+      if (signal.aborted) return;
       let payload: GatewayPayload;
       try {
         payload = JSON.parse(socketText(ev.data)) as GatewayPayload;
@@ -121,6 +124,10 @@ export class DiscordGateway {
       if (typeof payload.s === "number") this.seq = payload.s;
       switch (payload.op) {
         case OP.HELLO: {
+          if (hello) return;
+          hello = true;
+          clearTimeout(handshake);
+          handshake = setTimeout(() => socket.close(4000, "READY or RESUMED timeout"), 30_000);
           const interval = Number((payload.d as { heartbeat_interval?: number })?.heartbeat_interval ?? 41_250);
           heartbeat = setTimeout(() => {
             beat();
@@ -177,6 +184,8 @@ export class DiscordGateway {
             this.options.log.warn("discord dispatch failed", { type, err: errorMessage(err) });
           }
           if (type === "READY" || type === "RESUMED") {
+            if (signal.aborted) return;
+            clearTimeout(handshake);
             this.established = true;
             this.options.onStatus({ state: "connected", transport: "gateway" });
             for (const r of this.readyResolvers.splice(0)) r.resolve();
@@ -193,6 +202,7 @@ export class DiscordGateway {
       await socketOpened(socket, signal);
       return await socketClosed(socket, signal);
     } finally {
+      clearTimeout(handshake);
       stopBeat();
       local.abort();
       this.socket = undefined;

@@ -37,7 +37,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, errorMessage, fromBase64, hmacHex, Inbound, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
+  ReconnectBackoff, waitReady, errorMessage, fromBase64, hmacHex, abortable, Inbound, inboundLinks, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { describe, numericChoice, segmentsOf, textAfterMention, type MediaRef, type Segment } from "./segments.ts";
 import { createOneBotTools, ONEBOT_TOOL_NAMES } from "./tools.ts";
@@ -224,7 +224,8 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       });
       if (httpRes.status === 401 || httpRes.status === 403) throw new OneBotError(action, httpRes.status, "access token rejected");
       if (httpRes.status === 404) throw new OneBotError(action, 404, "action not supported by the implementation");
-      res = (await httpRes.json().catch(() => ({ status: "failed", retcode: httpRes.status }))) as ApiResponse;
+      if (!httpRes.ok) throw new OneBotError(action, httpRes.status, "HTTP error");
+      res = (await httpRes.json()) as ApiResponse;
     } else {
       const socket = apiSocket;
       if (!socket) throw new OneBotError(action, -1, "the OneBot implementation is not connected");
@@ -247,6 +248,9 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     if (res.status === "failed" || (res.retcode !== undefined && res.retcode !== 0 && res.retcode !== 1)) {
       throw new OneBotError(action, res.retcode ?? -1, res.wording || res.msg || "failed");
     }
+    if (!((res.status === "ok" && res.retcode === 0) || (res.status === "async" && res.retcode === 1))) {
+      throw new Error(`invalid OneBot response for ${action}`);
+    }
     return res.data as T;
   }
 
@@ -258,18 +262,38 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     }
   }
 
-  async function refreshAccount(): Promise<void> {
+  function rememberGroup(id: string, name: string) {
+    if (!/^[1-9]\d{0,14}$/.test(id)) return;
+    groups.set(id, name);
+    rememberRoute(id, "group");
+  }
+
+  function rememberRoute(id: string, kind: "dm" | "group") {
+    const key = `route:${selfId}:${id}`;
+    const previous = ctx.storage.get(key);
+    if (previous !== kind) ctx.storage.set(key, previous ? "ambiguous" : kind);
+  }
+
+  async function refreshGroups(connection = apiSocket) {
+    const list = await call<Array<{ group_id: number | string; group_name?: string }>>("get_group_list");
+    if (connection !== apiSocket) return;
+    for (const g of list ?? []) rememberGroup(String(g.group_id), g.group_name ?? String(g.group_id));
+  }
+
+  async function refreshAccount(connection = apiSocket): Promise<void> {
     const info = await call<{ user_id: number | string; nickname?: string }>("get_login_info");
+    if (connection !== apiSocket) return;
     const id = String(info.user_id);
     if (config.selfId && id !== config.selfId) throw new Error(`connected account ${id} is not the configured selfId ${config.selfId}`);
+    if (id !== selfId) groups.clear();
     selfId = id;
     selfName = info.nickname || ctx.name;
     try {
-      const list = await call<Array<{ group_id: number | string; group_name?: string }>>("get_group_list");
-      for (const g of list ?? []) groups.set(String(g.group_id), g.group_name ?? String(g.group_id));
+      await refreshGroups(connection);
     } catch (err) {
       ctx.log.debug("onebot get_group_list failed", { err: errorMessage(err) });
     }
+    if (connection !== apiSocket) return;
     ctx.reportStatus({ state: "connected", mode: config.mode, account: `${selfName} (${selfId})`, groups: groups.size });
   }
 
@@ -342,7 +366,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     const local = (prompts.get(chatId) ?? []).slice().reverse();
     if (replyId) {
       const replied = local.find((p) => p.messageId === replyId);
-      if (replied && usable(replied)) return replied;
+      return replied && usable(replied) ? replied : undefined;
     }
     const found = local.find(usable);
     if (found || !privateChat) return found;
@@ -364,7 +388,10 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     if (!anonymous && selfId && userId === selfId) return;
     const chatId = isGroup ? String(ev.group_id) : userId;
     const chatType: ChatType = isGroup ? "group" : "private";
-    if (isGroup && !groups.has(chatId)) groups.set(chatId, chatId);
+    if (!/^[1-9]\d{0,14}$/.test(chatId)) return;
+    if (isGroup) rememberGroup(chatId, groups.get(chatId) ?? chatId);
+    else if (ev.message_type === "private") rememberRoute(chatId, "dm");
+    else return;
     const segments: Segment[] = segmentsOf(ev.message ?? ev.raw_message ?? "");
     const nameOf = (qq: string) => (qq === selfId ? selfName : names.get(qq));
     const parsed = describe(segments, selfId, nameOf);
@@ -429,6 +456,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       messageId: String(ev.message_id),
       sender: { id: userId, name, isBot: false, kind: anonymous ? "anonymous_member" : "user" },
       kind: (parsed.images.length || parsed.attachments.length) && !segments.some((s) => s.type === "text" && s.data.text?.trim()) ? "media" : "text",
+      ...inboundLinks(segments.map(s => s.type === "share" ? s.data.url : undefined)),
       text: parsed.text || "[图片]",
       ...(replyTo ? { replyTo } : {}),
       mentionsSelf: parsed.mentionsSelf,
@@ -477,7 +505,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         const operator = ev.operator_id !== undefined ? String(ev.operator_id) : undefined;
         if (ev.notice_type === "group_increase") {
           if (userId === selfId) {
-            groups.set(groupId, groupId);
+            rememberGroup(groupId, groupId);
             await memberEvent("self_added", groupId, userId, operator);
             return;
           }
@@ -490,6 +518,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         } else if (ev.notice_type === "group_decrease") {
           if (ev.sub_type === "kick_me" || userId === selfId) {
             groups.delete(groupId);
+            ctx.storage.delete(`route:${selfId}:${groupId}`);
             await memberEvent("self_removed", groupId, selfId ?? userId, operator);
             return;
           }
@@ -518,20 +547,26 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   }
 
   /** One raw frame from a socket: an API response or an event. */
-  async function onFrame(raw: string): Promise<void> {
+  async function onFrame(raw: string, acceptsResponses = true): Promise<void> {
     let data: ApiResponse & OneBotEvent;
     try {
       data = JSON.parse(raw) as ApiResponse & OneBotEvent;
     } catch {
       return;
     }
-    if (onResponse(data)) return;
+    if (acceptsResponses && onResponse(data)) return;
     if (data.post_type) await onEvent(data).catch((err) => ctx.log.warn("onebot event failed", { err: errorMessage(err) }));
   }
 
   // ------------------------------------------------------------ outbound
 
-  const isGroupChat = (chatId: string) => groups.has(chatId);
+  async function isGroupChat(chatId: string): Promise<boolean> {
+    if (!groups.has(chatId) && !ctx.storage.get(`route:${selfId}:${chatId}`)) await refreshGroups();
+    const key = `route:${selfId}:${chatId}`;
+    const route = ctx.storage.get(key);
+    if (/^[1-9]\d{0,14}$/.test(chatId) && (route === "group" || route === "dm")) return route === "group";
+    throw new Error("unknown or ambiguous OneBot destination");
+  }
 
   async function pace(chatId: string): Promise<void> {
     const last = lastSendAt.get(chatId) ?? 0;
@@ -542,7 +577,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
 
   async function sendSegments(chatId: string, segments: Segment[]): Promise<string> {
     await pace(chatId);
-    const result = isGroupChat(chatId)
+    const result = await isGroupChat(chatId)
       ? await call<{ message_id: number | string }>("send_group_msg", { group_id: Number(chatId), message: segments })
       : await call<{ message_id: number | string }>("send_private_msg", { user_id: Number(chatId), message: segments });
     return String(result.message_id);
@@ -553,7 +588,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   /** `upload_*_file` with base64:// is supported by NapCat, Lagrange.OneBot and LLOneBot (not by go-cqhttp). */
   async function uploadFile(chatId: string, file: { name: string; bytes: Uint8Array }, caption: string | undefined): Promise<string> {
     const base64 = `base64://${toBase64(file.bytes)}`;
-    if (isGroupChat(chatId)) await call("upload_group_file", { group_id: Number(chatId), file: base64, name: file.name });
+    if (await isGroupChat(chatId)) await call("upload_group_file", { group_id: Number(chatId), file: base64, name: file.name });
     else await call("upload_private_file", { user_id: Number(chatId), file: base64, name: file.name });
     const notice = caption ? `${caption}\n[文件 ${file.name}]` : `[文件 ${file.name}]`;
     return sendSegments(chatId, [{ type: "text", data: { text: notice } }]);
@@ -586,19 +621,14 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       const id = await sendSegments(chatId, segments);
       if (data.length) {
         const vf = /^vf:[^:]+:([^:]+):\d$/.exec(data[0]!);
-        addPrompt({ chatId, chatType: isGroupChat(chatId) ? "group" : "private", messageId: id, data, ...(vf ? { userId: vf[1] } : {}), at: Date.now() });
+        addPrompt({ chatId, chatType: await isGroupChat(chatId) ? "group" : "private", messageId: id, data, ...(vf ? { userId: vf[1] } : {}), at: Date.now() });
       }
       return id;
     },
 
     async deleteMessage(_chatId, messageId) {
-      try {
-        await call("delete_msg", { message_id: Number(messageId) });
-        return true;
-      } catch (err) {
-        ctx.log.debug("onebot delete_msg failed", { err: errorMessage(err) });
-        return false;
-      }
+      await call("delete_msg", { message_id: Number(messageId) });
+      return true;
     },
 
     async sendDocument(chatId, file, caption, opts = {}) {
@@ -673,7 +703,8 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         if (!/^\d{5,12}$/.test(query)) return null;
         try {
           const info = await call<{ group_id: number; group_name?: string }>("get_group_info", { group_id: Number(query) });
-          groups.set(query, info.group_name ?? query);
+          if (String(info.group_id) !== query) return null;
+          rememberGroup(query, info.group_name ?? query);
           return { chatId: query, chatType: "group", title: info.group_name ?? query };
         } catch {
           return null;
@@ -720,25 +751,33 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       }
     },
     async ban(chatId, userId, opts = {}) {
-      ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
-      softMuted.delete(`${chatId}:${userId}`);
       // QQ has no timed ban: kick, refuse new join requests, and re-kick while the local ban lasts.
       await call("set_group_kick", { group_id: Number(chatId), user_id: Number(userId), reject_add_request: !opts.untilMs });
+      ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
+      softMuted.delete(`${chatId}:${userId}`);
     },
     async unban(chatId, userId) {
       ctx.storage.delete(`ban:${chatId}:${userId}`);
     },
     async kick(chatId, userId) {
-      softMuted.delete(`${chatId}:${userId}`);
       await call("set_group_kick", { group_id: Number(chatId), user_id: Number(userId), reject_add_request: false });
+      softMuted.delete(`${chatId}:${userId}`);
     },
     async lockChat(chatId, mode) {
       if (mode === "links") throw new Error("QQ groups cannot restrict links only");
-      await call("set_group_whole_ban", { group_id: Number(chatId), enable: true });
-      return { wholeBan: false };
+      const info = await call<{ whole_ban?: boolean; is_whole_ban?: boolean }>("get_group_info", { group_id: Number(chatId), no_cache: true });
+      const wholeBan = info?.whole_ban ?? info?.is_whole_ban;
+      if (typeof wholeBan !== "boolean") throw new Error("cannot verify the current QQ whole-group mute");
+      if (!wholeBan) {
+        await call("set_group_whole_ban", { group_id: Number(chatId), enable: true });
+        ctx.storage.set(`lock:${chatId}`, true);
+      }
+      return { wholeBan };
     },
-    async unlockChat(chatId) {
+    async unlockChat(chatId, snapshot) {
+      if ((snapshot as { wholeBan?: boolean } | null)?.wholeBan || !ctx.storage.get(`lock:${chatId}`)) return;
       await call("set_group_whole_ban", { group_id: Number(chatId), enable: false });
+      ctx.storage.delete(`lock:${chatId}`);
     },
     async approveJoinRequest(chatId, userId) {
       const flag = joinRequests.get(`${chatId}:${userId}`);
@@ -763,9 +802,10 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   // ------------------------------------------------------------ transports
 
   async function forwardLoop(signal: AbortSignal, first: { resolve(): void; reject(err: Error): void }): Promise<void> {
-    let failures = 0;
+    const retry = new ReconnectBackoff();
     let settled = false;
     while (!signal.aborted) {
+      let connectedAt: number | undefined;
       let ws: WebSocket | undefined;
       try {
         ws = deps.connect
@@ -775,33 +815,39 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
             ...(accessToken ? { headers: { authorization: `Bearer ${accessToken}` } } : {}),
           });
         const socket = ws;
-        socket.addEventListener("message", (ev) => void onFrame(socketText((ev as MessageEvent).data)));
+        const connection = { send: (data: string) => socket.send(data), close: () => socket.close() };
+        socket.addEventListener("message", (ev) => {
+          if (apiSocket === connection) void onFrame(socketText((ev as MessageEvent).data));
+        });
+        socket.addEventListener("close", () => {
+          if (apiSocket === connection) failPending("the OneBot connection closed");
+        });
         await socketOpened(socket, signal);
-        apiSocket = { send: (data) => socket.send(data), close: () => socket.close() };
-        await refreshAccount();
-        failures = 0;
+        apiSocket = connection;
+        await abortable(refreshAccount(), signal);
+        connectedAt = Date.now();
         if (!settled) { settled = true; first.resolve(); }
         await socketClosed(socket, signal);
       } catch (err) {
         if (signal.aborted) break;
-        failures++;
-        ctx.log.warn("onebot forward connection failed", { err: errorMessage(err), failures });
+        ctx.log.warn("onebot forward connection failed", { err: errorMessage(err) });
         try { ws?.close(); } catch { /* ignore */ }
         if (!settled) { settled = true; first.reject(err instanceof Error ? err : new Error(String(err))); return; }
       } finally {
+        ws?.close();
         apiSocket = undefined;
         failPending("the OneBot connection closed");
       }
       if (signal.aborted) break;
       ctx.reportStatus({ state: "reconnecting", mode: "forward" });
-      await sleep(backoffMs(failures, 30_000), signal).catch(() => undefined);
+      await sleep(retry.next(connectedAt, Date.now(), 30_000), signal).catch(() => undefined);
     }
   }
 
   const adapter: ChannelAdapter = {
     port,
     modPort,
-    tools: createOneBotTools({ instanceId: ctx.instanceId, call, selfId: () => selfId, rememberGroup: (id, name) => groups.set(id, name) }),
+    tools: createOneBotTools({ instanceId: ctx.instanceId, call, selfId: () => selfId, rememberGroup }),
     interactionPort: {
       async answerAction(actionId, textValue) {
         const target = actionTargets.get(actionId);
@@ -816,6 +862,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     isRunning: () => running && (config.mode === "http" || apiSocket !== undefined),
 
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
       stopper = new AbortController();
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
@@ -823,15 +870,16 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         const first = Promise.withResolvers<void>();
         loop = forwardLoop(signal, first);
         try {
-          await first.promise;
+          await waitReady(first.promise, loop, signal);
+          signal.throwIfAborted();
         } catch (err) {
           stopper.abort(err);
-          await loop.catch(() => undefined);
+          void loop?.catch(() => undefined);
           loop = undefined;
           throw err;
         }
       } else if (config.mode === "http") {
-        await refreshAccount();
+        await abortable(refreshAccount(), signal);
       } else {
         ctx.reportStatus({ state: "waiting", mode: "reverse", endpoint: ctx.wsPath });
       }
@@ -855,7 +903,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       const raw = await req.text();
       if (!(await verifyOneBotSignature(signatureSecret, raw, req.headers.get("x-signature") ?? ""))) return text("invalid signature", 401);
       if (config.selfId && req.headers.get("x-self-id") && req.headers.get("x-self-id") !== config.selfId) return text("unexpected account", 403);
-      void onFrame(raw);
+      void onFrame(raw, false);
       return new Response(null, { status: 204 });
     },
 
@@ -867,13 +915,21 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       if (!["universal", "api", "event"].includes(role)) return null;
       const headerSelf = req.headers.get("x-self-id") ?? undefined;
       if (config.selfId && headerSelf && headerSelf !== config.selfId) return null;
+      let connection: typeof apiSocket;
       return {
         open(socket: ChannelSocket) {
-          if (headerSelf) selfId = headerSelf;
+          if (headerSelf && role !== "event" && selfId !== headerSelf) {
+            groups.clear();
+            selfId = headerSelf;
+          }
           if (role !== "event") {
-            apiSocket?.close();
-            apiSocket = { send: (data) => socket.send(data), close: () => socket.close(1000, "replaced") };
-            void refreshAccount().catch((err) => {
+            const old = apiSocket;
+            apiSocket = undefined;
+            failPending("the OneBot connection was replaced");
+            old?.close();
+            connection = apiSocket = { send: (data) => socket.send(data), close: () => socket.close(1000, "replaced") };
+            void refreshAccount(connection).catch((err) => {
+              if (apiSocket !== connection) return;
               ctx.log.warn("onebot reverse connection refused", { err: errorMessage(err) });
               ctx.reportStatus({ state: "error", mode: "reverse", error: errorMessage(err).slice(0, 200) });
               socket.close(4003, "account mismatch");
@@ -881,15 +937,15 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
           }
         },
         message(_socket, data) {
-          void onFrame(typeof data === "string" ? data : new TextDecoder().decode(data));
+          if (role !== "event" && apiSocket !== connection) return;
+          void onFrame(typeof data === "string" ? data : new TextDecoder().decode(data), role !== "event");
         },
-        close(socket) {
-          if (role !== "event" && apiSocket) {
+        close() {
+          if (connection && apiSocket === connection) {
             apiSocket = undefined;
             failPending("the OneBot connection closed");
             ctx.reportStatus({ state: "waiting", mode: "reverse", endpoint: ctx.wsPath });
           }
-          void socket;
         },
       };
     },
@@ -912,7 +968,7 @@ export default definePlugin({
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
   names: { "zh-CN": "QQ 通道（OneBot v11）" },
   descriptions: { "zh-CN": "通过正向或反向 WebSocket、HTTP 接入 OneBot v11 机器人，支持数字选项回复、入群验证、群管理和图片收发。" },
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

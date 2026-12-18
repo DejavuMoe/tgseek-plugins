@@ -144,7 +144,12 @@ export class IlinkClient {
       if (signal?.aborted) throw err;
       throw new IlinkError(endpoint, 0, `network error: ${scrub(errorMessage(err), token)}`);
     }
-    const raw = await res.text().catch(() => "");
+    let raw: string;
+    try {
+      raw = await res.text();
+    } catch (err) {
+      throw new IlinkError(endpoint, res.status, `response read failed: ${scrub(errorMessage(err), token)}`);
+    }
     if (!res.ok) throw new IlinkError(endpoint, res.status, scrub(raw || `HTTP ${res.status}`, token));
     let parsed: Record<string, unknown>;
     try {
@@ -155,6 +160,9 @@ export class IlinkClient {
     const code = typeof parsed.errcode === "number" && parsed.errcode !== 0 ? parsed.errcode
       : typeof parsed.ret === "number" && parsed.ret !== 0 ? parsed.ret : 0;
     if (code !== 0) throw new IlinkError(endpoint, code, scrub(String(parsed.errmsg ?? "error"), token));
+    if ((endpoint === "sendmessage" || endpoint === "getupdates") && parsed.ret !== 0 && parsed.errcode !== 0) {
+      throw new IlinkError(endpoint, res.status, "missing iLink success receipt");
+    }
     return parsed as T;
   }
 }

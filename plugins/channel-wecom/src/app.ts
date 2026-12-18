@@ -82,6 +82,7 @@ export class WeComAppApi {
   }
 
   private async read(path: string, res: Response): Promise<ApiBody> {
+    if (!res.ok) throw new Error(`WeCom ${path} HTTP ${res.status}`);
     let body: ApiBody;
     try {
       body = (await res.json()) as ApiBody;
@@ -131,13 +132,13 @@ export class WeComAppApi {
   /** `POST /cgi-bin/message/send` with any message body (`{ msgtype, [msgtype]: … }`): returns the `msgid`. */
   async sendAny(toUser: string, message: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
     const res = await this.post("/cgi-bin/message/send", { touser: toUser, agentid: this.agentId, ...message }, signal);
-    return typeof res.msgid === "string" ? res.msgid : "";
+    if (res.errcode !== 0 || typeof res.msgid !== "string" || !res.msgid.trim()) throw new Error("missing WeCom message receipt");
+    return res.msgid;
   }
 
   /** `POST /cgi-bin/message/send`: returns the `msgid`. */
   async sendMessage(toUser: string, msgtype: "markdown" | "text", content: string, signal?: AbortSignal): Promise<string> {
-    const res = await this.post("/cgi-bin/message/send", { touser: toUser, msgtype, agentid: this.agentId, [msgtype]: { content } }, signal);
-    return typeof res.msgid === "string" ? res.msgid : "";
+    return this.sendAny(toUser, { msgtype, [msgtype]: { content } }, signal);
   }
 
   sendMarkdown(toUser: string, content: string, signal?: AbortSignal): Promise<string> {
@@ -260,10 +261,15 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       for (const piece of splitBytes(render(message), MAX_APP_BYTES)) {
         id = markdown ? await api.sendMarkdown(chatId, piece) : await api.sendText(chatId, piece);
       }
-      return id || `${chatId}-${Date.now()}`;
+      if (!id) throw new Error("missing WeCom message receipt");
+      return id;
     },
 
     /** Uploads temporary media and sends it; a caption follows as a text message (video carries it as its description). */
+    async sendDocument(chatId, file, caption) {
+      return port.sendMedia!(chatId, { kind: "document", filename: file.name, bytes: file.bytes, caption });
+    },
+
     async sendMedia(chatId: string, media: OutboundMedia) {
       const type = appMediaType(media);
       const mediaId = await api.uploadMedia(type, media.filename, media.bytes, media.mime);
@@ -275,7 +281,8 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       if (caption && type !== "video") {
         for (const piece of splitBytes(caption, MAX_APP_BYTES)) await api.sendText(chatId, piece).catch((err) => ctx.log.debug("wecom caption failed", { err: errorMessage(err) }));
       }
-      return id || `${chatId}-${Date.now()}`;
+      if (!id) throw new Error("missing WeCom message receipt");
+      return id;
     },
 
     messageLink: () => null,

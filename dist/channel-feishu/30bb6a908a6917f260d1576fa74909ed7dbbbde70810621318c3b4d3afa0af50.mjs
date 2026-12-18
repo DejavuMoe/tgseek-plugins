@@ -26,6 +26,35 @@ function backoffMs(attempt, maxMs = 60000) {
   const base = Math.min(maxMs, 1000 * 2 ** Math.min(attempt, 16));
   return Math.round(base / 2 + Math.random() * (base / 2));
 }
+
+class ReconnectBackoff {
+  attempt = 0;
+  next(connectedAt, now = Date.now(), cap = 60000, minimum = 0) {
+    if (connectedAt !== undefined && now - connectedAt >= 60000)
+      this.attempt = 0;
+    const attempt = this.attempt++;
+    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+  }
+}
+async function abortable(promise, signal) {
+  if (!signal)
+    return promise;
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([promise, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+function waitReady(first, loop, signal) {
+  const exited = loop.then(() => {
+    throw new Error("connection stopped before startup");
+  });
+  return abortable(Promise.race([first, exited]), signal);
+}
 function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
@@ -120,13 +149,39 @@ function text(body, status = 200) {
   return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 async function readCapped(res, maxBytes) {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  return bytes;
+  const tooLarge = new Error(`file is larger than ${maxBytes} bytes`);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    throw tooLarge;
+  }
+  if (!res.body)
+    return new Uint8Array;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      if (value.byteLength)
+        chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 function hostAllowed(patterns, host) {
   const name = host.toLowerCase().replace(/\.$/, "");
@@ -176,6 +231,8 @@ function socketOpened(socket, signal, timeoutMs = 20000) {
     const onError = () => fail(new Error("WebSocket connection failed"));
     const onClose = (ev) => fail(new Error(`WebSocket closed during connect (${ev.code})`));
     const onAbort = () => fail(new Error("aborted"));
+    if (signal.aborted)
+      return onAbort();
     socket.addEventListener("open", onOpen);
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
@@ -197,6 +254,8 @@ function socketClosed(socket, signal) {
       } catch {}
       resolve(1000);
     };
+    if (signal.aborted)
+      return onAbort();
     socket.addEventListener("close", onClose, { once: true });
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -213,16 +272,32 @@ class Inbound {
   detach() {
     this.sink = undefined;
   }
+  async dispatch(event) {
+    if (this.sink)
+      await this.sink(event);
+    else if (!await this.ctx.inbound.dispatch(event))
+      throw new Error("inbound event was rejected");
+  }
   async emit(event) {
     try {
-      if (this.sink)
-        await this.sink(event);
-      else
-        await this.ctx.inbound.dispatch(event);
+      await this.dispatch(event);
     } catch (err) {
       this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
     }
   }
+}
+function inboundLinks(targets) {
+  const links = new Set;
+  for (const target of targets) {
+    if (typeof target !== "string")
+      continue;
+    const url = target.trim();
+    if (url)
+      links.add(url);
+    if (links.size === 50)
+      break;
+  }
+  return links.size ? { links: [...links] } : {};
 }
 var MAX_REACTIONS = 20;
 var MAX_REACTION_CHARS = 64;
@@ -236,6 +311,9 @@ function reactionList(names) {
       break;
   }
   return out;
+}
+function matchesPreview(partial, finalText) {
+  return !!partial.trim() && finalText.startsWith(partial);
 }
 
 // lib/markdown.ts
@@ -280,15 +358,18 @@ class FeishuApi {
   base;
   appId;
   appSecret;
+  lifetime;
   token;
   pending;
-  constructor(http, base, appId, appSecret) {
+  constructor(http, base, appId, appSecret, lifetime) {
     this.http = http;
     this.base = base;
     this.appId = appId;
     this.appSecret = appSecret;
+    this.lifetime = lifetime;
   }
   async tenantToken(signal) {
+    signal?.throwIfAborted();
     if (this.token && this.token.expiresAt > Date.now() + 300000)
       return this.token.value;
     this.pending ??= (async () => {
@@ -297,7 +378,7 @@ class FeishuApi {
           method: "POST",
           headers: { "content-type": "application/json; charset=utf-8" },
           body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
-          signal
+          signal: AbortSignal.any([AbortSignal.timeout(20000), ...this.lifetime ? [this.lifetime] : []])
         });
         const body = await res.json();
         if (body.code !== 0 || !body.tenant_access_token)
@@ -308,7 +389,7 @@ class FeishuApi {
         this.pending = undefined;
       }
     })();
-    return this.pending;
+    return abortable(this.pending, signal);
   }
   async raw(method, path, options = {}) {
     const token = await this.tenantToken(options.signal);
@@ -332,15 +413,29 @@ class FeishuApi {
     }
   }
   async request(method, path, options = {}) {
+    const deadline = Date.now() + 30000;
     for (let attempt = 0;; attempt++) {
       const res = await this.raw(method, path, options);
+      if (res.status === 429) {
+        res.body?.cancel().catch(() => {});
+        const header = res.headers.get("retry-after")?.trim();
+        const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? "") - Date.now();
+        const wait = Number.isFinite(delay) && delay >= 0 ? delay : 1000 * (attempt + 1);
+        if (attempt >= 3 || Date.now() + wait >= deadline)
+          throw new FeishuApiError(path, 429, "rate limited", 429);
+        await sleep(wait, options.signal);
+        continue;
+      }
       let body;
       try {
         body = await res.json();
       } catch {
         throw new FeishuApiError(path, -1, `invalid response (HTTP ${res.status})`, res.status);
       }
-      if ((res.status === 429 || body.code === 99991400) && attempt < 3) {
+      if (res.status >= 500 || !res.ok && !body?.code || typeof body?.code !== "number") {
+        throw new FeishuApiError(path, -1, "invalid response", res.status);
+      }
+      if (body.code === 99991400 && attempt < 3) {
         await sleep(1000 * (attempt + 1), options.signal);
         continue;
       }
@@ -527,7 +622,7 @@ function headerOf(frame, key) {
 }
 
 // plugins/channel-feishu/src/tools.ts
-import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
 var FEISHU_TOOL_NAMES = ["feishu_send_card", "feishu_set_chat_info"];
 var CARD_TEMPLATES = ["blue", "wathet", "turquoise", "green", "yellow", "orange", "red", "carmine", "violet", "purple", "indigo", "grey", "default"];
 function buildRichCard(input) {
@@ -583,8 +678,14 @@ function createFeishuTools(deps) {
       ownInstance(ctx);
       const card = buildRichCard({ title: args.title, markdown: args.markdown, ...args.template ? { template: args.template } : {}, ...args.buttons ? { buttons: args.buttons } : {} });
       const thread = ctx.turn?.threadId;
-      const messageId = await call("send the card", () => deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {}));
-      return { ok: true, messageId };
+      try {
+        const messageId = await deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {});
+        return new ChannelToolResult({ ok: true, messageId }, { kind: "text", certainty: "sent" });
+      } catch (err) {
+        if (err instanceof FeishuApiError && err.code > 0)
+          throw new PluginToolError(`Feishu refused to send the card: ${err.msg} (${err.code})`);
+        return new ChannelToolResult({ ok: false, uncertain: true }, { kind: "text", certainty: "uncertain" });
+      }
     }
   });
   const setChatInfo = defineChannelTool({
@@ -694,11 +795,14 @@ function parseContent(type, content, mentions = []) {
     case "post": {
       const post = data.content ? data : Object.values(data).find((v) => v && typeof v === "object" && ("content" in v));
       const imageKeys = [];
+      const links = [];
       const lines = (post?.content ?? []).map((line) => line.map((node) => {
         switch (node.tag) {
           case "text":
             return node.text ?? "";
           case "a":
+            if (node.href)
+              links.push(node.href);
             return node.href ? `${node.text ?? node.href} (${node.href})` : node.text ?? "";
           case "at":
             return `@${node.user_name ?? node.user_id ?? ""}`;
@@ -716,7 +820,7 @@ function parseContent(type, content, mentions = []) {
       }).join(""));
       const body = [post?.title, ...lines].filter(Boolean).join(`
 `);
-      return { text: withMentions(body), imageKeys, files: [] };
+      return { ...inboundLinks(links), text: withMentions(body), imageKeys, files: [] };
     }
     case "image":
       return { text: "[\u56FE\u7247]", imageKeys: typeof data.image_key === "string" ? [data.image_key] : [], files: [] };
@@ -853,7 +957,7 @@ function createFeishuInstance(ctx, deps = {}) {
   const encryptKey = config.encryptKeySecret ? ctx.secrets.resolve(config.encryptKeySecret) : undefined;
   if (config.mode === "webhook" && !verificationToken && !encryptKey)
     throw new Error("webhook mode needs verificationTokenSecret or encryptKeySecret to authenticate Feishu requests");
-  const api = new FeishuApi(ctx.http, base, config.appId, appSecret);
+  const api = new FeishuApi(ctx.http, base, config.appId, appSecret, ctx.signal);
   const inbound = new Inbound(ctx);
   const names = new TtlMap(3600000, 5000);
   const chats = new TtlMap(3600000, 2000);
@@ -928,6 +1032,9 @@ function createFeishuInstance(ctx, deps = {}) {
     if (!senderId || event.sender.sender_type !== "user")
       return;
     const p2p = msg.chat_type === "p2p";
+    p2pChats.set(msg.chat_id, p2p);
+    if (p2p)
+      peers.set(msg.chat_id, senderId);
     const mutedUntil = p2p ? undefined : softMuted.get(`${msg.chat_id}:${senderId}`);
     if (mutedUntil !== undefined) {
       if (mutedUntil > Date.now()) {
@@ -953,6 +1060,7 @@ function createFeishuInstance(ctx, deps = {}) {
       sender: { id: senderId, name: await userName(senderId), isBot: false, kind: "user" },
       kind: msg.message_type === "text" || msg.message_type === "post" ? "text" : "media",
       text: parsed.text,
+      ...parsed.links ? { links: parsed.links } : {},
       ...msg.parent_id ? { replyTo: {
         messageId: msg.parent_id,
         ...sentChats.get(msg.parent_id)?.chatId === chatId ? { fromSelf: true } : {}
@@ -1015,7 +1123,12 @@ function createFeishuInstance(ctx, deps = {}) {
     if (typeof data !== "string" || !chatId || !userId)
       return {};
     const messageId = action.context?.open_message_id;
-    const p2p = await isP2p(chatId);
+    const target = messageId ? sentChats.get(messageId) : undefined;
+    const p2p = target ? target.chatType === "private" : await isP2p(chatId);
+    if (p2p === undefined || target && target.chatId !== (p2p ? userId : chatId))
+      return {};
+    if (p2p)
+      peers.set(chatId, userId);
     const answered = new Promise((resolve) => {
       answers.set(eventId, resolve);
       setTimeout(() => resolve(undefined), ANSWER_WAIT_MS);
@@ -1058,6 +1171,7 @@ function createFeishuInstance(ctx, deps = {}) {
       timestampMs: Number(event.action_time) || Date.now()
     } });
   }
+  const peers = new TtlMap(86400000);
   const p2pChats = new TtlMap(86400000);
   async function isP2p(chatId) {
     const cached = p2pChats.get(chatId);
@@ -1069,7 +1183,7 @@ function createFeishuInstance(ctx, deps = {}) {
       p2pChats.set(chatId, p2p);
       return p2p;
     } catch {
-      return false;
+      return;
     }
   }
   async function onEnvelope(envelope) {
@@ -1113,6 +1227,8 @@ function createFeishuInstance(ctx, deps = {}) {
   }
   async function deliver(chatId, msgType, content, opts = {}) {
     const id = await postMessage(chatId, msgType, content, opts);
+    if (typeof id !== "string" || !id.trim())
+      throw new Error("missing Feishu message receipt");
     sentChats.set(id, { chatId, chatType: chatId.startsWith("oc_") ? "group" : "private" });
     return id;
   }
@@ -1126,6 +1242,8 @@ function createFeishuInstance(ctx, deps = {}) {
         });
         return data.message_id;
       } catch (err) {
+        if (!(err instanceof FeishuApiError && err.code > 0 && (err.code === 230011 || /(?:message|reply target).*(?:deleted|recalled|not found|does not exist)/i.test(err.msg))))
+          throw err;
         ctx.log.debug("feishu reply failed, sending normally", { err: errorMessage(err) });
       }
     }
@@ -1185,7 +1303,7 @@ function createFeishuInstance(ctx, deps = {}) {
     },
     async send(chatId, message, opts = {}) {
       const draft = drafts.get(draftKey(chatId, opts.threadId));
-      if (draft) {
+      if (draft && opts.replyTo === undefined && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
         drafts.delete(draftKey(chatId, opts.threadId));
         try {
           await editMessage(draft.messageId, message, opts.buttons ?? []);
@@ -1303,9 +1421,14 @@ function createFeishuInstance(ctx, deps = {}) {
       async lookupChat(query) {
         if (!query.startsWith("oc_"))
           return null;
+        const peer = peers.get(query);
+        if (peer)
+          return { chatId: peer, chatType: "private", title: await userName(peer) };
         try {
           const data = await api.request("GET", `/open-apis/im/v1/chats/${query}`);
-          return { chatId: query, chatType: data.chat_mode === "p2p" ? "private" : "group", title: data.name || query };
+          if (data.chat_mode === "p2p")
+            return null;
+          return { chatId: query, chatType: "group", title: data.name || query };
         } catch {
           return null;
         }
@@ -1321,8 +1444,10 @@ function createFeishuInstance(ctx, deps = {}) {
             const status = chat.ownerId === userId ? "owner" : restricted ? "restricted" : "member";
             return { id: userId, name: found.name || await userName(userId), isBot: false, status };
           }
-          if (!data.has_more || !data.page_token)
+          if (!data.has_more)
             break;
+          if (!data.page_token || page === 49)
+            return null;
           pageToken = data.page_token;
         }
         return { id: userId, name: await userName(userId), isBot: false, status: isBanned(chatId, userId) ? "banned" : "left" };
@@ -1330,7 +1455,9 @@ function createFeishuInstance(ctx, deps = {}) {
       async listAdministrators(chatId) {
         chats.delete(chatId);
         const chat = await chatInfo(chatId);
-        return chat.ownerId ? [{ id: chat.ownerId, name: await userName(chat.ownerId), isBot: false, status: "owner" }] : [];
+        if (!chat.ownerId)
+          throw new Error("Feishu group owner lookup was incomplete");
+        return [{ id: chat.ownerId, name: await userName(chat.ownerId), isBot: false, status: "owner" }];
       }
     }
   };
@@ -1342,16 +1469,16 @@ function createFeishuInstance(ctx, deps = {}) {
       softMuted.delete(`${chatId}:${userId}`);
     },
     async ban(chatId, userId, opts = {}) {
+      await removeMember(chatId, userId);
       ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
       softMuted.delete(`${chatId}:${userId}`);
-      await removeMember(chatId, userId);
     },
     async unban(chatId, userId) {
       ctx.storage.delete(`ban:${chatId}:${userId}`);
     },
     async kick(chatId, userId) {
-      softMuted.delete(`${chatId}:${userId}`);
       await removeMember(chatId, userId);
+      softMuted.delete(`${chatId}:${userId}`);
     },
     async lockChat(chatId, mode) {
       if (mode === "links")
@@ -1373,8 +1500,11 @@ function createFeishuInstance(ctx, deps = {}) {
   };
   async function startCardKitDraft(chatId, markdown, opts) {
     const created = await api.request("POST", "/open-apis/cardkit/v1/cards", {
-      body: { type: "card_json", data: JSON.stringify(buildCard(markdown, undefined, true)) }
+      body: { type: "card_json", data: JSON.stringify(buildCard(markdown, undefined, true)) },
+      signal: opts.signal
     });
+    if (!created.card_id)
+      throw new Error("missing CardKit receipt");
     const id = await deliver(chatId, "interactive", { type: "card", data: { card_id: created.card_id } }, opts);
     sent.set(id, { kind: "cardkit", cardId: created.card_id, sequence: 0 });
     return id;
@@ -1409,8 +1539,9 @@ function createFeishuInstance(ctx, deps = {}) {
         messageId = await startCardKitDraft(chatId, markdown, opts);
         cardKit = true;
       } catch (err) {
-        if (err instanceof FeishuApiError)
-          cardKitAvailable = false;
+        if (!(err instanceof FeishuApiError && err.path === "/open-apis/cardkit/v1/cards" && (err.code === 99991672 || err.code > 0 && /not supported|unsupported|no permission/i.test(err.msg))))
+          throw err;
+        cardKitAvailable = false;
         ctx.log.info("feishu CardKit streaming unavailable, using card edits", { err: errorMessage(err) });
         messageId = await deliver(chatId, "interactive", buildCard(`${markdown} \u258C`), opts);
         sent.set(messageId, { kind: "card" });
@@ -1501,12 +1632,16 @@ function createFeishuInstance(ctx, deps = {}) {
     }
   }
   async function wsLoop(signal, first) {
-    let failures = 0;
+    let reconnectMs = 0;
+    const retry = new ReconnectBackoff;
     let settled = false;
     while (!signal.aborted) {
+      let connectedAt;
       let ping;
       try {
-        const ep = await endpoint(signal);
+        const ep = await abortable(endpoint(signal), signal);
+        signal.throwIfAborted();
+        reconnectMs = Math.max(0, ep.reconnectIntervalSec * 1000);
         const serviceId = Number(new URL(ep.url).searchParams.get("service_id") ?? "0");
         const ws = deps.connect ? deps.connect(ep.url) : openSocket(ep.url, {
           hosts: ["*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"],
@@ -1516,7 +1651,11 @@ function createFeishuInstance(ctx, deps = {}) {
         });
         ws.binaryType = "arraybuffer";
         socket = ws;
+        let awaitingPong = false;
         const sendPing = () => {
+          if (awaitingPong)
+            return ws.close(4000, "pong timeout");
+          awaitingPong = true;
           if (ws.readyState === WebSocket.OPEN)
             ws.send(encodeFrame({ seqId: 0n, logId: 0n, service: serviceId, method: FRAME_CONTROL, headers: [{ key: "type", value: "ping" }] }));
         };
@@ -1536,10 +1675,14 @@ function createFeishuInstance(ctx, deps = {}) {
             ctx.log.warn("feishu: invalid frame", { err: errorMessage(err) });
             return;
           }
+          if (socket !== ws)
+            return;
+          if (frame.method === FRAME_CONTROL && headerOf(frame, "type") === "pong")
+            awaitingPong = false;
           onFrame(ws, frame, serviceId, setPing);
         });
         await socketOpened(ws, signal);
-        failures = 0;
+        connectedAt = Date.now();
         setPing(ep.pingIntervalSec);
         sendPing();
         ctx.reportStatus({ state: "connected", transport: "websocket", account: me?.name });
@@ -1551,8 +1694,7 @@ function createFeishuInstance(ctx, deps = {}) {
       } catch (err) {
         if (signal.aborted)
           break;
-        failures++;
-        ctx.log.warn("feishu long connection failed", { err: errorMessage(err), failures });
+        ctx.log.warn("feishu long connection failed", { err: errorMessage(err) });
         if (!settled) {
           settled = true;
           first.reject(err instanceof Error ? err : new Error(String(err)));
@@ -1560,11 +1702,13 @@ function createFeishuInstance(ctx, deps = {}) {
         }
       } finally {
         clearInterval(ping);
+        socket?.close();
+        socket = undefined;
       }
       if (signal.aborted)
         break;
       ctx.reportStatus({ state: "reconnecting", transport: "websocket" });
-      await sleep(backoffMs(failures, 60000), signal).catch(() => {
+      await sleep(retry.next(connectedAt, Date.now(), 60000, reconnectMs), signal).catch(() => {
         return;
       });
     }
@@ -1591,23 +1735,26 @@ function createFeishuInstance(ctx, deps = {}) {
     ...config.streaming ? { streamPort: { sendDraft } } : {},
     isRunning: () => running,
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
-      const res = await api.raw("GET", "/open-apis/bot/v3/info", { signal: ctx.signal });
-      const info = await res.json().catch(() => ({}));
+      stopper = new AbortController;
+      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
+      const res = await abortable(api.raw("GET", "/open-apis/bot/v3/info", { signal }), signal);
+      const info = await abortable(res.json().catch(() => ({})), signal);
       const bot = info.bot;
       if (info.code !== 0 || !bot?.open_id)
         throw new FeishuApiError("bot/v3/info", info.code ?? -1, info.msg ?? "the bot's open_id is missing (is the bot capability enabled?)");
       me = { openId: bot.open_id, name: bot.app_name ?? ctx.name };
-      stopper = new AbortController;
-      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
+      signal.throwIfAborted();
       if (config.mode === "websocket") {
         const first = Promise.withResolvers();
         loop = wsLoop(signal, first);
         try {
-          await first.promise;
+          await waitReady(first.promise, loop, signal);
+          signal.throwIfAborted();
         } catch (err) {
           stopper.abort(err);
-          await loop.catch(() => {
+          loop?.catch(() => {
             return;
           });
           loop = undefined;
@@ -1700,7 +1847,7 @@ var src_default = definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "\u98DE\u4E66\u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u6216 Webhook \u63A5\u5165\u98DE\u4E66\u6216 Lark \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u5361\u7247\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u8BDD\u9898\u3002" },
-  version: "2.1.3",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {

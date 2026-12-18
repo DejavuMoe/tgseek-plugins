@@ -26,7 +26,7 @@ import {
   type OutboundOptions,
   type OutboundPoll,
 } from "@tgseek/sdk";
-import { DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
+import { waitReady, DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
 import { DiscordGateway } from "./gateway.ts";
 import { displayName, normalizeInteraction, normalizeMessage, normalizeReaction, type DiscordNormalizeContext } from "./normalize.ts";
 import {
@@ -430,7 +430,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
       const rows = components(opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId);
+      const preview = await previews.take(chatId, opts.threadId, opts.replyTo, message.text);
       if (preview) {
         try {
           await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
@@ -583,8 +583,15 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
       async lookupChat(query) {
         const channel = /^\d{15,22}$/.test(query) ? await resolveChannel(query).catch(() => undefined) : undefined;
         if (!channel) return null;
+        if (channel.type === CHANNEL.DM) {
+          const peer = channel.recipients?.find(user => user.id !== me?.id);
+          const chatId = peer?.id ?? [...dmChannels].find(([, id]) => id === channel.id)?.[0];
+          if (!chatId) return null;
+          dmChannels.set(chatId, channel.id);
+          return { chatId, chatType: "private", title: peer?.username ?? chatId };
+        }
         const guild = channel.guild_id ? guilds.get(channel.guild_id) : undefined;
-        return { chatId: channel.id, chatType: channel.type === CHANNEL.DM ? "private" : "group", title: `${guild?.name ? `${guild.name} ` : ""}#${channel.name ?? channel.id}` };
+        return { chatId: channel.id, chatType: "group", title: `${guild?.name ? `${guild.name} ` : ""}#${channel.name ?? channel.id}` };
       },
       async getMember(chatId, userId, signal) {
         const guild = await guildOf(chatId);
@@ -606,6 +613,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
             if (isAdmin(guild, member.user.id, member.roles)) out.push(memberOf(guild, member));
           }
           if (batch.length < 1000) break;
+          if (page === 9) throw new Error("Discord guild member list is incomplete");
           after = batch[batch.length - 1]!.user.id;
         }
         admins.set(guild.id, new Set(out.map((m) => m.id)));
@@ -626,20 +634,23 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
   const modPort: DiscordModeration = {
     async mute(chatId, userId, untilMs) {
       const guild = await guildOf(chatId);
-      if (config.quarantineRoleId) {
+      if (config.quarantineRoleId && untilMs === undefined) {
         await rest.put(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, undefined, { reason: "tgseek: mute" });
         return;
       }
-      const until = Math.min(untilMs ?? Date.now() + MAX_TIMEOUT_MS, Date.now() + MAX_TIMEOUT_MS);
+      const now = Date.now();
+      const until = untilMs ?? now + MAX_TIMEOUT_MS;
+      if (!Number.isFinite(until) || until <= now || until > now + MAX_TIMEOUT_MS) {
+        throw new Error("Discord timeouts must end in the next 28 days");
+      }
       await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: new Date(until).toISOString() }, { reason: "tgseek: mute" });
     },
     async unmute(chatId, userId) {
       const guild = await guildOf(chatId);
+      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
       if (config.quarantineRoleId) {
         await rest.delete(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, { reason: "tgseek: unmute" });
-        return;
       }
-      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
     },
     async ban(chatId, userId, opts = {}) {
       const guild = await guildOf(chatId);
@@ -732,14 +743,15 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     isRunning: () => running,
 
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
       stopper = new AbortController();
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       const ready = gateway.ready();
-      loop = gateway.run(signal);
+      loop = gateway.run(signal).finally(() => { running = false; });
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([ready, new Promise<never>((_, reject) => {
+        await Promise.race([waitReady(ready, loop, signal), new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("Discord gateway did not become ready within 60 s")), 60_000);
         })]);
       } catch (err) {
@@ -804,7 +816,7 @@ export default definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord 通道" },
   descriptions: { "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。" },
-  version: "2.2.0",
+  version: "2.2.1",
   risk: "elevated",
   category: "channel",
   permissions: {

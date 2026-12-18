@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ChannelSocketHandlers } from "@tgseek/sdk";
-import { FakeSocket, harness, until, type Harness } from "./harness.ts";
+import { tick, FakeSocket, harness, until, type Harness } from "./harness.ts";
 import { createOneBotInstance, OneBotConfig, renderOptions, tokenOf, verifyOneBotSignature, type OneBotModeration } from "../plugins/channel-onebot/src/index.ts";
 import { describe as describeSegments, numericChoice, parseCq, segmentsOf, textAfterMention as onebotAfterMention, toCq } from "../plugins/channel-onebot/src/segments.ts";
 import { hmacHex } from "../lib/common.ts";
@@ -22,6 +22,7 @@ type Responder = (action: string, params: any) => unknown;
 const defaults: Responder = (action, params) => {
   switch (action) {
     case "get_login_info": return { user_id: Number(SELF), nickname: "Seek" };
+    case "get_group_info": return { group_id: params.group_id, whole_ban: false };
     case "get_group_list": return [{ group_id: GROUP, group_name: "Lab" }];
     case "send_group_msg": case "send_private_msg": return { message_id: 9000 + Math.floor(Math.random() * 999) };
     case "get_group_member_info": return { user_id: params.user_id, nickname: "Ann", card: "", role: "member" };
@@ -479,6 +480,7 @@ describe("SDK v2.1: files, media, reactions", () => {
     expect(voice).toEqual([{ type: "record", data: { file: "base64://Aw==" } }]);
     expect(caption).toEqual([{ type: "reply", data: { id: voiceId } }, { type: "text", data: { text: "语音说明" } }]);
 
+    impl.event({ post_type: "message", message_type: "private", user_id: 42, message_id: 7, message: "hi" });
     await adapter.port.sendMedia!("42", { kind: "video", bytes: new Uint8Array([4]), filename: "c.mp4" });
     expect(impl.sent.filter((r) => r.action === "send_private_msg").at(-1).params.message).toEqual([{ type: "video", data: { file: "base64://BA==" } }]);
 
@@ -574,6 +576,12 @@ describe("native tools", () => {
     await expect(run("onebot_set_group_card", { target: "group_name", value: "" })).rejects.toThrow(/cannot be empty/);
   });
 
+  test("OP-37 ambiguous poke is never repeated", async () => {
+    const { impl, run } = await tools(action => { if (action === "group_poke") throw new Error("timed out"); });
+    await expect(run("onebot_send_poke", { user_id: "123456" })).rejects.toThrow(/timed out/);
+    expect(impl.actions()).not.toContain("send_poke");
+  });
+
   test("onebot_send_poke pokes in groups and the private chat partner, falling back to send_poke", async () => {
     const { impl, run } = await tools((action) => {
       if (action === "friend_poke") throw new Error("unknown action");
@@ -610,4 +618,88 @@ describe("a command after a mention (textAfterMention)", () => {
     expect(onebotAfterMention([at("4242"), text(" /stop")], undefined)).toBeUndefined();
     expect(onebotAfterMention([], "4242")).toBeUndefined();
   });
+});
+
+test("OP-06 delayed reverse close leaves replacement calls intact", async () => {
+  const { adapter } = setup();
+  await adapter.start(() => {});
+  const a = reverse(adapter)!;
+  const b = reverse(adapter)!;
+  const result = adapter.port.deleteMessage!("1", "2");
+  a.handlers.close?.(a.socket, 1000, "old");
+  expect(await result).toBe(true);
+  expect(adapter.isRunning!()).toBe(true);
+  expect(b.socket.closed).toBe(false);
+});
+
+test("OP-07 refuse unknown destinations and refresh the group list", async () => {
+  const { adapter, h } = setup({ segmentDelayMs: 0 });
+  let groups: any[] = [];
+  const impl = reverse(adapter, action => action === "get_group_list" ? groups : null)!;
+  await until(() => h.statuses.length);
+  await expect(adapter.port.send("42", { text: "x", format: "plain" })).rejects.toThrow();
+  groups = [{ group_id: GROUP }];
+  await adapter.port.send(String(GROUP), { text: "x", format: "plain" });
+  expect(impl.actions()).toContain("send_group_msg");
+  expect(impl.actions()).not.toContain("send_private_msg");
+  impl.event({ post_type: "message", message_type: "private", user_id: 42, message_id: 5, message: "hi" });
+  await until(() => h.events.length);
+  const restarted = createOneBotInstance(h.ctx);
+  const next = reverse(restarted)!;
+  await restarted.port.send("42", { text: "x", format: "plain" });
+  expect(next.actions()).toContain("send_private_msg");
+});
+
+test("OP-08 forward startup settles on abort", async () => {
+  const { h, adapter } = setup({ mode: "forward", url: "ws://localhost" });
+  const result = adapter.start(() => {}).then(() => "ready", () => "rejected");
+  h.abort();
+  await adapter.stop();
+  await tick();
+  expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
+});
+
+test("OP-35 kick refusal preserves soft mute and prior ban state", async () => {
+  const { h, adapter } = setup();
+  const impl = reverse(adapter, action => { if (action === "set_group_kick") throw new Error("denied"); })!;
+  impl.event({ post_type: "notice", notice_type: "group_increase", group_id: GROUP, user_id: 42 });
+  await until(() => h.events.length);
+  const mod = adapter.modPort!;
+  await mod.mute(String(GROUP), "42");
+  await expect(mod.ban(String(GROUP), "42")).rejects.toThrow();
+  expect(h.storage.has("ban:" + GROUP + ":42")).toBe(false);
+  expect(await adapter.port.directory!.getMember!(String(GROUP), "42")).toMatchObject({ status: "restricted" });
+});
+
+test("OP-36 reply to unrelated message cannot press latest prompt", async () => {
+  const { h, adapter } = setup();
+  const impl = reverse(adapter)!;
+  await until(() => h.statuses.length);
+  await adapter.port.send(String(GROUP), { text: "?", format: "plain" }, { buttons: [[{ text: "Y", data: "act:valid" }]] });
+  impl.event(groupMessage(42, "[CQ:reply,id=77]1"));
+  expect((await until(() => h.events[0])).type).toBe("message");
+});
+
+test("OP-46 leave an existing whole-group mute in place", async () => {
+  const { adapter } = setup();
+  const impl = reverse(adapter, action => action === "get_group_info" ? { whole_ban: true } : null)!;
+  const prior = await adapter.modPort!.lockChat!(String(GROUP), "all");
+  await adapter.modPort!.unlockChat!(String(GROUP), prior);
+  expect(impl.actions()).not.toContain("set_group_whole_ban");
+});
+
+test("OP-47 HTTP failure and malformed success cannot confirm deletion", async () => {
+  for (const status of [502, 200]) {
+    const { h, adapter } = setup({ mode: "http", httpApiUrl: "https://example.org", signatureSecret: "sig" });
+    h.ctx.http.fetch = async () => Response.json({ error: "busy" }, { status });
+    await expect(adapter.port.deleteMessage!("1", "2")).rejects.toThrow();
+  }
+});
+
+test("OP-59 share links are distinct and capped", async () => {
+  const { h, adapter } = setup();
+  reverse(adapter)!.event(groupMessage(42, Array.from({ length: 55 }, (_, i) => ({ type: "share", data: { url: "https://x/" + Math.max(0, i - 1) } }))));
+  const msg = (await until(() => h.events[0])).message;
+  expect(msg.links).toHaveLength(50);
+  expect(msg.text).toContain("https://x/0");
 });

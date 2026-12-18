@@ -4,7 +4,7 @@
  * `encrypt` payloads and the `X-Lark-Signature` check).
  */
 import type { ChannelHttp } from "@tgseek/sdk";
-import { errorMessage, fromBase64, safeEqual, sha256Hex, sleep, utf8 } from "../../../lib/common.ts";
+import { abortable, errorMessage, fromBase64, safeEqual, sha256Hex, sleep, utf8 } from "../../../lib/common.ts";
 
 export const DOMAINS = { feishu: "https://open.feishu.cn", lark: "https://open.larksuite.com" } as const;
 export type FeishuDomain = keyof typeof DOMAINS;
@@ -38,10 +38,12 @@ export class FeishuApi {
     readonly base: string,
     private readonly appId: string,
     private readonly appSecret: string,
+    private readonly lifetime?: AbortSignal,
   ) {}
 
   /** Tenant access token, refreshed five minutes before it expires. */
   async tenantToken(signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
     if (this.token && this.token.expiresAt > Date.now() + 300_000) return this.token.value;
     this.pending ??= (async () => {
       try {
@@ -49,7 +51,7 @@ export class FeishuApi {
           method: "POST",
           headers: { "content-type": "application/json; charset=utf-8" },
           body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
-          signal,
+          signal: AbortSignal.any([AbortSignal.timeout(20_000), ...(this.lifetime ? [this.lifetime] : [])]),
         });
         const body = (await res.json()) as { code: number; msg?: string; tenant_access_token?: string; expire?: number };
         if (body.code !== 0 || !body.tenant_access_token) throw new FeishuApiError("tenant_access_token", body.code, body.msg ?? `HTTP ${res.status}`, res.status);
@@ -59,7 +61,7 @@ export class FeishuApi {
         this.pending = undefined;
       }
     })();
-    return this.pending;
+    return abortable(this.pending, signal);
   }
 
   /** Raw authorized request (downloads). */
@@ -83,16 +85,29 @@ export class FeishuApi {
   }
 
   async request<T = Record<string, unknown>>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    const deadline = Date.now() + 30_000;
     for (let attempt = 0; ; attempt++) {
       const res = await this.raw(method, path, options);
+      if (res.status === 429) {
+        void res.body?.cancel().catch(() => {});
+        const header = res.headers.get("retry-after")?.trim();
+        const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header ?? "") - Date.now();
+        const wait = Number.isFinite(delay) && delay >= 0 ? delay : 1000 * (attempt + 1);
+        if (attempt >= 3 || Date.now() + wait >= deadline) throw new FeishuApiError(path, 429, "rate limited", 429);
+        await sleep(wait, options.signal);
+        continue;
+      }
       let body: Envelope<T>;
       try {
         body = (await res.json()) as Envelope<T>;
       } catch {
         throw new FeishuApiError(path, -1, `invalid response (HTTP ${res.status})`, res.status);
       }
+      if (res.status >= 500 || (!res.ok && !body?.code) || typeof body?.code !== "number") {
+        throw new FeishuApiError(path, -1, "invalid response", res.status);
+      }
       // 99991400: frequency limit; 99991663/99991668: token expired or invalid.
-      if ((res.status === 429 || body.code === 99991400) && attempt < 3) {
+      if (body.code === 99991400 && attempt < 3) {
         await sleep(1000 * (attempt + 1), options.signal);
         continue;
       }

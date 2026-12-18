@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { vi, afterEach, describe, expect, test } from "bun:test";
+import { tick, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { buildCard, createFeishuInstance, FeishuConfig, feishuReactionEmoji, parseContent, textAfterMention as feishuAfterMention, type FeishuModeration } from "../plugins/channel-feishu/src/index.ts";
-import { decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
+import { FeishuApi, decryptEvent, verifyLarkSignature } from "../plugins/channel-feishu/src/api.ts";
 import { decodeFrame, encodeFrame, FRAME_CONTROL, FRAME_DATA, headerOf } from "../plugins/channel-feishu/src/frame.ts";
 import { fromBase64, sha256Hex, toBase64 } from "../lib/common.ts";
 import { toFeishuMarkdown } from "../lib/markdown.ts";
@@ -290,11 +290,11 @@ describe("outbound", () => {
     await adapter.streamPort!.sendDraft("oc_group", 1, { text: "partial", format: "markdown" });
     const stream = h.callsTo("/cards/card_1/elements/md/content")[0]!;
     expect(stream.body).toEqual({ content: "partial", sequence: 1 });
-    const id = await adapter.port.send("oc_group", { text: "final", format: "markdown" });
+    const id = await adapter.port.send("oc_group", { text: "partial final", format: "markdown" });
     expect(id).toBe("om_1");
     const final = h.calls.filter((c) => c.method === "PUT" && c.url.pathname === "/open-apis/cardkit/v1/cards/card_1")[0]!;
     expect(final.body.sequence).toBe(2);
-    expect(JSON.parse(final.body.card.data).body.elements[0].content).toBe("final");
+    expect(JSON.parse(final.body.card.data).body.elements[0].content).toBe("partial final");
   });
 
   test("the sweep keeps an active CardKit preview and deletes it after two idle minutes", async () => {
@@ -309,7 +309,7 @@ describe("outbound", () => {
     const { h, adapter } = setup({}, { "POST /open-apis/cardkit/v1/cards": () => ({ code: 99991672, msg: "no permission" }) });
     await adapter.streamPort!.sendDraft("oc_group", 1, { text: "a", format: "markdown" });
     expect(JSON.parse(h.callsTo("/open-apis/im/v1/messages")[0]!.body.content).body.elements[0].content).toBe("a ▌");
-    await adapter.port.send("oc_group", { text: "done", format: "markdown" });
+    await adapter.port.send("oc_group", { text: "a done", format: "markdown" });
     expect(h.calls.at(-1)!.method).toBe("PATCH");
   });
 
@@ -318,7 +318,7 @@ describe("outbound", () => {
     const many = Array.from({ length: 11 }, (_, i) => ({ key: `@_user_${i + 1}`, name: `N${i + 1}!` }));
     expect(parseContent("text", JSON.stringify({ text: "@_user_1 @_user_10 @_user_11" }), many as any).text).toBe("@N1! @N10! @N11!");
     expect(parseContent("post", JSON.stringify({ zh_cn: { title: "T", content: [[{ tag: "text", text: "a " }, { tag: "a", text: "l", href: "https://x" }], [{ tag: "img", image_key: "k" }]] } })))
-      .toEqual({ text: "T\na l (https://x)\n[图片]", imageKeys: ["k"], files: [] });
+      .toEqual({ text: "T\na l (https://x)\n[图片]", imageKeys: ["k"], files: [], links: ["https://x"] });
     expect(toFeishuMarkdown("`_x_` _y_")).toBe("`_x_` *y*");
     expect((buildCard("x", undefined, true).config as Record<string, unknown>).streaming_mode).toBe(true);
   });
@@ -488,10 +488,15 @@ describe("native tools", () => {
     expect(byName.get("feishu_set_chat_info")).toMatchObject({ anyOf: ["mod"], scopes: ["chat"] });
   });
 
+  test("OP-12 lost native card receipt is uncertain", async () => {
+    const { run } = tools({ "POST /open-apis/im/v1/messages": () => new Response("", { status: 502 }) });
+    expect(await run("feishu_send_card", { title: "Hi", markdown: "x" })).toMatchObject({ post: { kind: "text", certainty: "uncertain" } });
+  });
+
   test("feishu_send_card sends a header card with link buttons, in topics and DMs", async () => {
     const { h, run } = tools();
     const result = await run("feishu_send_card", { title: "Deploy", markdown: "**done**", template: "green", buttons: [{ text: "Open", url: "https://example.com" }] }, toolCtx({ turn: { threadId: "om_root" } }));
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({ data: { ok: true }, post: { kind: "text", certainty: "sent" } });
     const call = h.calls.find((c) => c.url.pathname.endsWith("/om_root/reply"))!;
     expect(call.body).toMatchObject({ msg_type: "interactive", reply_in_thread: true });
     const card = JSON.parse(call.body.content);
@@ -535,4 +540,131 @@ describe("a command after a mention (textAfterMention)", () => {
     const tenth = { key: "@_user_10", id: { open_id: "ou_ann" }, name: "Ann" };
     expect(feishuAfterMention("text", text("@_user_10 /stop"), [bot, tenth], "ou_bot")).toBeUndefined();
   });
+});
+
+test("OP-08 startup rejects on abort", async () => {
+  const { h, adapter, sockets } = setup();
+  const result = adapter.start(() => {}).then(() => "ready", () => "rejected");
+  await until(() => sockets[0]);
+  h.abort();
+  await adapter.stop();
+  await tick();
+  expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
+});
+test("OP-49 a reply cannot take an unrelated draft", async () => {
+  const { adapter } = setup();
+  const msg = { text: "draft", format: "plain" as const };
+  await adapter.streamPort!.sendDraft("oc_group", 1, msg);
+  const other = await adapter.port.send("oc_group", msg, { replyTo: "123456789012345678" });
+  expect(other).not.toBe("om_1");
+  const notice = await adapter.port.send("oc_group", { ...msg, text: "unrelated notice" });
+  expect(notice).not.toBe("om_1");
+  expect(await adapter.port.send("oc_group", msg)).toBe("om_1");
+  await adapter.stop();
+});
+
+test("OP-11 lost reply receipt cannot trigger top-level send", async () => {
+  const { h, adapter } = setup({}, { "POST .*/reply": () => new Response("") });
+  await expect(adapter.port.send("oc_group", { text: "hi", format: "plain" }, { replyTo: "om_old" })).rejects.toThrow();
+  expect(h.callsTo("/messages")).toHaveLength(0);
+});
+
+test("OP-11 lost CardKit send receipt never retries as a plain card", async () => {
+  const { h, adapter } = setup({}, { "POST .*/messages": () => new Response("") });
+  await expect(adapter.streamPort!.sendDraft("oc_group", 1, { text: "hi", format: "plain" })).rejects.toThrow();
+  expect(h.callsTo("/messages")).toHaveLength(1);
+});
+
+test("OP-33 unresolved P2P lookup is not a chat destination", async () => {
+  expect(await setup().adapter.port.directory!.lookupChat!("oc_p2p")).toBeNull();
+});
+
+test("OP-34 truncated search is unknown", async () => {
+  const { adapter } = setup({}, { "GET .*/members": () => ({ code: 0, data: { items: [], has_more: true, page_token: "x" } }) });
+  expect(await adapter.port.directory!.getMember!("oc_group", "ou_ann")).toBeNull();
+});
+
+test("OP-35 removal refusal preserves state", async () => {
+  const { h, adapter } = setup({}, { "DELETE .*/members": () => ({ code: 232011, msg: "denied" }) });
+  await expect(adapter.modPort!.ban("oc_group", "ou_ann")).rejects.toThrow();
+  expect(h.storage.has("ban:oc_group:ou_ann")).toBe(false);
+});
+
+test("OP-39 preserve DM card routing on lookup failure", async () => {
+  const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" }, { "GET .*/oc_p2p": () => ({ code: 232011 }) });
+  await adapter.start(async e => {
+    h.events.push(e);
+    if (e.type === "action") await adapter.interactionPort!.answerAction(e.action.actionId, "ok");
+  });
+  const id = await adapter.port.send("ou_ann", { text: "hi", format: "plain" });
+  await post(adapter, { schema: "2.0", header: { event_id: "card1", event_type: "card.action.trigger", token: VERIFY_TOKEN },
+    event: { operator: { open_id: "ou_ann" }, action: { tag: "button", value: { tgseek: "act:1" } }, context: { open_chat_id: "oc_p2p", open_message_id: id } } });
+  expect(h.events[0].action).toMatchObject({ chatId: "ou_ann", chatType: "private" });
+});
+
+test("OP-48 silent socket closes, OP-38 server reconnect interval applies", async () => {
+  const { adapter, sockets } = setup({}, { "POST /callback/ws/endpoint": () => ({ code: 0, data: { URL: "wss://x", ClientConfig: { PingInterval: 10, ReconnectInterval: 7 } } }) });
+  const ready = adapter.start(() => {});
+  const ws = await until(() => sockets[0]);
+  vi.useFakeTimers();
+  try {
+    ws.open();
+    await ready;
+    vi.advanceTimersByTime(20_000);
+    await tick();
+    expect(ws.readyState).toBe(3);
+    vi.advanceTimersByTime(6999);
+    await tick();
+    expect(sockets).toHaveLength(1);
+  } finally { vi.useRealTimers(); await adapter.stop(); }
+});
+
+test.each(["2", "Thu, 01 Jan 1970 00:00:02 GMT"])("OP-54 empty 429 honors Retry-After %s", async header => {
+  let attempts = 0;
+  const { adapter } = setup({}, { "POST .*/messages": () => ++attempts === 1 ? new Response("", { status: 429, headers: { "retry-after": header } }) : { code: 0, data: { message_id: "ok" } } });
+  vi.useFakeTimers({ now: 0 });
+  try {
+    const send = adapter.port.send("oc_group", { text: "hi", format: "plain" }).catch(() => "failed");
+    await tick();
+    vi.advanceTimersByTime(1999);
+    await tick();
+    expect(attempts).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(await send).toBe("ok");
+  } finally { vi.useRealTimers(); }
+});
+
+test("OP-55 cancelling one waiter leaves token refresh alive", async () => {
+  const { h } = setup();
+  const gate = Promise.withResolvers<Response>();
+  let shared: AbortSignal | null | undefined;
+  h.ctx.http.fetch = async (_, opts) => { shared = opts?.signal; return gate.promise; };
+  const api = new FeishuApi(h.ctx.http, "https://x", "app", "secret");
+  const c = new AbortController();
+  const one = api.tenantToken(c.signal).catch(() => "aborted");
+  const two = api.tenantToken();
+  c.abort();
+  await tick();
+  gate.resolve(Response.json({ code: 0, tenant_access_token: "ok" }));
+  expect(shared?.aborted).toBe(false);
+  expect(await one).toBe("aborted");
+  expect(await two).toBe("ok");
+});
+
+test("OP-59 post anchors expose unique links", async () => {
+  const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+  await adapter.start(e => { h.events.push(e); });
+  await post(adapter, receive({ message_type: "post", content: JSON.stringify({ content: [Array.from({ length: 55 }, (_, i) => ({ tag: "a", href: "https://x/" + i, text: "X" }))] }) }));
+  expect((await until(() => h.events[0])).message.links).toHaveLength(50);
+});
+
+test("OP-34 unavailable owner lookup fails the admin list", async () => {
+  const { adapter } = setup({}, { "GET .*/oc_group": () => ({ code: 232011, msg: "denied" }) });
+  await expect(adapter.port.directory!.listAdministrators!("oc_group")).rejects.toThrow();
+});
+
+test("OP-11 only a rejected target permits a new top-level send", async () => {
+  const { adapter, h } = setup({}, { "POST .*/reply": () => ({ code: 230011, msg: "message was recalled" }) });
+  expect(await adapter.port.send("oc_group", { text: "hi", format: "plain" }, { replyTo: "om_old" })).toBe("om_1");
+  expect(h.callsTo("/messages")).toHaveLength(1);
 });

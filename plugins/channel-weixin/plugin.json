@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "channel-weixin",
   "kind": "plugin",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "minCoreVersion": "0.6.9",
   "risk": "elevated",
   "category": "channel",

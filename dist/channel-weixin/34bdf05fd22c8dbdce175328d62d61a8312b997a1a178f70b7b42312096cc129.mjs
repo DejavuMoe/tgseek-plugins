@@ -91,13 +91,39 @@ function toHex(bytes) {
   return out;
 }
 async function readCapped(res, maxBytes) {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  return bytes;
+  const tooLarge = new Error(`file is larger than ${maxBytes} bytes`);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    throw tooLarge;
+  }
+  if (!res.body)
+    return new Uint8Array;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      if (value.byteLength)
+        chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 class Inbound {
   ctx;
@@ -111,12 +137,15 @@ class Inbound {
   detach() {
     this.sink = undefined;
   }
+  async dispatch(event) {
+    if (this.sink)
+      await this.sink(event);
+    else if (!await this.ctx.inbound.dispatch(event))
+      throw new Error("inbound event was rejected");
+  }
   async emit(event) {
     try {
-      if (this.sink)
-        await this.sink(event);
-      else
-        await this.ctx.inbound.dispatch(event);
+      await this.dispatch(event);
     } catch (err) {
       this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
     }
@@ -225,7 +254,12 @@ class IlinkClient {
         throw err;
       throw new IlinkError(endpoint, 0, `network error: ${scrub(errorMessage(err), token)}`);
     }
-    const raw = await res.text().catch(() => "");
+    let raw;
+    try {
+      raw = await res.text();
+    } catch (err) {
+      throw new IlinkError(endpoint, res.status, `response read failed: ${scrub(errorMessage(err), token)}`);
+    }
     if (!res.ok)
       throw new IlinkError(endpoint, res.status, scrub(raw || `HTTP ${res.status}`, token));
     let parsed;
@@ -237,6 +271,9 @@ class IlinkClient {
     const code = typeof parsed.errcode === "number" && parsed.errcode !== 0 ? parsed.errcode : typeof parsed.ret === "number" && parsed.ret !== 0 ? parsed.ret : 0;
     if (code !== 0)
       throw new IlinkError(endpoint, code, scrub(String(parsed.errmsg ?? "error"), token));
+    if ((endpoint === "sendmessage" || endpoint === "getupdates") && parsed.ret !== 0 && parsed.errcode !== 0) {
+      throw new IlinkError(endpoint, res.status, "missing iLink success receipt");
+    }
     return parsed;
   }
 }
@@ -244,6 +281,7 @@ class IlinkClient {
 // plugins/channel-weixin/src/index.ts
 var PLATFORM = "weixin";
 var MAX_MESSAGE = 4000;
+var MAX_CONTEXTS = 4500;
 var CONTEXT_TTL_MS = 24 * 3600000;
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 var MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -325,8 +363,53 @@ function createWeixinInstance(ctx, deps = {}) {
   let loop;
   let stopper;
   const contextKey = (chatId) => `context:${chatId}`;
+  let persisted = new Map;
+  let initialized = false;
+  function clearBinding() {
+    initialized = false;
+    contexts.clear();
+    typingTickets.clear();
+    persisted.clear();
+    seen.clear();
+    ctx.storage.delete("cursor");
+    for (const key of ctx.storage.keys("context:"))
+      ctx.storage.delete(key);
+    ctx.storage.delete("binding");
+  }
+  function restoreBinding() {
+    if (initialized || !token)
+      return;
+    const binding = createHash("sha256").update(JSON.stringify([config.apiBase, token])).digest("hex");
+    if (ctx.storage.get("binding") !== binding)
+      clearBinding();
+    const now = Date.now();
+    for (const key of ctx.storage.keys("context:")) {
+      const record = ctx.storage.get(key);
+      if (!record?.token || !(record.expiresAt > now))
+        ctx.storage.delete(key);
+      else
+        persisted.set(key, record.expiresAt);
+    }
+    persisted = new Map([...persisted].sort((a, b) => a[1] - b[1]));
+    prune(MAX_CONTEXTS);
+    ctx.storage.set("binding", binding);
+    initialized = true;
+  }
+  function prune(limit) {
+    for (const [key, expiry] of persisted) {
+      if (persisted.size <= limit && expiry > Date.now())
+        break;
+      ctx.storage.delete(key);
+      persisted.delete(key);
+    }
+  }
   function contextTokenOf(chatId) {
-    return contexts.get(chatId) ?? ctx.storage.get(contextKey(chatId));
+    restoreBinding();
+    const cached = contexts.get(chatId);
+    if (cached)
+      return cached;
+    const record = ctx.storage.get(contextKey(chatId));
+    return record && record.expiresAt > Date.now() ? record.token : undefined;
   }
   const cdn = () => config.cdnBase.replace(/\/+$/, "");
   async function download(url, key, maxBytes, signal) {
@@ -444,10 +527,24 @@ function createWeixinInstance(ctx, deps = {}) {
     const id = String(msg.message_id ?? msg.client_id ?? msg.seq ?? `${from}-${msg.create_time_ms ?? ""}`);
     if (seen.has(id))
       return;
-    seen.set(id, true);
     if (msg.context_token) {
+      const key = contextKey(from);
+      if (contextTokenOf(from) !== msg.context_token)
+        typingTickets.delete(from);
       contexts.set(from, msg.context_token);
-      ctx.storage.set(contextKey(from), msg.context_token);
+      try {
+        prune(persisted.has(key) ? MAX_CONTEXTS : MAX_CONTEXTS - 1);
+        const expiresAt = Date.now() + CONTEXT_TTL_MS;
+        ctx.storage.set(key, { token: msg.context_token, expiresAt });
+        persisted.delete(key);
+        persisted.set(key, expiresAt);
+      } catch {
+        try {
+          ctx.storage.delete(key);
+          persisted.delete(key);
+        } catch {}
+        ctx.log.warn("WeChat context could not be persisted; using memory for this session");
+      }
     }
     const body = textOf(msg);
     const images = (msg.item_list ?? []).flatMap((item) => {
@@ -476,7 +573,8 @@ function createWeixinInstance(ctx, deps = {}) {
       timestampMs: msg.create_time_ms ?? Date.now(),
       raw: msg
     };
-    await inbound.emit({ type: "message", message });
+    await inbound.dispatch({ type: "message", message });
+    seen.set(id, true);
   }
   async function login(signal) {
     for (let refresh = 0;refresh <= MAX_QR_REFRESHES; refresh++) {
@@ -485,14 +583,23 @@ function createWeixinInstance(ctx, deps = {}) {
         throw new Error("WeChat did not return a QR code");
       ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "wait", message: "Scan with WeChat to bind ClawBot" });
       let scanned = false;
-      for (;; ) {
-        await sleep(qrPollMs, signal);
+      let failures = 0;
+      const deadline = Date.now() + 180000;
+      while (Date.now() < deadline) {
+        await sleep(failures ? backoffMs(failures, maxRetryMs) : qrPollMs, signal);
+        if (Date.now() >= deadline)
+          break;
         let status;
         try {
-          status = await client.get(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qr.qrcode)}`, signal);
+          status = await client.get(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qr.qrcode)}`, AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]));
+          failures = 0;
         } catch (err) {
           if (signal.aborted)
             throw err;
+          if (++failures >= 5) {
+            ctx.reportStatus({ state: "error", error: "WeChat QR status failed repeatedly; check connectivity and restart the instance" });
+            return false;
+          }
           ctx.log.debug("weixin QR status poll failed", { err: errorMessage(err) });
           continue;
         }
@@ -507,12 +614,12 @@ function createWeixinInstance(ctx, deps = {}) {
           const newToken = status.bot_token ?? status.bearer_token ?? status.token;
           if (!newToken)
             throw new Error("WeChat confirmed the binding without a bot token");
+          clearBinding();
           token = newToken;
           botId = status.ilink_bot_id ?? status.bot_id;
           const userId = status.ilink_user_id ?? status.user_id;
           const auth = { token: newToken, ...botId ? { botId } : {}, ...userId ? { userId } : {} };
           ctx.storage.set("auth", auth);
-          ctx.storage.delete("cursor");
           ctx.log.info("weixin ClawBot bound", { account: botId });
           return true;
         }
@@ -528,15 +635,17 @@ function createWeixinInstance(ctx, deps = {}) {
       const timeout = AbortSignal.timeout((config.pollTimeoutSec + 10) * 1000);
       try {
         const res = await client.post("/ilink/bot/getupdates", { get_updates_buf: cursor }, AbortSignal.any([signal, timeout]));
+        for (const msg of res.msgs ?? []) {
+          signal.throwIfAborted();
+          await handleMessage(msg);
+        }
+        if (typeof res.get_updates_buf === "string" && res.get_updates_buf !== cursor) {
+          ctx.storage.set("cursor", res.get_updates_buf);
+          cursor = res.get_updates_buf;
+        }
         if (failures)
           ctx.reportStatus(runningStatus());
         failures = 0;
-        for (const msg of res.msgs ?? [])
-          await handleMessage(msg);
-        if (typeof res.get_updates_buf === "string" && res.get_updates_buf !== cursor) {
-          cursor = res.get_updates_buf;
-          ctx.storage.set("cursor", cursor);
-        }
       } catch (err) {
         if (signal.aborted)
           return;
@@ -565,6 +674,7 @@ function createWeixinInstance(ctx, deps = {}) {
           return;
         }
         failures = 0;
+        restoreBinding();
         ctx.reportStatus(runningStatus());
         await pollLoop(signal);
       } catch (err) {
@@ -580,7 +690,7 @@ function createWeixinInstance(ctx, deps = {}) {
           token = undefined;
           botId = undefined;
           ctx.storage.delete("auth");
-          ctx.storage.delete("cursor");
+          clearBinding();
           continue;
         }
         failures++;
@@ -606,6 +716,9 @@ function createWeixinInstance(ctx, deps = {}) {
       for (const chunk of splitText(message.text, MAX_MESSAGE))
         last = await sendItems(chatId, contextToken, [{ type: 1, text_item: { text: chunk } }]);
       return last;
+    },
+    async sendDocument(chatId, file, caption) {
+      return port.sendMedia(chatId, { kind: "document", filename: file.name, bytes: file.bytes, caption });
     },
     async sendMedia(chatId, media) {
       if (!token)
@@ -637,6 +750,8 @@ function createWeixinInstance(ctx, deps = {}) {
           ticket = cfg.typing_ticket;
           if (!ticket)
             return;
+          if (contextTokenOf(chatId) !== contextToken)
+            return;
           typingTickets.set(chatId, ticket);
         }
         await client.post("/ilink/bot/sendtyping", { ilink_user_id: chatId, typing_ticket: ticket, status: 1 });
@@ -650,11 +765,7 @@ function createWeixinInstance(ctx, deps = {}) {
     isRunning: () => running,
     async start(sink) {
       inbound.attach(sink);
-      for (const key of ctx.storage.keys("context:")) {
-        const value = ctx.storage.get(key);
-        if (value)
-          contexts.set(key.slice("context:".length), value);
-      }
+      restoreBinding();
       stopper = new AbortController;
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       running = true;
@@ -689,7 +800,7 @@ var src_default = definePlugin({
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
   names: { "zh-CN": "\u4E2A\u4EBA\u5FAE\u4FE1\u901A\u9053" },
   descriptions: { "zh-CN": "\u5728\u63A7\u5236\u53F0\u626B\u7801\u7ED1\u5B9A\u4E2A\u4EBA\u5FAE\u4FE1\uFF0C\u901A\u8FC7\u817E\u8BAF iLink Bot API \u6536\u53D1\u6D88\u606F\uFF0C\u652F\u6301\u8F93\u5165\u72B6\u6001\u63D0\u793A\u548C\u52A0\u5BC6\u5A92\u4F53\u4F20\u8F93\u3002" },
-  version: "2.0.1",
+  version: "2.0.2",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { vi, afterEach, describe, expect, test } from "bun:test";
 import { ChannelToolResult, PluginToolError } from "./sdk-mock.ts";
-import { checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
+import { tick, checkDraftPreviews, checkPreviewExpiry, FakeSocket, harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import { DiscordRest } from "../plugins/channel-discord/src/rest.ts";
 import { createDiscordInstance, DiscordConfig, verifyInteraction, type DiscordModeration } from "../plugins/channel-discord/src/index.ts";
 import { toHex } from "../lib/common.ts";
@@ -327,7 +327,7 @@ describe("moderation", () => {
 });
 
 describe("SDK v2.1: files, media, reactions, polls", () => {
-  test("inbound non-image files and stickers become lazy InboundAttachments (20 MiB cap)", async () => {
+  test("OP-32 inbound non-image files and stickers become lazy InboundAttachments (20 MiB cap)", async () => {
     const { h, adapter, sockets } = setup({}, {
       "GET /voice.ogg": () => new Response(new Uint8Array([1, 2, 3])),
     });
@@ -335,9 +335,9 @@ describe("SDK v2.1: files, media, reactions, polls", () => {
     const ws = await connect(sockets);
     await started;
     ws.receive(JSON.stringify({ op: 0, s: 3, t: "MESSAGE_CREATE", d: {
-      id: "m20", channel_id: CHANNEL, guild_id: GUILD, author: ANN, content: "", timestamp: "2026-01-01T00:00:00.000Z", type: 0,
+      id: "m20", flags: 1 << 13, channel_id: CHANNEL, guild_id: GUILD, author: ANN, content: "", timestamp: "2026-01-01T00:00:00.000Z", type: 0,
       attachments: [
-        { id: "a1", filename: "voice.ogg", content_type: "audio/ogg", size: 3, url: "https://cdn.discordapp.com/voice.ogg", flags: 1 << 13, duration_secs: 2.4 },
+        { id: "a1", filename: "voice.ogg", content_type: "audio/ogg", size: 3, url: "https://cdn.discordapp.com/voice.ogg", duration_secs: 2.4 },
         { id: "a2", filename: "big.zip", content_type: "application/zip", size: 30 * 1024 * 1024, url: "https://cdn.discordapp.com/big.zip" },
         { id: "a3", filename: "p.png", content_type: "image/png", size: 3, url: "https://cdn.discordapp.com/p.png" },
       ],
@@ -589,4 +589,65 @@ describe("a command after a mention (textAfterMention)", () => {
     }
     expect(discordAfterMention("<@4242> /stop", undefined)).toBeUndefined();
   });
+});
+
+test("OP-49 a reply cannot take an unrelated draft", async () => {
+  const { adapter } = setup();
+  const msg = { text: "draft", format: "plain" as const };
+  await adapter.streamPort!.sendDraft(CHANNEL, 1, msg);
+  const other = await adapter.port.send(CHANNEL, msg, { replyTo: "123456789012345678" });
+  expect(other).not.toBe("500000000000000001");
+  const notice = await adapter.port.send(CHANNEL, { ...msg, text: "unrelated notice" });
+  expect(notice).not.toBe("500000000000000001");
+  expect(await adapter.port.send(CHANNEL, msg)).toBe("500000000000000001");
+  await adapter.stop();
+});
+
+test("OP-15 timed mute uses native timeout despite configured role", async () => {
+  const { h, adapter } = setup({ quarantineRoleId: "400000000000000005" });
+  const end = Date.now() + 60_000;
+  await adapter.modPort!.mute(CHANNEL, ANN.id, end);
+  await adapter.modPort!.unmute(CHANNEL, ANN.id);
+  expect(h.callsTo("/members/" + ANN.id).map(c => c.body.communication_disabled_until)).toEqual([new Date(end).toISOString(), null]);
+  await expect(adapter.modPort!.mute(CHANNEL, ANN.id, Date.now() + 30 * 86400000)).rejects.toThrow();
+});
+
+test("OP-31 fatal disconnect clears running status and reports a problem", async () => {
+  const { h, adapter, sockets } = setup();
+  const start = adapter.start(() => {});
+  const ws = await connect(sockets);
+  await start;
+  ws.close(4014);
+  await until(() => h.statuses.some(s => s.state === "error"));
+  expect(adapter.isRunning!()).toBe(false);
+  expect(h.statuses.at(-1)?.problems).toMatchObject([{ code: "gateway_fatal", message: expect.stringContaining("intents") }]);
+});
+
+test("OP-33 DM channel resolves to its peer", async () => {
+  const { adapter } = setup({}, { ["GET /channels/" + CHANNEL]: () => ({ id: CHANNEL, type: 1, recipients: [ANN] }) });
+  expect(await adapter.port.directory!.lookupChat!(CHANNEL)).toMatchObject({ chatId: ANN.id, chatType: "private" });
+});
+
+test("OP-34 incomplete guild member scan fails", async () => {
+  const { adapter } = setup({}, { ["GET /guilds/" + GUILD + "/members"]: () => Array(1000).fill({ user: ANN, roles: [] }) });
+  await expect(adapter.port.directory!.listAdministrators!(CHANNEL)).rejects.toThrow();
+});
+
+test("OP-31 reconnect requires HELLO and READY within a deadline", async () => {
+  const { adapter, sockets } = setup();
+  const start = adapter.start(() => {});
+  const ws = await connect(sockets);
+  await start;
+  vi.useFakeTimers();
+  try {
+    ws.close(4000);
+    await tick();
+    vi.advanceTimersByTime(3000);
+    await tick();
+    const next = sockets[1]!;
+    next.open();
+    await tick();
+    vi.advanceTimersByTime(60_000);
+    expect(next.readyState).toBe(3);
+  } finally { vi.useRealTimers(); await adapter.stop(); }
 });

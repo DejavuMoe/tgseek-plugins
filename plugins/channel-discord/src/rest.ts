@@ -115,6 +115,7 @@ export interface DAttachment {
 }
 
 export interface DMessage {
+  flags?: number;
   id: string;
   channel_id: string;
   guild_id?: string;

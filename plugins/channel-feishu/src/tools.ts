@@ -6,7 +6,7 @@
  * context (`ctx.chat.chatId`), never from model arguments. RBAC (`anyOf`,
  * `scopes`) is enforced by the host executor before `execute` runs.
  */
-import { defineChannelTool, PluginToolError, z, type ChannelToolSpec, type OutboundOptions, type ToolContext } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z, type ChannelToolSpec, type OutboundOptions, type ToolContext } from "@tgseek/sdk";
 import { toFeishuMarkdown } from "../../../lib/markdown.ts";
 import { FeishuApiError, type FeishuApi } from "./api.ts";
 
@@ -81,8 +81,13 @@ export function createFeishuTools(deps: FeishuToolDeps): ChannelToolSpec[] {
       ownInstance(ctx);
       const card = buildRichCard({ title: args.title, markdown: args.markdown, ...(args.template ? { template: args.template } : {}), ...(args.buttons ? { buttons: args.buttons } : {}) });
       const thread = ctx.turn?.threadId;
-      const messageId = await call("send the card", () => deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {}));
-      return { ok: true, messageId };
+      try {
+        const messageId = await deps.deliver(ctx.chat.chatId, "interactive", card, thread ? { threadId: thread } : {});
+        return new ChannelToolResult({ ok: true, messageId }, { kind: "text", certainty: "sent" });
+      } catch (err) {
+        if (err instanceof FeishuApiError && err.code > 0) throw new PluginToolError(`Feishu refused to send the card: ${err.msg} (${err.code})`);
+        return new ChannelToolResult({ ok: false, uncertain: true }, { kind: "text", certainty: "uncertain" });
+      }
     },
   });
 

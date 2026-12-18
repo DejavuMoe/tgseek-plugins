@@ -58,16 +58,16 @@ export async function checkDraftPreviews(adapter: ChannelAdapter, chatId: string
     expect(edits()).toEqual(["AB ▌", "ABCD ▌"]);
     await draft("next");
     await draft("pending");
-    await adapter.port.send(chatId, { text: "final", format: "markdown" });
+    await adapter.port.send(chatId, { text: "next final", format: "markdown" });
     vi.advanceTimersByTime(interval);
     await tick();
-    expect(edits()).toEqual(["AB ▌", "ABCD ▌", "next ▌", "final"]);
+    expect(edits()).toEqual(["AB ▌", "ABCD ▌", "next ▌", "next final"]);
     await draft("another");
     await draft("stopped");
     await adapter.stop();
     vi.advanceTimersByTime(interval);
     await tick();
-    expect(edits()).toEqual(["AB ▌", "ABCD ▌", "next ▌", "final"]);
+    expect(edits()).toEqual(["AB ▌", "ABCD ▌", "next ▌", "next final"]);
   } finally {
     vi.useRealTimers();
   }

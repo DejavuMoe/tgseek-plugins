@@ -179,7 +179,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   const inbound = new Inbound(ctx);
   const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
   const seenUpdates = new TtlMap<number, true>(10 * 60_000, 10_000);
-  const draftUnsupported = new Set<string>();
+  const draftUnsupported = new TtlMap<string, true>(15 * 60_000);
   /**
    * The linked channel of each group (`""` for none; null while a failed lookup rests), from `getChat`, asked when
    * someone posts as another chat, with when it was learned.
@@ -190,7 +190,6 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   /** Drafts whose stop button the user pressed (`chatId:draftId`): no further previews. */
   const stoppedDrafts = new TtlMap<string, true>(10 * 60_000, 2_000);
   const lastDraftAt = new Map<string, number>();
-  let draftsDisabled = !config.streaming;
   let me: TgUser | undefined;
   let running = false;
   let loop: Promise<void> | undefined;
@@ -326,9 +325,18 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     throw err;
   }
 
-  async function handleUpdate(update: TgUpdate): Promise<void> {
+  async function handleUpdate(update: TgUpdate, signal?: AbortSignal): Promise<void> {
     if (seenUpdates.has(update.update_id)) return;
     seenUpdates.set(update.update_id, true);
+    try {
+      await processUpdate(update, signal);
+    } catch (err) {
+      seenUpdates.delete(update.update_id);
+      throw err;
+    }
+  }
+
+  async function processUpdate(update: TgUpdate, signal?: AbortSignal): Promise<void> {
     const stopped = update.stopped_message_generation;
     if (stopped) {
       if (stopped.chat && typeof stopped.draft_id === "number") {
@@ -351,15 +359,20 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
       }
     }
     // A message sent as another chat: whether that chat is the group's linked channel needs the group's own record.
+    signal?.throwIfAborted();
     const sent = update.message ?? update.edited_message;
     if (sent?.sender_chat && sent.sender_chat.id !== sent.chat.id && sent.chat.type !== "channel" && sent.chat.type !== "private" && !sent.is_automatic_forward) {
       await learnLinkedChat(sent.chat.id, sent.sender_chat.id);
     }
+    signal?.throwIfAborted();
     const events = normalizeUpdate(update, normalizeCtx());
     if (update.callback_query && !events.length) {
       await api.call("answerCallbackQuery", { callback_query_id: update.callback_query.id }).catch(() => undefined);
     }
-    for (const event of events) await inbound.emit(event);
+    for (const event of events) {
+      signal?.throwIfAborted();
+      await inbound.dispatch(event);
+    }
   }
 
   /** What start() reported: said again when polling works after a failure, so the status does not stay "reconnecting". */
@@ -375,13 +388,23 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
           timeout: config.pollTimeoutSec,
           allowed_updates: UPDATE_TYPES,
         }, { signal });
-        if (failures > 0 && connected) ctx.reportStatus(connected);
-        failures = 0;
-        for (const update of updates) {
-          offset = update.update_id + 1;
-          await handleUpdate(update);
+        signal.throwIfAborted();
+        let next = offset;
+        try {
+          for (const update of updates) {
+            signal.throwIfAborted();
+            await handleUpdate(update, signal);
+            next = update.update_id + 1;
+            if (signal.aborted) break;
+          }
+        } finally {
+          if (next !== undefined && next !== offset) {
+            ctx.storage.set("offset", next);
+            offset = next;
+          }
         }
-        if (updates.length) ctx.storage.set("offset", offset);
+        if (failures > 0 && connected && !signal.aborted) ctx.reportStatus(connected);
+        failures = 0;
       } catch (err) {
         if (signal.aborted) return;
         failures++;
@@ -524,6 +547,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         try {
           return String((await api.call<TgMessage>("sendPhoto", build("photo"))).message_id);
         } catch (err) {
+          if (!(err instanceof TelegramApiError && err.code === 400 &&
+            /PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_INVALID|photo (?:size|dimensions|format).*invalid|invalid photo|failed to process (?:the )?image/i.test(err.description))) throw err;
           ctx.log.debug("telegram sendPhoto failed, sending as document", { err: errorMessage(err) });
         }
       }
@@ -711,7 +736,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
          * "shown" and finishes the answer as before).
          */
         async sendDraft(chatId: string, draftId: number, message: OutboundMessage, opts: { threadId?: string; signal?: AbortSignal } = {}) {
-          if (draftsDisabled || draftUnsupported.has(chatId) || !/^\d+$/.test(chatId)) return false;
+          if (draftUnsupported.has(chatId) || !/^\d+$/.test(chatId)) return false;
           const key = `${chatId}:${draftId}`;
           // The user pressed stop: further previews are dropped, the final reply still arrives.
           if (stoppedDrafts.has(key)) return "stopped" as const;
@@ -740,8 +765,10 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
               lastDraftAt.delete(key); // The core retries immediately as plain text.
               throw new ChannelFormatError(err.description);
             }
-            if (err instanceof TelegramApiError && err.code === 404) draftsDisabled = true;
-            else if (err instanceof TelegramApiError && err.code === 400) draftUnsupported.add(chatId);
+            if (err instanceof TelegramApiError && [400, 404].includes(err.code) &&
+              /(?:method|drafts?|sendMessageDraft).*(?:unavailable|not (?:available|supported|found)|unsupported|disabled)/i.test(err.description)) {
+              draftUnsupported.set(chatId, true);
+            }
             ctx.log.debug("telegram draft unavailable, falling back to typing", { err: errorMessage(err) });
             return false;
           }
@@ -853,7 +880,7 @@ export default definePlugin({
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   names: { "zh-CN": "Telegram 通道" },
   descriptions: { "zh-CN": "通过长轮询或 Webhook 接入 Telegram 机器人，支持私聊流式草稿、按钮、媒体、投票、入群验证和群管理。" },
-  version: "2.8.0",
+  version: "2.8.1",
   risk: "elevated",
   category: "channel",
   permissions: {

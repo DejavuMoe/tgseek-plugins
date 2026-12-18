@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { IlinkClient } from "../plugins/channel-weixin/src/ilink.ts";
 import { harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import {
   createWeixinInstance,
@@ -17,6 +19,11 @@ const TOKEN = "bot-token-very-secret-123";
 const API = "ilinkai.weixin.qq.com";
 const CDN = "novac2c.cdn.weixin.qq.com";
 const USER = "o9cq80abc@im.wechat";
+
+function seedContext(storage: Map<string, unknown>, token: string) {
+  storage.set("binding", createHash("sha256").update(JSON.stringify(["https://" + API, TOKEN])).digest("hex"));
+  storage.set("context:" + USER, { token, expiresAt: Date.now() + 60_000 });
+}
 
 let active: Array<{ h: Harness<unknown>; stop: () => Promise<void> }> = [];
 afterEach(async () => {
@@ -258,13 +265,13 @@ describe("messages", () => {
     expect(download.url.pathname).toBe("/c2c/download");
     expect(download.url.searchParams.get("encrypted_query_param")).toBe("enc=1&x");
 
-    expect(h.storage.get(`context:${USER}`)).toBe("ctx-B");
+    expect(h.ctx.storage.get<{ token: string }>(`context:${USER}`)?.token).toBe("ctx-B");
   });
 
   test("sendmessage echoes the latest context_token with the iLink headers", async () => {
     const { h, adapter, sent } = pollingSetup();
     await adapter.start(async () => undefined);
-    await until(() => h.storage.get(`context:${USER}`) === "ctx-B");
+    await until(() => h.ctx.storage.get<{ token: string }>(`context:${USER}`)?.token === "ctx-B");
 
     const id = await adapter.port.send(USER, { text: "回复", format: "plain" });
     expect(sent).toHaveLength(1);
@@ -297,7 +304,7 @@ describe("messages", () => {
   test("a context_token survives a restart through storage", async () => {
     const sent: any[] = [];
     const h2 = harness(WeixinConfig.parse({ tokenSecret: "wx" }), { secrets: { wx: TOKEN }, route: (call) => (sent.push(call), { ret: 0 }) });
-    h2.storage.set(`context:${USER}`, "ctx-stored");
+    seedContext(h2.storage, "ctx-stored");
     const adapter = createWeixinInstance(h2.ctx);
     await adapter.port.send(USER, { text: "hi", format: "plain" });
     expect(sent[0].body.msg.context_token).toBe("ctx-stored");
@@ -306,7 +313,7 @@ describe("messages", () => {
   test("sendTyping: getconfig ticket then sendtyping; errors are swallowed", async () => {
     const { h, adapter } = pollingSetup();
     await adapter.start(async () => undefined);
-    await until(() => h.storage.get(`context:${USER}`) === "ctx-B");
+    await until(() => h.ctx.storage.get<{ token: string }>(`context:${USER}`)?.token === "ctx-B");
     await adapter.port.sendTyping!(USER);
     await adapter.port.sendTyping!(USER);
     expect(h.callsTo("/getconfig")).toHaveLength(1);
@@ -316,7 +323,7 @@ describe("messages", () => {
     expectIlinkHeaders(h.callsTo("/sendtyping")[0]!);
 
     const failing = setup({ tokenSecret: "wx" }, { getconfig: () => new Response("boom", { status: 500 }) }, { wx: TOKEN });
-    failing.h.storage.set(`context:${USER}`, "c");
+    seedContext(failing.h.storage, "c");
     const typing = createWeixinInstance(failing.h.ctx);
     await typing.port.sendTyping!(USER); // does not throw
   });
@@ -324,7 +331,7 @@ describe("messages", () => {
   test("errors never carry the bot token", async () => {
     const { adapter } = setup({ tokenSecret: "wx" }, { sendmessage: () => new Response(`denied for Bearer ${TOKEN}`, { status: 401 }) }, { wx: TOKEN });
     const h = active.at(-1)!.h;
-    h.storage.set(`context:${USER}`, "c");
+    seedContext(h.storage, "c");
     const fresh = createWeixinInstance(h.ctx as any);
     const err = await fresh.port.send(USER, { text: "x", format: "plain" }).catch((e) => e as Error);
     expect(err).toBeInstanceOf(Error);
@@ -403,7 +410,7 @@ describe("media", () => {
       sendmessage: (call) => (sent.push(call), { ret: 0 }),
       ...answers,
     }, { wx: TOKEN });
-    s.h.storage.set(`context:${USER}`, "ctx-M");
+    seedContext(s.h.storage, "ctx-M");
     return { ...s, sent };
   }
 
@@ -446,6 +453,12 @@ describe("media", () => {
     expect(sent[1]!.body.msg.item_list).toEqual([{ type: 1, text_item: { text: "本周图表" } }]);
   });
 
+  test("OP-45 document uses uploaded file item", async () => {
+    const { adapter, sent } = mediaSetup();
+    await adapter.port.sendDocument!(USER, { name: "report.pdf", bytes: FILE });
+    expect(sent[0]!.body.msg.item_list[0].type).toBe(4);
+  });
+
   test("sendMedia: documents and voice go out as file items, videos as video items", async () => {
     const { h, adapter, sent } = mediaSetup();
     await adapter.port.sendMedia!(USER, { kind: "document", bytes: FILE, filename: "报告.pdf", mime: "application/pdf" });
@@ -475,4 +488,72 @@ describe("media", () => {
     const failing = mediaSetup({ cdn: () => new Response("no", { status: 500 }) });
     await expect(failing.adapter.port.sendMedia!(USER, photo)).rejects.toThrow("HTTP 500");
   });
+});
+
+test("OP-16 failed context writes keep delivery and replies usable", async () => {
+  const { h, adapter } = setup({ tokenSecret: "wx" }, {
+    getupdates: async () => {
+      await Bun.sleep(5);
+      return { ret: 0, msgs: [{ message_id: 1, from_user_id: USER, message_type: 1, context_token: "new", item_list: [{ type: 1, text_item: { text: "hi" } }] }], get_updates_buf: "next" };
+    },
+  }, { wx: TOKEN });
+  const set = h.ctx.storage.set;
+  h.ctx.storage.set = (k, v) => { if (k.startsWith("context:")) throw new Error("quota"); set(k, v); };
+  await adapter.start(e => { h.events.push(e); });
+  await until(() => h.storage.has("cursor"));
+  expect(h.events).toHaveLength(1);
+  await adapter.port.send(USER, { text: "hi", format: "plain" });
+  expect(h.callsTo("/sendmessage")[0]!.body.msg.context_token).toBe("new");
+});
+
+test("OP-17 missing or broken send receipts reject", async () => {
+  for (const response of [Response.json({}), new Response(new ReadableStream({ start(c) { c.error(new Error("broken")); } }))]) {
+    const client = new IlinkClient(harness({}, { route: () => response }).ctx.http, "https://x", () => TOKEN);
+    await expect(client.post("/ilink/bot/sendmessage", {})).rejects.toThrow();
+  }
+});
+
+test("OP-43 discard unscoped contexts and cursor on binding change", async () => {
+  const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
+  h.storage.set("cursor", "old");
+  h.storage.set("context:" + USER, "old");
+  await adapter.start(() => {});
+  expect((await until(() => h.callsTo("/getupdates")[0])).body.get_updates_buf).toBe("");
+  await expect(adapter.port.send(USER, { text: "hi", format: "plain" })).rejects.toThrow();
+});
+
+test("OP-44 consecutive QR errors terminate with restart guidance", async () => {
+  const { h, adapter } = setup({}, {
+    get_bot_qrcode: () => ({ qrcode: "1", qrcode_img_content: "qr" }),
+    get_qrcode_status: () => new Response("", { status: 502 }),
+  });
+  await adapter.start(() => {});
+  await until(() => !adapter.isRunning!() || h.callsTo("/get_qrcode_status").length > 7);
+  expect(h.statuses.at(-1)).toMatchObject({ state: "error", error: expect.stringMatching(/restart/i) });
+});
+
+test("OP-16 cursor write failure retries from durable position", async () => {
+  const { h, adapter } = setup({ tokenSecret: "wx" }, {
+    getupdates: async () => { await Bun.sleep(5); return { ret: 0, msgs: [], get_updates_buf: "next" }; },
+  }, { wx: TOKEN });
+  const set = h.ctx.storage.set;
+  let failed = false;
+  h.ctx.storage.set = (key, value) => {
+    if (!failed && key === "cursor") { failed = true; throw new Error("quota"); }
+    set(key, value);
+  };
+  await adapter.start(() => {});
+  await until(() => h.storage.get("cursor") === "next");
+  expect(h.callsTo("/getupdates")[1]!.body.get_updates_buf).toBe("");
+});
+
+test("OP-16 and OP-43 purge expired and excess contexts at startup", async () => {
+  const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
+  seedContext(h.storage, "valid");
+  for (let i = 0; i < 4990; i++) h.storage.set("context:" + i, { token: "a", expiresAt: Date.now() + 10000 + i });
+  h.storage.set("context:expired", { token: "a", expiresAt: 1 });
+  await adapter.start(() => {});
+  expect(h.storage.has("context:expired")).toBe(false);
+  expect(h.storage.size).toBeLessThan(4800);
+  await adapter.port.send(USER, { text: "hi", format: "plain" });
 });

@@ -62,3 +62,40 @@ test("a preview that is still edited is not swept as abandoned; one left alone i
     vi.useRealTimers();
   }
 });
+
+import * as common from "../lib/common.ts";
+
+test("OP-50 cancel declared and streamed overflow without draining", async () => {
+  for (const declared of [false, true]) {
+    let cancelled = false, reads = 0;
+    const body = new ReadableStream({
+      pull(c) { if (++reads > 4) c.close(); else c.enqueue(new Uint8Array(2)); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const res = new Response(body, declared ? { headers: { "content-length": "10" } } : {});
+    await expect(common.readCapped(res, 3)).rejects.toThrow(/larger/);
+    expect(cancelled).toBe(true);
+    expect(reads).toBe(declared ? 0 : 2);
+  }
+});
+
+test("OP-38 only stable sessions reset reconnect delays", () => {
+  const retry = new common.ReconnectBackoff();
+  expect(retry.next(0, 0)).toBeGreaterThanOrEqual(500);
+  retry.next(0, 1);
+  expect(retry.next(0, 2)).toBeGreaterThanOrEqual(2000);
+  expect(retry.next(0, 60_000)).toBeLessThanOrEqual(1000);
+});
+
+test("OP-49 adopt only matching preview reply targets", async () => {
+  const previews = new DraftPreviews(100, async () => {});
+  previews.put("x", undefined, { messageId: "1", draftId: 1, lastText: "abc", lastEditAt: 0 });
+  expect(await previews.take("x", undefined, "other")).toBeUndefined();
+  expect((await previews.take("x"))?.messageId).toBe("1");
+});
+
+test("OP-08 an already cancelled or early-exiting loop rejects startup", async () => {
+  const pending = new Promise<void>(() => {});
+  await expect(common.waitReady(pending, pending, AbortSignal.abort(new Error("cancelled")))).rejects.toThrow("cancelled");
+  await expect(common.waitReady(pending, Promise.resolve(), new AbortController().signal)).rejects.toThrow(/stopped/);
+});

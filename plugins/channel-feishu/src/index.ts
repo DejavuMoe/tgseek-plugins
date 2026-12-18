@@ -30,7 +30,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  backoffMs, errorMessage, Inbound, json, openSocket, reactionList, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8,
+  abortable, ReconnectBackoff, waitReady, errorMessage, Inbound, inboundLinks, matchesPreview, json, openSocket, reactionList, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8,
   type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { toFeishuMarkdown } from "../../../lib/markdown.ts";
@@ -135,7 +135,7 @@ export function textAfterMention(type: string, content: string, mentions: Feishu
 }
 
 /** Text of a received message: mentions resolved, rich posts flattened; image and file keys collected. */
-export function parseContent(type: string, content: string, mentions: FeishuMention[] = []): { text: string; imageKeys: string[]; files: FeishuFile[] } {
+export function parseContent(type: string, content: string, mentions: FeishuMention[] = []): { text: string; links?: string[]; imageKeys: string[]; files: FeishuFile[] } {
   let data: Record<string, unknown> = {};
   try { data = JSON.parse(content) as Record<string, unknown>; } catch { /* keep empty */ }
   // Longest key first: "@_user_1" is the beginning of "@_user_10".
@@ -147,10 +147,13 @@ export function parseContent(type: string, content: string, mentions: FeishuMent
     case "post": {
       const post = (data.content ? data : Object.values(data).find((v) => v && typeof v === "object" && "content" in (v as object))) as { title?: string; content?: Array<Array<Record<string, string>>> } | undefined;
       const imageKeys: string[] = [];
+      const links: string[] = [];
       const lines = (post?.content ?? []).map((line) => line.map((node) => {
         switch (node.tag) {
           case "text": return node.text ?? "";
-          case "a": return node.href ? `${node.text ?? node.href} (${node.href})` : node.text ?? "";
+          case "a":
+            if (node.href) links.push(node.href);
+            return node.href ? `${node.text ?? node.href} (${node.href})` : node.text ?? "";
           case "at": return `@${node.user_name ?? node.user_id ?? ""}`;
           case "img": if (node.image_key) imageKeys.push(node.image_key); return "[图片]";
           case "code_block": return node.text ?? "";
@@ -159,7 +162,7 @@ export function parseContent(type: string, content: string, mentions: FeishuMent
         }
       }).join(""));
       const body = [post?.title, ...lines].filter(Boolean).join("\n");
-      return { text: withMentions(body), imageKeys, files: [] };
+      return { ...inboundLinks(links), text: withMentions(body), imageKeys, files: [] };
     }
     case "image":
       return { text: "[图片]", imageKeys: typeof data.image_key === "string" ? [data.image_key] : [], files: [] };
@@ -236,7 +239,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   const verificationToken = config.verificationTokenSecret ? ctx.secrets.resolve(config.verificationTokenSecret) : undefined;
   const encryptKey = config.encryptKeySecret ? ctx.secrets.resolve(config.encryptKeySecret) : undefined;
   if (config.mode === "webhook" && !verificationToken && !encryptKey) throw new Error("webhook mode needs verificationTokenSecret or encryptKeySecret to authenticate Feishu requests");
-  const api = new FeishuApi(ctx.http, base, config.appId, appSecret);
+  const api = new FeishuApi(ctx.http, base, config.appId, appSecret, ctx.signal);
   const inbound = new Inbound(ctx);
   const names = new TtlMap<string, string>(3_600_000, 5000);
   const chats = new TtlMap<string, { name: string; ownerId?: string }>(3_600_000, 2000);
@@ -314,6 +317,8 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     const senderId = event.sender.sender_id.open_id;
     if (!senderId || event.sender.sender_type !== "user") return;
     const p2p = msg.chat_type === "p2p";
+    p2pChats.set(msg.chat_id, p2p);
+    if (p2p) peers.set(msg.chat_id, senderId);
     const mutedUntil = p2p ? undefined : softMuted.get(`${msg.chat_id}:${senderId}`);
     if (mutedUntil !== undefined) {
       if (mutedUntil > Date.now()) {
@@ -338,6 +343,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       sender: { id: senderId, name: await userName(senderId), isBot: false, kind: "user" },
       kind: msg.message_type === "text" || msg.message_type === "post" ? "text" : "media",
       text: parsed.text,
+      ...(parsed.links ? { links: parsed.links } : {}),
       ...(msg.parent_id ? { replyTo: {
         messageId: msg.parent_id,
         ...(sentChats.get(msg.parent_id)?.chatId === chatId ? { fromSelf: true } : {}),
@@ -397,7 +403,10 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     if (typeof data !== "string" || !chatId || !userId) return {};
     const messageId = action.context?.open_message_id;
     // Buttons in a direct chat arrive with the p2p chat id; tgseek addresses DMs by the user's id.
-    const p2p = await isP2p(chatId);
+    const target = messageId ? sentChats.get(messageId) : undefined;
+    const p2p = target ? target.chatType === "private" : await isP2p(chatId);
+    if (p2p === undefined || (target && target.chatId !== (p2p ? userId : chatId))) return {};
+    if (p2p) peers.set(chatId, userId);
     const answered = new Promise<string | undefined>((resolve) => {
       answers.set(eventId, resolve);
       setTimeout(() => resolve(undefined), ANSWER_WAIT_MS);
@@ -444,8 +453,9 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     } });
   }
 
+  const peers = new TtlMap<string, string>(86_400_000);
   const p2pChats = new TtlMap<string, boolean>(86_400_000);
-  async function isP2p(chatId: string): Promise<boolean> {
+  async function isP2p(chatId: string): Promise<boolean | undefined> {
     const cached = p2pChats.get(chatId);
     if (cached !== undefined) return cached;
     try {
@@ -454,7 +464,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       p2pChats.set(chatId, p2p);
       return p2p;
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -502,6 +512,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   /** Sends one message (or reply), remembers its chat for reaction events and returns its id. */
   async function deliver(chatId: string, msgType: string, content: unknown, opts: OutboundOptions = {}): Promise<string> {
     const id = await postMessage(chatId, msgType, content, opts);
+    if (typeof id !== "string" || !id.trim()) throw new Error("missing Feishu message receipt");
     // tgseek addresses a group by its `oc_` chat id and a direct chat by the user's id.
     sentChats.set(id, { chatId, chatType: chatId.startsWith("oc_") ? "group" : "private" });
     return id;
@@ -517,7 +528,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         });
         return data.message_id;
       } catch (err) {
-        // The replied message may be gone: post normally rather than losing the answer.
+        if (!(err instanceof FeishuApiError && err.code > 0 && (err.code === 230011 || /(?:message|reply target).*(?:deleted|recalled|not found|does not exist)/i.test(err.msg)))) throw err;
         ctx.log.debug("feishu reply failed, sending normally", { err: errorMessage(err) });
       }
     }
@@ -584,7 +595,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const draft = drafts.get(draftKey(chatId, opts.threadId));
-      if (draft) {
+      if (draft && opts.replyTo === undefined && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
         drafts.delete(draftKey(chatId, opts.threadId));
         try {
           await editMessage(draft.messageId, message, opts.buttons ?? []);
@@ -706,9 +717,12 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     directory: {
       async lookupChat(query) {
         if (!query.startsWith("oc_")) return null;
+        const peer = peers.get(query);
+        if (peer) return { chatId: peer, chatType: "private", title: await userName(peer) };
         try {
           const data = await api.request<{ name?: string; chat_mode?: string }>("GET", `/open-apis/im/v1/chats/${query}`);
-          return { chatId: query, chatType: data.chat_mode === "p2p" ? "private" : "group", title: data.name || query };
+          if (data.chat_mode === "p2p") return null;
+          return { chatId: query, chatType: "group", title: data.name || query };
         } catch {
           return null;
         }
@@ -725,7 +739,8 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
             const status: ChannelMember["status"] = chat.ownerId === userId ? "owner" : restricted ? "restricted" : "member";
             return { id: userId, name: found.name || (await userName(userId)), isBot: false, status };
           }
-          if (!data.has_more || !data.page_token) break;
+          if (!data.has_more) break;
+          if (!data.page_token || page === 49) return null; // The SDK uses null for unknown membership.
           pageToken = data.page_token;
         }
         return { id: userId, name: await userName(userId), isBot: false, status: isBanned(chatId, userId) ? "banned" : "left" };
@@ -734,7 +749,8 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         // Feishu exposes the group owner; group managers have no list API for bots.
         chats.delete(chatId);
         const chat = await chatInfo(chatId);
-        return chat.ownerId ? [{ id: chat.ownerId, name: await userName(chat.ownerId), isBot: false, status: "owner" as const }] : [];
+        if (!chat.ownerId) throw new Error("Feishu group owner lookup was incomplete");
+        return [{ id: chat.ownerId, name: await userName(chat.ownerId), isBot: false, status: "owner" as const }];
       },
     },
   };
@@ -747,16 +763,16 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       softMuted.delete(`${chatId}:${userId}`);
     },
     async ban(chatId, userId, opts = {}) {
+      await removeMember(chatId, userId);
       ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
       softMuted.delete(`${chatId}:${userId}`);
-      await removeMember(chatId, userId);
     },
     async unban(chatId, userId) {
       ctx.storage.delete(`ban:${chatId}:${userId}`);
     },
     async kick(chatId, userId) {
-      softMuted.delete(`${chatId}:${userId}`);
       await removeMember(chatId, userId);
+      softMuted.delete(`${chatId}:${userId}`);
     },
     async lockChat(chatId, mode) {
       if (mode === "links") throw new Error("Feishu groups cannot restrict links only");
@@ -778,10 +794,12 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 
   // ------------------------------------------------------------ streaming
 
-  async function startCardKitDraft(chatId: string, markdown: string, opts: { threadId?: string }): Promise<string> {
+  async function startCardKitDraft(chatId: string, markdown: string, opts: { threadId?: string; signal?: AbortSignal }): Promise<string> {
     const created = await api.request<{ card_id: string }>("POST", "/open-apis/cardkit/v1/cards", {
       body: { type: "card_json", data: JSON.stringify(buildCard(markdown, undefined, true)) },
+      signal: opts.signal,
     });
+    if (!created.card_id) throw new Error("missing CardKit receipt");
     const id = await deliver(chatId, "interactive", { type: "card", data: { card_id: created.card_id } }, opts);
     sent.set(id, { kind: "cardkit", cardId: created.card_id, sequence: 0 });
     return id;
@@ -814,7 +832,9 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         messageId = await startCardKitDraft(chatId, markdown, opts);
         cardKit = true;
       } catch (err) {
-        if (err instanceof FeishuApiError) cardKitAvailable = false;
+        if (!(err instanceof FeishuApiError && err.path === "/open-apis/cardkit/v1/cards" &&
+          (err.code === 99991672 || (err.code > 0 && /not supported|unsupported|no permission/i.test(err.msg))))) throw err;
+        cardKitAvailable = false;
         ctx.log.info("feishu CardKit streaming unavailable, using card edits", { err: errorMessage(err) });
         messageId = await deliver(chatId, "interactive", buildCard(`${markdown} ▌`), opts);
         sent.set(messageId, { kind: "card" });
@@ -899,12 +919,16 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   }
 
   async function wsLoop(signal: AbortSignal, first: { resolve(): void; reject(err: Error): void }): Promise<void> {
-    let failures = 0;
+    let reconnectMs = 0;
+    const retry = new ReconnectBackoff();
     let settled = false;
     while (!signal.aborted) {
+      let connectedAt: number | undefined;
       let ping: ReturnType<typeof setInterval> | undefined;
       try {
-        const ep = await endpoint(signal);
+        const ep = await abortable(endpoint(signal), signal);
+        signal.throwIfAborted();
+        reconnectMs = Math.max(0, ep.reconnectIntervalSec * 1000);
         const serviceId = Number(new URL(ep.url).searchParams.get("service_id") ?? "0");
         const ws = deps.connect ? deps.connect(ep.url) : openSocket(ep.url, {
           hosts: ["*.feishu.cn", "*.larksuite.com", "*.feishu.net", "*.larkoffice.com"],
@@ -914,7 +938,10 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         });
         ws.binaryType = "arraybuffer";
         socket = ws;
+        let awaitingPong = false;
         const sendPing = () => {
+          if (awaitingPong) return ws.close(4000, "pong timeout");
+          awaitingPong = true;
           if (ws.readyState === WebSocket.OPEN) ws.send(encodeFrame({ seqId: 0n, logId: 0n, service: serviceId, method: FRAME_CONTROL, headers: [{ key: "type", value: "ping" }] }));
         };
         const setPing = (sec: number) => {
@@ -927,10 +954,12 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
           if (!bytes) return;
           let frame: Frame;
           try { frame = decodeFrame(bytes); } catch (err) { ctx.log.warn("feishu: invalid frame", { err: errorMessage(err) }); return; }
+          if (socket !== ws) return;
+          if (frame.method === FRAME_CONTROL && headerOf(frame, "type") === "pong") awaitingPong = false;
           void onFrame(ws, frame, serviceId, setPing);
         });
         await socketOpened(ws, signal);
-        failures = 0;
+        connectedAt = Date.now();
         setPing(ep.pingIntervalSec);
         sendPing();
         ctx.reportStatus({ state: "connected", transport: "websocket", account: me?.name });
@@ -938,15 +967,16 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         await socketClosed(ws, signal);
       } catch (err) {
         if (signal.aborted) break;
-        failures++;
-        ctx.log.warn("feishu long connection failed", { err: errorMessage(err), failures });
+        ctx.log.warn("feishu long connection failed", { err: errorMessage(err) });
         if (!settled) { settled = true; first.reject(err instanceof Error ? err : new Error(String(err))); return; }
       } finally {
         clearInterval(ping);
+        socket?.close();
+        socket = undefined;
       }
       if (signal.aborted) break;
       ctx.reportStatus({ state: "reconnecting", transport: "websocket" });
-      await sleep(backoffMs(failures, 60_000), signal).catch(() => undefined);
+      await sleep(retry.next(connectedAt, Date.now(), 60_000, reconnectMs), signal).catch(() => undefined);
     }
   }
 
@@ -975,23 +1005,26 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     isRunning: () => running,
 
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
+      stopper = new AbortController();
+      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       // `bot/v3/info` answers without the usual `data` envelope.
-      const res = await api.raw("GET", "/open-apis/bot/v3/info", { signal: ctx.signal });
-      const info = (await res.json().catch(() => ({}))) as { code?: number; msg?: string; bot?: { open_id?: string; app_name?: string } };
+      const res = await abortable(api.raw("GET", "/open-apis/bot/v3/info", { signal }), signal);
+      const info = (await abortable(res.json().catch(() => ({})), signal)) as { code?: number; msg?: string; bot?: { open_id?: string; app_name?: string } };
       const bot = info.bot;
       if (info.code !== 0 || !bot?.open_id) throw new FeishuApiError("bot/v3/info", info.code ?? -1, info.msg ?? "the bot's open_id is missing (is the bot capability enabled?)");
       me = { openId: bot.open_id, name: bot.app_name ?? ctx.name };
-      stopper = new AbortController();
-      const signal = AbortSignal.any([stopper.signal, ctx.signal]);
+      signal.throwIfAborted();
       if (config.mode === "websocket") {
         const first = Promise.withResolvers<void>();
         loop = wsLoop(signal, first);
         try {
-          await first.promise;
+          await waitReady(first.promise, loop, signal);
+          signal.throwIfAborted();
         } catch (err) {
           stopper.abort(err);
-          await loop.catch(() => undefined);
+          void loop?.catch(() => undefined);
           loop = undefined;
           throw err;
         }
@@ -1066,7 +1099,7 @@ export default definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "飞书通道" },
   descriptions: { "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。" },
-  version: "2.1.3",
+  version: "2.2.0",
   risk: "elevated",
   category: "channel",
   permissions: {

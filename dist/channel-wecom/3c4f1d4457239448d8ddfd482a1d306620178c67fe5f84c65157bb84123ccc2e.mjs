@@ -26,6 +26,35 @@ function backoffMs(attempt, maxMs = 60000) {
   const base = Math.min(maxMs, 1000 * 2 ** Math.min(attempt, 16));
   return Math.round(base / 2 + Math.random() * (base / 2));
 }
+
+class ReconnectBackoff {
+  attempt = 0;
+  next(connectedAt, now = Date.now(), cap = 60000, minimum = 0) {
+    if (connectedAt !== undefined && now - connectedAt >= 60000)
+      this.attempt = 0;
+    const attempt = this.attempt++;
+    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+  }
+}
+async function abortable(promise, signal) {
+  if (!signal)
+    return promise;
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await Promise.race([promise, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+function waitReady(first, loop, signal) {
+  const exited = loop.then(() => {
+    throw new Error("connection stopped before startup");
+  });
+  return abortable(Promise.race([first, exited]), signal);
+}
 function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
@@ -98,13 +127,39 @@ function text(body, status = 200) {
   return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 async function readCapped(res, maxBytes) {
-  const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes)
-    throw new Error(`file is larger than ${maxBytes} bytes`);
-  return bytes;
+  const tooLarge = new Error(`file is larger than ${maxBytes} bytes`);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    throw tooLarge;
+  }
+  if (!res.body)
+    return new Uint8Array;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw tooLarge;
+      }
+      if (value.byteLength)
+        chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 function hostAllowed(patterns, host) {
   const name = host.toLowerCase().replace(/\.$/, "");
@@ -154,6 +209,8 @@ function socketOpened(socket, signal, timeoutMs = 20000) {
     const onError = () => fail(new Error("WebSocket connection failed"));
     const onClose = (ev) => fail(new Error(`WebSocket closed during connect (${ev.code})`));
     const onAbort = () => fail(new Error("aborted"));
+    if (signal.aborted)
+      return onAbort();
     socket.addEventListener("open", onOpen);
     socket.addEventListener("error", onError);
     socket.addEventListener("close", onClose);
@@ -175,6 +232,8 @@ function socketClosed(socket, signal) {
       } catch {}
       resolve(1000);
     };
+    if (signal.aborted)
+      return onAbort();
     socket.addEventListener("close", onClose, { once: true });
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -201,12 +260,15 @@ class Inbound {
   detach() {
     this.sink = undefined;
   }
+  async dispatch(event) {
+    if (this.sink)
+      await this.sink(event);
+    else if (!await this.ctx.inbound.dispatch(event))
+      throw new Error("inbound event was rejected");
+  }
   async emit(event) {
     try {
-      if (this.sink)
-        await this.sink(event);
-      else
-        await this.ctx.inbound.dispatch(event);
+      await this.dispatch(event);
     } catch (err) {
       this.ctx.log.warn("inbound event was not handled", { type: event.type, err: errorMessage(err) });
     }
@@ -411,7 +473,7 @@ function newId(prefix = "") {
 }
 
 // plugins/channel-wecom/src/tools.ts
-import { defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
+import { ChannelToolResult, defineChannelTool, PluginToolError, z } from "@tgseek/sdk";
 var WECOM_TOOL_NAMES = ["wecom_send_card"];
 function createWeComTools(deps) {
   const sendCard = defineChannelTool({
@@ -437,8 +499,11 @@ function createWeComTools(deps) {
           ...args.url ? { url: args.url } : {},
           ...args.button_text ? { buttonText: args.button_text } : {}
         });
-        return { ok: true, messageId };
+        return new ChannelToolResult({ ok: true, messageId }, { kind: "text", certainty: "sent" });
       } catch (err) {
+        if (!(err instanceof Error && ("errcode" in err) && typeof err.errcode === "number" && err.errcode > 0)) {
+          return new ChannelToolResult({ ok: false, uncertain: true }, { kind: "text", certainty: "uncertain" });
+        }
         throw new PluginToolError(`WeCom refused the card message: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
@@ -478,6 +543,8 @@ function createAiBotInstance(ctx, deps = {}) {
   const repliesByMsg = new TtlMap(REPLY_TTL_MS, 5000);
   const chatTypes = new Map;
   const pressed = new TtlMap(ACTION_TTL_MS, 5000);
+  const drafts = new TtlMap(REPLY_TTL_MS);
+  const activeDraft = new TtlMap(REPLY_TTL_MS);
   const draftTimes = new TtlMap(10 * 60000, 5000);
   const pending = new Map;
   let socket;
@@ -758,15 +825,19 @@ function createAiBotInstance(ctx, deps = {}) {
       return;
     pending.delete(reqId);
     clearTimeout(entry.timer);
-    if (frame.errcode && frame.errcode !== 0)
+    if (typeof frame.errcode !== "number")
+      entry.reject(new Error("missing WeCom acknowledgement"));
+    else if (frame.errcode !== 0)
       entry.reject(new WeComAckError(entry.cmd, frame.errcode, frame.errmsg ?? ""));
     else
       entry.resolve(frame);
   }
   async function connectionLoop(signal, first) {
-    let failures = 0;
+    const retry = new ReconnectBackoff;
     let settled = false;
     while (!signal.aborted) {
+      let connectedAt;
+      let cleanup;
       let heartbeat;
       try {
         const ws = deps.connect ? deps.connect(config.wsUrl) : openSocket(config.wsUrl, {
@@ -775,11 +846,29 @@ function createAiBotInstance(ctx, deps = {}) {
           ws: ctx.ws
         });
         socket = ws;
-        ws.addEventListener("message", (ev) => onFrame(socketText(ev.data)));
-        ws.addEventListener("close", () => rejectPending(new Error("the WeCom AI Bot long connection closed")));
+        const onMessage = (ev) => {
+          if (socket === ws)
+            onFrame(socketText(ev.data));
+        };
+        const onClose = () => {
+          if (socket === ws)
+            rejectPending(new Error("the WeCom AI Bot long connection closed"));
+        };
+        ws.addEventListener("message", onMessage);
+        ws.addEventListener("close", onClose);
+        cleanup = () => {
+          ws.removeEventListener("message", onMessage);
+          ws.removeEventListener("close", onClose);
+          if (socket === ws)
+            socket = undefined;
+          try {
+            ws.close();
+          } catch {}
+        };
         await socketOpened(ws, signal);
-        await request(ws, "aibot_subscribe", { bot_id: botId, secret });
-        failures = 0;
+        signal.throwIfAborted();
+        await abortable(request(ws, "aibot_subscribe", { bot_id: botId, secret }), signal);
+        connectedAt = Date.now();
         ctx.reportStatus({ state: "connected", transport: "aibot", account: botId });
         if (!settled) {
           settled = true;
@@ -806,24 +895,21 @@ function createAiBotInstance(ctx, deps = {}) {
       } catch (err) {
         if (signal.aborted)
           break;
-        failures++;
-        ctx.log.warn("wecom long connection failed", { err: errorMessage(err), failures });
+        ctx.log.warn("wecom long connection failed", { err: errorMessage(err) });
         if (!settled) {
           settled = true;
-          try {
-            socket?.close();
-          } catch {}
           first.reject(err instanceof Error ? err : new Error(String(err)));
           return;
         }
       } finally {
         clearInterval(heartbeat);
+        cleanup?.();
         rejectPending(new Error("the WeCom AI Bot long connection closed"));
       }
       if (signal.aborted)
         break;
       ctx.reportStatus({ state: "reconnecting", transport: "aibot" });
-      await sleep(backoffMs(failures, 60000), signal).catch(() => {
+      await sleep(retry.next(connectedAt, Date.now(), 60000), signal).catch(() => {
         return;
       });
     }
@@ -835,10 +921,18 @@ function createAiBotInstance(ctx, deps = {}) {
     async send(chatId, message, opts = {}) {
       const content = render(message);
       const markdown = message.format === "markdown";
-      const reply = (opts.replyTo ? repliesByMsg.get(opts.replyTo) : undefined) ?? replies.get(chatId);
+      const reply = opts.replyTo ? repliesByMsg.get(opts.replyTo) : activeDraft.get(chatId) ?? replies.get(chatId);
       const consume = () => {
         if (!reply)
           return;
+        if (activeDraft.get(chatId) === reply)
+          activeDraft.delete(chatId);
+        for (const [key, value] of drafts.entries()) {
+          if (value === reply) {
+            drafts.delete(key);
+            draftTimes.delete(key);
+          }
+        }
         if (replies.get(chatId) === reply)
           replies.delete(chatId);
         for (const [msgId, value] of repliesByMsg.entries())
@@ -923,10 +1017,15 @@ function createAiBotInstance(ctx, deps = {}) {
     ...config.streaming ? {
       streamPort: {
         async sendDraft(chatId, draftId, message) {
-          const reply = replies.get(chatId);
-          if (!reply)
-            return false;
           const key = `${chatId}\x00${draftId}`;
+          let reply = drafts.get(key);
+          if (!reply) {
+            reply = replies.get(chatId);
+            if (!reply || reply.streamId)
+              return false;
+            drafts.set(key, reply);
+            activeDraft.set(chatId, reply);
+          }
           const last = draftTimes.get(key);
           if (last !== undefined && Date.now() - last < DRAFT_INTERVAL_MS)
             return true;
@@ -940,16 +1039,18 @@ function createAiBotInstance(ctx, deps = {}) {
     } : {},
     isRunning: () => running,
     async start(sink) {
+      ctx.signal.throwIfAborted();
       inbound.attach(sink);
       stopper = new AbortController;
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       const first = Promise.withResolvers();
       loop = connectionLoop(signal, first);
       try {
-        await first.promise;
+        await waitReady(first.promise, loop, signal);
+        signal.throwIfAborted();
       } catch (err) {
         stopper.abort(err);
-        await loop.catch(() => {
+        loop?.catch(() => {
           return;
         });
         loop = undefined;
@@ -1045,6 +1146,8 @@ class WeComAppApi {
     }
   }
   async read(path, res) {
+    if (!res.ok)
+      throw new Error(`WeCom ${path} HTTP ${res.status}`);
     let body;
     try {
       body = await res.json();
@@ -1096,11 +1199,12 @@ class WeComAppApi {
   }
   async sendAny(toUser, message, signal) {
     const res = await this.post("/cgi-bin/message/send", { touser: toUser, agentid: this.agentId, ...message }, signal);
-    return typeof res.msgid === "string" ? res.msgid : "";
+    if (res.errcode !== 0 || typeof res.msgid !== "string" || !res.msgid.trim())
+      throw new Error("missing WeCom message receipt");
+    return res.msgid;
   }
   async sendMessage(toUser, msgtype, content, signal) {
-    const res = await this.post("/cgi-bin/message/send", { touser: toUser, msgtype, agentid: this.agentId, [msgtype]: { content } }, signal);
-    return typeof res.msgid === "string" ? res.msgid : "";
+    return this.sendAny(toUser, { msgtype, [msgtype]: { content } }, signal);
   }
   sendMarkdown(toUser, content, signal) {
     return this.sendMessage(toUser, "markdown", content, signal);
@@ -1222,7 +1326,12 @@ function createAppInstance(ctx) {
       for (const piece of splitBytes(render(message), MAX_APP_BYTES)) {
         id = markdown ? await api.sendMarkdown(chatId, piece) : await api.sendText(chatId, piece);
       }
-      return id || `${chatId}-${Date.now()}`;
+      if (!id)
+        throw new Error("missing WeCom message receipt");
+      return id;
+    },
+    async sendDocument(chatId, file, caption) {
+      return port.sendMedia(chatId, { kind: "document", filename: file.name, bytes: file.bytes, caption });
     },
     async sendMedia(chatId, media) {
       const type = appMediaType(media);
@@ -1236,7 +1345,9 @@ function createAppInstance(ctx) {
         for (const piece of splitBytes(caption, MAX_APP_BYTES))
           await api.sendText(chatId, piece).catch((err) => ctx.log.debug("wecom caption failed", { err: errorMessage(err) }));
       }
-      return id || `${chatId}-${Date.now()}`;
+      if (!id)
+        throw new Error("missing WeCom message receipt");
+      return id;
     },
     messageLink: () => null
   };
@@ -1378,7 +1489,7 @@ var src_default = definePlugin({
   description: "Connect WeCom (\u4F01\u4E1A\u5FAE\u4FE1) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
   names: { "zh-CN": "\u4F01\u4E1A\u5FAE\u4FE1\u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u63A5\u5165\u4F01\u4E1A\u5FAE\u4FE1\u667A\u80FD\u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u548C\u6A21\u677F\u5361\u7247\u3002\u4E5F\u53EF\u901A\u8FC7 Webhook \u548C REST API \u63A5\u5165\u81EA\u5EFA\u5E94\u7528\u3002" },
-  version: "2.0.2",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {

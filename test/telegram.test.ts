@@ -984,13 +984,13 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.8.0");
+    expect(manifest.version).toBe("2.8.1");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.8.0");
+    expect(item.version).toBe("2.8.1");
     expect(item.minCoreVersion).toBe("0.6.13");
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
@@ -1024,12 +1024,17 @@ describe("channel tools", () => {
     });
   });
 
+  test("OP-40 lost native send receipt reports uncertainty", async () => {
+    const { run } = tools({ sendDice: () => new Response("", { status: 502 }) });
+    expect(await run("tg_send_dice", {})).toMatchObject({ post: { kind: "media", certainty: "uncertain" } });
+  });
+
   test("tg_send_location and tg_send_dice post into the current chat and topic", async () => {
     const { h, run } = tools({ sendDice: () => ({ ok: true, result: { message_id: 9, dice: { emoji: "🎯", value: 6 } } }) });
     expect(await run("tg_send_location", { latitude: 31.23, longitude: 121.47, live_period: 600 }, toolCtx({ turn: { threadId: "4" } })))
-      .toEqual({ ok: true, messageId: "101" });
+      .toMatchObject({ data: { ok: true, messageId: "101" }, post: { kind: "media", certainty: "sent" } });
     expect(h.callsTo("/sendLocation")[0]!.body).toEqual({ chat_id: -100, latitude: 31.23, longitude: 121.47, live_period: 600, message_thread_id: 4 });
-    expect(await run("tg_send_dice", { emoji: "🎯" })).toEqual({ ok: true, messageId: "9", emoji: "🎯", value: 6 });
+    expect(await run("tg_send_dice", { emoji: "🎯" })).toMatchObject({ data: { ok: true, messageId: "9", emoji: "🎯", value: 6 }, post: { kind: "media", certainty: "sent" } });
     expect(h.callsTo("/sendDice")[0]!.body).toEqual({ chat_id: -100, emoji: "🎯" });
     expect(() => run("tg_send_dice", { emoji: "🃏" })).toThrow();
     expect(() => run("tg_send_location", { latitude: 91, longitude: 0 })).toThrow();
@@ -1042,10 +1047,10 @@ describe("channel tools", () => {
       .toEqual({ ok: true, set: "Cats_by_bot", title: "Cats", count: 3, stickers: "1 😀, 2 ❤️, 3 ?" });
     expect(h.callsTo("/getStickerSet")[0]!.body).toEqual({ name: "Cats_by_bot" });
     expect(await run("tg_sticker", { action: "send", set: "Cats_by_bot", number: 3 }, toolCtx({ turn: { threadId: "4" } })))
-      .toEqual({ ok: true, messageId: "101", set: "Cats_by_bot", number: 3, emoji: null });
+      .toMatchObject({ data: { ok: true, messageId: "101", set: "Cats_by_bot", number: 3, emoji: null }, post: { kind: "media", certainty: "sent" } });
     expect(h.callsTo("/sendSticker")[0]!.body).toEqual({ chat_id: -100, sticker: "f3", message_thread_id: 4 });
     // A heart without its variation selector still finds the red heart; the set was looked up once.
-    expect(await run("tg_sticker", { action: "send", set: "cats_by_bot", emoji: "❤" })).toMatchObject({ number: 2, emoji: "❤️" });
+    expect(await run("tg_sticker", { action: "send", set: "cats_by_bot", emoji: "❤" })).toMatchObject({ data: { number: 2, emoji: "❤️" } });
     expect(h.callsTo("/getStickerSet")).toHaveLength(1);
     await expect(run("tg_sticker", { action: "send", set: "Cats_by_bot", emoji: "🐶" })).rejects.toBeInstanceOf(PluginToolError);
     await expect(run("tg_sticker", { action: "send", set: "Cats_by_bot", number: 9 })).rejects.toBeInstanceOf(PluginToolError);
@@ -1112,9 +1117,9 @@ describe("channel tools", () => {
     await expect(run("tg_send_dice", {}, toolCtx({ instanceId: "other" }))).rejects.toBeInstanceOf(PluginToolError);
   });
 
-  test("tg_delete_messages batches, dedupes and validates ids", async () => {
+  test("OP-57 tg_delete_messages batches, dedupes and validates ids", async () => {
     const { h, run } = tools();
-    expect(await run("tg_delete_messages", { message_ids: ["12", 10, 12, "11"] })).toEqual({ ok: true, deleted: 3 });
+    expect(await run("tg_delete_messages", { message_ids: ["12", 10, 12, "11"] })).toEqual({ ok: true, requested: 3 });
     expect(h.callsTo("/deleteMessages")[0]!.body).toEqual({ chat_id: -100, message_ids: [10, 11, 12] });
     expect(() => run("tg_delete_messages", { message_ids: [] })).toThrow();
     expect(() => run("tg_delete_messages", { message_ids: Array.from({ length: 101 }, (_, i) => i + 1) })).toThrow();
@@ -1209,7 +1214,7 @@ describe("channel tools", () => {
     await expect(run("tg_send_checklist", { title: "Trip", tasks: ["Tickets"] }, toolCtx({ chatId: "5", type: "dm" }))).rejects.toBeInstanceOf(PluginToolError);
     expect(h.callsTo("/sendChecklist")).toHaveLength(0);
     expect(await run("tg_send_checklist", { business_connection_id: "bc1", title: "Trip", tasks: ["Tickets", "Hotel"], others_can_mark_tasks_as_done: true }, toolCtx({ chatId: "5", type: "dm" })))
-      .toEqual({ ok: true, messageId: "101", tasks: 2 });
+      .toMatchObject({ data: { ok: true, messageId: "101", tasks: 2 }, post: { kind: "text", certainty: "sent" } });
     expect(h.callsTo("/sendChecklist")[0]!.body).toEqual({
       chat_id: 5, business_connection_id: "bc1",
       checklist: { title: "Trip", tasks: [{ id: 1, text: "Tickets" }, { id: 2, text: "Hotel" }], others_can_mark_tasks_as_done: true },
@@ -1249,4 +1254,58 @@ describe("a command after a mention (textAfterMention)", () => {
     expect(tgAfterMention("Ann /help", [{ type: "text_mention", offset: 0, length: 3, user: { id: 7, is_bot: false, first_name: "Ann" } }], me)).toBeUndefined();
     expect(tgAfterMention("/stop@seek_bot", [{ type: "bot_command", offset: 0, length: 14 }], me)).toBeUndefined();
   });
+});
+
+test("OP-18 lost photo receipt never resends as document", async () => {
+  const { adapter, h } = setup({}, { sendPhoto: () => new Response("", { status: 502 }) });
+  await expect(adapter.port.sendDocument!("5", { name: "a.jpg", bytes: new Uint8Array([1]) })).rejects.toThrow();
+  expect(h.callsTo("/sendDocument")).toHaveLength(0);
+});
+
+test("OP-19 stop after first item checkpoints only handled prefix", async () => {
+  const { adapter, h } = setup({}, { getUpdates: () => ({ ok: true, result: [41, 42].map(update_id => ({ update_id, message: { message_id: update_id, date: 1, chat: { id: 5, type: "private" }, from: { id: 5, is_bot: false, first_name: "A" }, text: "poll" } })) }) });
+  await adapter.start(async e => { h.events.push(e); h.abort(); });
+  await until(() => h.events.length);
+  await adapter.stop();
+  expect(h.storage.get("offset")).toBe(42);
+  expect(h.events).toHaveLength(1);
+});
+
+test("OP-42 bad topic does not disable later drafts", async () => {
+  let first = true;
+  const { adapter } = setup({}, { sendMessageDraft: () => first ? (first = false, { ok: false, error_code: 400, description: "Bad Request: topic not found" }) : { ok: true, result: true } });
+  const draft = adapter.streamPort!;
+  await draft.sendDraft("5", 1, { text: "x", format: "plain" }, { threadId: "1" });
+  expect(await draft.sendDraft("5", 2, { text: "x", format: "plain" })).toBe(true);
+});
+
+test("OP-19 rejected update is retried without skipping its prefix", async () => {
+  let polls = 0;
+  const message = { date: 1, chat: { id: 5, type: "private" }, from: { id: 5, is_bot: false, first_name: "A" }, text: "poll" };
+  const { adapter, h } = setup({}, { getUpdates: () => {
+    const ids = ++polls === 1 ? [41, 42, 43] : [42, 43];
+    return { ok: true, result: ids.map(update_id => ({ update_id, message: { ...message, message_id: update_id } })) };
+  } });
+  const seen: string[] = [];
+  vi.useFakeTimers();
+  try {
+    await adapter.start(async e => {
+      if (e.type !== "message") return;
+      seen.push(e.message.messageId);
+      if (seen.length === 2) throw new Error("retry");
+      if (e.message.messageId === "43") h.abort();
+    });
+    await tick();
+    vi.advanceTimersByTime(2000);
+    await tick();
+  } finally { vi.useRealTimers(); await adapter.stop(); }
+  expect(h.callsTo("/getUpdates")[1]!.body.offset).toBe(42);
+  expect(seen).toEqual(["41", "42", "42", "43"]);
+  expect(h.storage.get("offset")).toBe(44);
+});
+
+test("OP-18 only photo format refusal permits document fallback", async () => {
+  const { h, adapter } = setup({}, { sendPhoto: () => ({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" }) });
+  await adapter.port.sendDocument!("5", { name: "a.jpg", bytes: new Uint8Array([1]) });
+  expect(h.callsTo("/sendDocument")).toHaveLength(1);
 });
