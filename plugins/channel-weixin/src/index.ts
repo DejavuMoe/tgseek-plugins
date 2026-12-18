@@ -166,10 +166,15 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
   function restoreBinding() {
     if (initialized || !token) return;
     const binding = createHash("sha256").update(JSON.stringify([config.apiBase, token])).digest("hex");
-    if (ctx.storage.get("binding") !== binding) clearBinding();
+    const previous = ctx.storage.get("binding");
+    if (previous !== undefined && previous !== binding) clearBinding();
     const now = Date.now();
     for (const key of ctx.storage.keys("context:")) {
-      const record = ctx.storage.get<SavedContext>(key);
+      let record = ctx.storage.get<SavedContext | string>(key);
+      if (typeof record === "string") {
+        record = { token: record, expiresAt: now + CONTEXT_TTL_MS };
+        if (record.token) ctx.storage.set(key, record);
+      }
       if (!record?.token || !(record.expiresAt > now)) ctx.storage.delete(key);
       else persisted.set(key, record.expiresAt);
     }

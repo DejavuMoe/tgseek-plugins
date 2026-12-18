@@ -289,7 +289,8 @@ function reactionList(names) {
   return out;
 }
 function matchesPreview(partial, finalText) {
-  return !!partial.trim() && finalText.startsWith(partial);
+  const prefix = partial.trimEnd().replace(/ \u258C$/, "").replace(/[*_~`\])>|\s]+$/, "");
+  return prefix.length > 0 && finalText.startsWith(prefix);
 }
 
 class DraftPreviews {
@@ -365,12 +366,12 @@ class DraftPreviews {
     if (this.previews.has(key))
       this.arm(key, chatId);
   }
-  async take(chatId, threadId, replyTo, finalText) {
+  async take(chatId, threadId, finalText) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview || replyTo !== undefined)
+    if (!preview)
       return;
-    if (finalText !== undefined && !matchesPreview(preview.lastText.replace(/ \u258C$/, ""), finalText))
+    if (finalText !== undefined && !matchesPreview(preview.lastText, finalText))
       return;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
@@ -1528,7 +1529,7 @@ function createDiscordInstance(ctx, deps = {}) {
     async send(chatId, message, opts = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
       const rows = components(opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId, opts.replyTo, message.text);
+      const preview = await previews.take(chatId, opts.threadId, message.text);
       if (preview) {
         try {
           await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
@@ -1740,9 +1741,15 @@ function createDiscordInstance(ctx, deps = {}) {
     },
     async unmute(chatId, userId) {
       const guild = await guildOf(chatId);
-      await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
       if (config.quarantineRoleId) {
         await rest.delete(`/guilds/${guild.id}/members/${userId}/roles/${config.quarantineRoleId}`, { reason: "tgseek: unmute" });
+      }
+      try {
+        await rest.patch(`/guilds/${guild.id}/members/${userId}`, { communication_disabled_until: null }, { reason: "tgseek: unmute" });
+      } catch (err) {
+        if (!config.quarantineRoleId || !(err instanceof DiscordApiError) || err.status !== 403)
+          throw err;
+        ctx.log.warn("discord quarantine role removed but permission to clear native timeouts is missing");
       }
     },
     async ban(chatId, userId, opts = {}) {

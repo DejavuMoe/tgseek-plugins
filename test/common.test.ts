@@ -87,7 +87,14 @@ test("OP-38 only stable sessions reset reconnect delays", () => {
   expect(retry.next(0, 60_000)).toBeLessThanOrEqual(1000);
 });
 
-test("OP-49 adopt only matching preview reply targets", async () => {
+test("OP-49 completeMarkdown closers and cursor do not break matching", () => {
+  expect(common.matchesPreview("Hello **wor** ▌  ", "Hello **world**")).toBe(true);
+  expect(common.matchesPreview("`cod`", "`code`")).toBe(true);
+  expect(common.matchesPreview("[docs](https://ex)", "[docs](https://example.org)")).toBe(true);
+  expect(common.matchesPreview("** ▌", "unrelated")).toBe(false);
+});
+
+test("OP-49 adopt only matching preview text", async () => {
   const previews = new DraftPreviews(100, async () => {});
   previews.put("x", undefined, { messageId: "1", draftId: 1, lastText: "abc", lastEditAt: 0 });
   expect(await previews.take("x", undefined, "other")).toBeUndefined();

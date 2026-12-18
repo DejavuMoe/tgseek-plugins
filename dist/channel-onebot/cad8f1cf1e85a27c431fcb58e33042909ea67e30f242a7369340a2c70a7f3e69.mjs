@@ -3,6 +3,7 @@
 import {
   defineChannelDriver,
   definePlugin,
+  PluginStorageError,
   sha256Hex,
   z as z2
 } from "@tgseek/sdk";
@@ -34,7 +35,7 @@ class ReconnectBackoff {
     if (connectedAt !== undefined && now - connectedAt >= 60000)
       this.attempt = 0;
     const attempt = this.attempt++;
-    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+    return (attempt ? minimum : 0) + backoffMs(attempt, cap);
   }
 }
 async function abortable(promise, signal) {
@@ -584,6 +585,8 @@ var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var CALL_TIMEOUT_MS = 30000;
 var MAX_BAN_SEC = 30 * 86400 - 60;
+var MAX_ROUTES = 3000;
+var ROUTE_TTL_MS = 30 * 86400000;
 var SOFT_MUTE_WINDOW_MS = 120000;
 var PROMPT_TTL_MS = 30 * 60000;
 var OneBotConfig = z2.object({
@@ -758,11 +761,55 @@ function createOneBotInstance(ctx, deps = {}) {
     groups.set(id, name);
     rememberRoute(id, "group");
   }
+  let routes = new Map;
+  let restored = false;
+  function routeStorage(work) {
+    try {
+      work();
+    } catch (err) {
+      ctx.log.warn("onebot route storage unavailable; using memory", { err: errorMessage(err) });
+    }
+  }
+  function forgetRoute(key) {
+    routes.delete(key);
+    routeStorage(() => ctx.storage.delete(key));
+  }
+  function pruneRoutes() {
+    const now = Date.now();
+    if (!restored) {
+      restored = true;
+      routeStorage(() => {
+        for (const key of ctx.storage.keys("route:")) {
+          const saved = ctx.storage.get(key);
+          const route = typeof saved === "string" ? { kind: saved, expiresAt: now + ROUTE_TTL_MS } : saved;
+          if (!route || !["group", "dm", "ambiguous"].includes(route.kind) || !(route.expiresAt > now) || key.startsWith("route:undefined:")) {
+            forgetRoute(key);
+            continue;
+          }
+          routes.set(key, route);
+          if (typeof saved === "string")
+            routeStorage(() => ctx.storage.set(key, route));
+        }
+      });
+      routes = new Map([...routes].sort((a, b) => a[1].expiresAt - b[1].expiresAt));
+    }
+    for (const [key, route] of routes) {
+      if (routes.size <= MAX_ROUTES && route.expiresAt > now)
+        break;
+      forgetRoute(key);
+    }
+  }
   function rememberRoute(id, kind) {
+    if (!selfId)
+      return;
+    pruneRoutes();
     const key = `route:${selfId}:${id}`;
-    const previous = ctx.storage.get(key);
-    if (previous !== kind)
-      ctx.storage.set(key, previous ? "ambiguous" : kind);
+    const previous = routes.get(key)?.kind;
+    const route = { kind: previous && previous !== kind ? "ambiguous" : kind, expiresAt: Date.now() + ROUTE_TTL_MS };
+    routes.delete(key);
+    routes.set(key, route);
+    pruneRoutes();
+    routeStorage(() => ctx.storage.set(key, route));
   }
   async function refreshGroups(connection = apiSocket) {
     const list = await call("get_group_list");
@@ -781,6 +828,7 @@ function createOneBotInstance(ctx, deps = {}) {
     if (id !== selfId)
       groups.clear();
     selfId = id;
+    pruneRoutes();
     selfName = info.nickname || ctx.name;
     try {
       await refreshGroups(connection);
@@ -1020,7 +1068,8 @@ function createOneBotInstance(ctx, deps = {}) {
         } else if (ev.notice_type === "group_decrease") {
           if (ev.sub_type === "kick_me" || userId === selfId) {
             groups.delete(groupId);
-            ctx.storage.delete(`route:${selfId}:${groupId}`);
+            if (selfId)
+              forgetRoute(`route:${selfId}:${groupId}`);
             await memberEvent("self_removed", groupId, selfId ?? userId, operator);
             return;
           }
@@ -1069,11 +1118,28 @@ function createOneBotInstance(ctx, deps = {}) {
       await onEvent(data).catch((err) => ctx.log.warn("onebot event failed", { err: errorMessage(err) }));
   }
   async function isGroupChat(chatId) {
-    if (!groups.has(chatId) && !ctx.storage.get(`route:${selfId}:${chatId}`))
+    if (!/^[1-9]\d{0,14}$/.test(chatId))
+      throw new Error("unknown or ambiguous OneBot destination");
+    if (!selfId)
+      throw new Error("the OneBot account is not connected");
+    pruneRoutes();
+    const account = selfId;
+    const key = `route:${account}:${chatId}`;
+    if (!routes.has(key)) {
       await refreshGroups();
-    const key = `route:${selfId}:${chatId}`;
-    const route = ctx.storage.get(key);
-    if (/^[1-9]\d{0,14}$/.test(chatId) && (route === "group" || route === "dm"))
+      const friends = await call("get_friend_list").catch((err) => {
+        ctx.log.debug("onebot get_friend_list failed", { err: errorMessage(err) });
+        return;
+      });
+      if (account !== selfId)
+        throw new Error("OneBot account changed during destination lookup");
+      if (Array.isArray(friends) && friends.some((friend) => String(friend.user_id) === chatId))
+        rememberRoute(chatId, "dm");
+    } else {
+      rememberRoute(chatId, routes.get(key).kind);
+    }
+    const route = routes.get(key)?.kind;
+    if (route === "group" || route === "dm")
       return route === "group";
     throw new Error("unknown or ambiguous OneBot destination");
   }
@@ -1227,6 +1293,21 @@ ${media.caption}` } }] : []
       }
     }
   };
+  function saveModeration(key, value) {
+    try {
+      ctx.storage.set(key, value);
+    } catch (err) {
+      if (!(err instanceof PluginStorageError))
+        throw err;
+      for (const route of routes.keys()) {
+        if (!ctx.storage.delete(route))
+          continue;
+        ctx.storage.set(key, value);
+        return;
+      }
+      throw err;
+    }
+  }
   const modPort = {
     async mute(chatId, userId, untilMs) {
       if (config.verifyMuteMode === "soft" && recentJoins.has(`${chatId}:${userId}`) && untilMs === undefined) {
@@ -1248,7 +1329,7 @@ ${media.caption}` } }] : []
     },
     async ban(chatId, userId, opts = {}) {
       await call("set_group_kick", { group_id: Number(chatId), user_id: Number(userId), reject_add_request: !opts.untilMs });
-      ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
+      saveModeration(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
       softMuted.delete(`${chatId}:${userId}`);
     },
     async unban(chatId, userId) {
@@ -1262,18 +1343,22 @@ ${media.caption}` } }] : []
       if (mode === "links")
         throw new Error("QQ groups cannot restrict links only");
       const info = await call("get_group_info", { group_id: Number(chatId), no_cache: true });
-      const wholeBan = info?.whole_ban ?? info?.is_whole_ban;
-      if (typeof wholeBan !== "boolean")
-        throw new Error("cannot verify the current QQ whole-group mute");
-      if (!wholeBan) {
-        await call("set_group_whole_ban", { group_id: Number(chatId), enable: true });
-        ctx.storage.set(`lock:${chatId}`, true);
+      const wholeBan = typeof info?.group_all_shut === "number" ? info.group_all_shut > 0 : info?.whole_ban ?? info?.is_whole_ban;
+      if (wholeBan === true)
+        return { wholeBan };
+      if (typeof wholeBan !== "boolean") {
+        ctx.log.warn("onebot cannot verify a pre-existing group mute; restoring this lock may also clear an admin mute");
       }
-      return { wholeBan };
+      await call("set_group_whole_ban", { group_id: Number(chatId), enable: true });
+      saveModeration(`lock:${chatId}`, wholeBan === false ? true : "unverified");
+      return { wholeBan: false };
     },
     async unlockChat(chatId, snapshot) {
-      if (snapshot?.wholeBan || !ctx.storage.get(`lock:${chatId}`))
+      const lock = ctx.storage.get(`lock:${chatId}`);
+      if (snapshot?.wholeBan || lock !== true && lock !== "unverified")
         return;
+      if (lock === "unverified")
+        ctx.log.warn("onebot clearing a bot-requested group mute; the prior admin mute state was unavailable");
       await call("set_group_whole_ban", { group_id: Number(chatId), enable: false });
       ctx.storage.delete(`lock:${chatId}`);
     },

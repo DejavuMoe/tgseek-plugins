@@ -44,8 +44,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
       "sha256": "0aa4e06fc94d60803106dd281842bbd843ebc1c91abf5d348b430defb091449d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/941df990a2b77152f80098ef9fae2fb1ca8a41937e864f5af633877d906a9704.mjs",
-      "bundleSha256": "941df990a2b77152f80098ef9fae2fb1ca8a41937e864f5af633877d906a9704"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/6cb9c795a2db63a2f80c643fa0c0b08007aadb652dfcdac1afa2971f0bdade7d.mjs",
+      "bundleSha256": "6cb9c795a2db63a2f80c643fa0c0b08007aadb652dfcdac1afa2971f0bdade7d"
     },
     {
       "id": "channel-feishu",
@@ -92,8 +92,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
       "sha256": "9121973caf901092adae5d677bc610ce33052d2271cd5f5b0cf83e2737aa19c0",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/30bb6a908a6917f260d1576fa74909ed7dbbbde70810621318c3b4d3afa0af50.mjs",
-      "bundleSha256": "30bb6a908a6917f260d1576fa74909ed7dbbbde70810621318c3b4d3afa0af50"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/34f82a4e9664f2295c3ee20923f93a897a25342dc40b4b0196ae76b83131ace9.mjs",
+      "bundleSha256": "34f82a4e9664f2295c3ee20923f93a897a25342dc40b4b0196ae76b83131ace9"
     },
     {
       "id": "channel-onebot",
@@ -135,8 +135,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
       "sha256": "0d991320bd39d33fd37b96efd55de50b137c2ee5320a40449d1b1890adaf7401",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/c8f1b7b0b39f0b9a676d3ebf6d3ecdee1f1315c26a964fc983bec770362dca76.mjs",
-      "bundleSha256": "c8f1b7b0b39f0b9a676d3ebf6d3ecdee1f1315c26a964fc983bec770362dca76"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/cad8f1cf1e85a27c431fcb58e33042909ea67e30f242a7369340a2c70a7f3e69.mjs",
+      "bundleSha256": "cad8f1cf1e85a27c431fcb58e33042909ea67e30f242a7369340a2c70a7f3e69"
     },
     {
       "id": "channel-slack",
@@ -178,8 +178,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
       "sha256": "6f565cd2419895e6b949f17c4fa7669d167441234d6485198389be564cf6b094",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/5cac39a8fe6069f5714c4272dc5467e88dc238d62669019cf09973539b89469a.mjs",
-      "bundleSha256": "5cac39a8fe6069f5714c4272dc5467e88dc238d62669019cf09973539b89469a"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/3cd47e7ba82ea904a69a770a8176130f8419237d47bd95c2e11c09d142f7dd13.mjs",
+      "bundleSha256": "3cd47e7ba82ea904a69a770a8176130f8419237d47bd95c2e11c09d142f7dd13"
     },
     {
       "id": "channel-telegram",
@@ -229,8 +229,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
       "sha256": "45dcbdfe4c895c45a4d0b856931fcea43c40b35e7977cc818e4c588d8360af88",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/7e5f1778eb9e02a7ab4873261ebf07b29f459dbd8786e7b19b2f243b357bd0cc.mjs",
-      "bundleSha256": "7e5f1778eb9e02a7ab4873261ebf07b29f459dbd8786e7b19b2f243b357bd0cc"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/c68bd778f1725d3942aa7055e3616686b0114da34b299b6f0f8e8a30d1f76bcb.mjs",
+      "bundleSha256": "c68bd778f1725d3942aa7055e3616686b0114da34b299b6f0f8e8a30d1f76bcb"
     },
     {
       "id": "channel-wecom",
@@ -275,8 +275,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-wecom/plugin.json",
       "sha256": "593b1df810ba88d3d9cfd8eab2c68b17d52131418d8b1ebd3bcbc7e10ed1cbee",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/3c4f1d4457239448d8ddfd482a1d306620178c67fe5f84c65157bb84123ccc2e.mjs",
-      "bundleSha256": "3c4f1d4457239448d8ddfd482a1d306620178c67fe5f84c65157bb84123ccc2e"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/b590b8797a7f9b16fd60c2a3216a875ff2d9ce0eb63a51f2622b2bd6e3449a5a.mjs",
+      "bundleSha256": "b590b8797a7f9b16fd60c2a3216a875ff2d9ce0eb63a51f2622b2bd6e3449a5a"
     },
     {
       "id": "channel-weixin",
@@ -314,8 +314,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
       "sha256": "12edbe1add0e7bbf8ec73f49a956df2048036b745776eafaafd73f7c4e8bec73",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/34bdf05fd22c8dbdce175328d62d61a8312b997a1a178f70b7b42312096cc129.mjs",
-      "bundleSha256": "34bdf05fd22c8dbdce175328d62d61a8312b997a1a178f70b7b42312096cc129"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/69d3f068ccfacdcf6d46c1dd7d000580cd0aed916bfc452a8f4fb0b51e93f1f3.mjs",
+      "bundleSha256": "69d3f068ccfacdcf6d46c1dd7d000580cd0aed916bfc452a8f4fb0b51e93f1f3"
     },
     {
       "id": "feed-watch",

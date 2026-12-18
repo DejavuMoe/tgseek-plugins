@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { ChannelSocketHandlers } from "@tgseek/sdk";
+import { PluginStorageError, type ChannelSocketHandlers } from "@tgseek/sdk";
 import { tick, FakeSocket, harness, until, type Harness } from "./harness.ts";
 import { createOneBotInstance, OneBotConfig, renderOptions, tokenOf, verifyOneBotSignature, type OneBotModeration } from "../plugins/channel-onebot/src/index.ts";
 import { describe as describeSegments, numericChoice, parseCq, segmentsOf, textAfterMention as onebotAfterMention, toCq } from "../plugins/channel-onebot/src/segments.ts";
@@ -650,6 +650,87 @@ test("OP-07 refuse unknown destinations and refresh the group list", async () =>
   expect(next.actions()).toContain("send_private_msg");
 });
 
+test("OP-07 recover only known friends and reject a group/friend collision", async () => {
+  const { adapter, h } = setup({ segmentDelayMs: 0 });
+  let groups: { group_id: number }[] = [];
+  const impl = reverse(adapter, action => {
+    if (action === "get_group_list") return groups;
+    if (action === "get_friend_list") return [{ user_id: "42" }, { user_id: GROUP }];
+  })!;
+  await until(() => h.statuses.length);
+  const send = (id: number) => adapter.port.send(String(id), { text: "hi", format: "plain" });
+  await send(42);
+  expect(impl.actions().slice(-3)).toEqual(["get_group_list", "get_friend_list", "send_private_msg"]);
+  groups = [{ group_id: GROUP }];
+  await expect(send(GROUP)).rejects.toThrow(/ambiguous/);
+  await expect(send(43)).rejects.toThrow(/unknown/);
+  expect(impl.actions().filter(a => a.startsWith("send_"))).toEqual(["send_private_msg"]);
+});
+
+test("OP-07 missing friend lookup cannot turn an unknown ID into a DM", async () => {
+  const { adapter, h } = setup();
+  const impl = reverse(adapter, action => { if (action === "get_friend_list") throw new Error("unsupported"); })!;
+  await until(() => h.statuses.length);
+  await expect(adapter.port.send("42", { text: "hi", format: "plain" })).rejects.toThrow(/unknown/);
+  expect(impl.actions()).not.toContain("send_private_msg");
+});
+
+test("OP-07 expire old routes and evict least recently used routes before moderation storage fills", async () => {
+  const { adapter, h } = setup();
+  const key = (id: number) => `route:${SELF}:${id}`;
+  const now = Date.now();
+  for (let i = 1; i <= 3000; i++) h.storage.set(key(i), { kind: "dm", expiresAt: now + 60_000 + i });
+  h.storage.set(key(4000), { kind: "dm", expiresAt: 1 });
+  h.storage.set("route:undefined:1", "dm");
+  const impl = reverse(adapter, action => action === "get_group_list" ? [] : null)!;
+  await until(() => h.statuses.length);
+  await adapter.port.send("1", { text: "hi", format: "plain" });
+  impl.event(groupMessage(42, "hello"));
+  await until(() => h.events.length);
+  expect(h.ctx.storage.keys("route:")).toHaveLength(3000);
+  expect(h.storage.has(key(1))).toBe(true);
+  expect(h.storage.has(key(2))).toBe(false);
+  expect(h.storage.has(key(4000))).toBe(false);
+  expect(h.storage.has("route:undefined:1")).toBe(false);
+  expect(h.storage.has(key(GROUP))).toBe(true);
+  const set = h.ctx.storage.set;
+  h.ctx.storage.set = (key, value) => {
+    if (h.storage.size >= 3000 && !h.storage.has(key)) throw new PluginStorageError("shared quota");
+    set(key, value);
+  };
+  await adapter.modPort!.ban(String(GROUP), "42");
+  await adapter.modPort!.lockChat!(String(GROUP), "all");
+  expect(h.ctx.storage.keys("route:")).toHaveLength(2998);
+  expect(h.storage.has(`ban:${GROUP}:42`)).toBe(true);
+  expect(h.storage.has(`lock:${GROUP}`)).toBe(true);
+});
+
+test("OP-07 storage write failure keeps inbound delivery and in-memory DM routing", async () => {
+  const { adapter, h } = setup();
+  const set = h.ctx.storage.set;
+  h.ctx.storage.set = (key, value) => {
+    if (key.startsWith("route:")) throw new Error("quota");
+    set(key, value);
+  };
+  const impl = reverse(adapter)!;
+  await until(() => h.statuses.length);
+  impl.event({ post_type: "message", message_type: "private", user_id: 42, message_id: 5, message: "hello" });
+  expect((await until(() => h.events[0])).message.text).toBe("hello");
+  await adapter.port.send("42", { text: "hi", format: "plain" });
+  expect(impl.actions()).toContain("send_private_msg");
+  expect(h.logs.some(l => l.level === "warn" && l.msg.includes("route storage"))).toBe(true);
+  await adapter.modPort!.lockChat!(String(GROUP), "all");
+  expect(h.storage.has(`lock:${GROUP}`)).toBe(true);
+});
+
+test("OP-07 events before account discovery never create unscoped routes", async () => {
+  const { adapter, h } = setup();
+  const impl = reverse(adapter, defaults, { authorization: `Bearer ${TOKEN}`, "x-client-role": "Event" })!;
+  impl.event(groupMessage(42, "early"));
+  await until(() => h.events.length);
+  expect(h.ctx.storage.keys("route:")).toEqual([]);
+});
+
 test("OP-08 forward startup settles on abort", async () => {
   const { h, adapter } = setup({ mode: "forward", url: "ws://localhost" });
   const result = adapter.start(() => {}).then(() => "ready", () => "rejected");
@@ -680,12 +761,24 @@ test("OP-36 reply to unrelated message cannot press latest prompt", async () => 
   expect((await until(() => h.events[0])).type).toBe("message");
 });
 
-test("OP-46 leave an existing whole-group mute in place", async () => {
+test.each([{ group_all_shut: 1 }, { whole_ban: true }, { is_whole_ban: true }])("OP-46 preserve pre-existing mute %j", async info => {
   const { adapter } = setup();
-  const impl = reverse(adapter, action => action === "get_group_info" ? { whole_ban: true } : null)!;
+  const impl = reverse(adapter, action => action === "get_group_info" ? info : null)!;
   const prior = await adapter.modPort!.lockChat!(String(GROUP), "all");
   await adapter.modPort!.unlockChat!(String(GROUP), prior);
   expect(impl.actions()).not.toContain("set_group_whole_ban");
+});
+
+test.each([{ group_all_shut: 0 }, { whole_ban: false }, {}])("OP-46 only undo a bot-requested lock %j", async info => {
+  const { adapter, h } = setup();
+  const impl = reverse(adapter, action => action === "get_group_info" ? info : null)!;
+  const mod = adapter.modPort!;
+  await mod.unlockChat!(String(GROUP), null);
+  const snapshot = await mod.lockChat!(String(GROUP), "all");
+  await mod.unlockChat!(String(GROUP), snapshot);
+  await mod.unlockChat!(String(GROUP), null);
+  expect(impl.sent.filter(r => r.action === "set_group_whole_ban").map(r => r.params.enable)).toEqual([true, false]);
+  expect(h.logs.some(l => l.level === "warn" && l.msg.includes("admin mute"))).toBe(!Object.keys(info).length);
 });
 
 test("OP-47 HTTP failure and malformed success cannot confirm deletion", async () => {

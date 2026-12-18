@@ -40,7 +40,7 @@ export class ReconnectBackoff {
   next(connectedAt: number | undefined, now = Date.now(), cap = 60_000, minimum = 0): number {
     if (connectedAt !== undefined && now - connectedAt >= 60_000) this.attempt = 0;
     const attempt = this.attempt++;
-    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+    return (attempt ? minimum : 0) + backoffMs(attempt, cap);
   }
 }
 
@@ -415,7 +415,9 @@ export interface DraftPreview {
 }
 
 export function matchesPreview(partial: string, finalText: string): boolean {
-  return !!partial.trim() && finalText.startsWith(partial);
+  // completeMarkdown closes unfinished spans before the next chunk arrives.
+  const prefix = partial.trimEnd().replace(/ ▌$/, "").replace(/[*_~`\])>|\s]+$/, "");
+  return prefix.length > 0 && finalText.startsWith(prefix);
 }
 
 export class DraftPreviews {
@@ -492,12 +494,12 @@ export class DraftPreviews {
   }
 
   /** Removes and returns the preview a final message should replace. */
-  async take(chatId: string, threadId?: string, replyTo?: string, finalText?: string): Promise<DraftPreview | undefined> {
+  async take(chatId: string, threadId?: string, finalText?: string): Promise<DraftPreview | undefined> {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview || replyTo !== undefined) return undefined;
+    if (!preview) return undefined;
     // shortcut: final sends lack a draft ID, prefer an exact ID when the SDK supplies one.
-    if (finalText !== undefined && !matchesPreview(preview.lastText.replace(/ ▌$/, ""), finalText)) return undefined;
+    if (finalText !== undefined && !matchesPreview(preview.lastText, finalText)) return undefined;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);

@@ -380,11 +380,17 @@ function createWeixinInstance(ctx, deps = {}) {
     if (initialized || !token)
       return;
     const binding = createHash("sha256").update(JSON.stringify([config.apiBase, token])).digest("hex");
-    if (ctx.storage.get("binding") !== binding)
+    const previous = ctx.storage.get("binding");
+    if (previous !== undefined && previous !== binding)
       clearBinding();
     const now = Date.now();
     for (const key of ctx.storage.keys("context:")) {
-      const record = ctx.storage.get(key);
+      let record = ctx.storage.get(key);
+      if (typeof record === "string") {
+        record = { token: record, expiresAt: now + CONTEXT_TTL_MS };
+        if (record.token)
+          ctx.storage.set(key, record);
+      }
       if (!record?.token || !(record.expiresAt > now))
         ctx.storage.delete(key);
       else

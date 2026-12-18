@@ -462,7 +462,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       const channel = await channelFor(chatId);
       const textValue = render(message);
       const blockList = blocks(textValue, opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId, opts.replyTo, textValue);
+      const preview = await previews.take(chatId, opts.threadId, textValue);
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });

@@ -595,7 +595,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const draft = drafts.get(draftKey(chatId, opts.threadId));
-      if (draft && opts.replyTo === undefined && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
+      if (draft && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
         drafts.delete(draftKey(chatId, opts.threadId));
         try {
           await editMessage(draft.messageId, message, opts.buttons ?? []);

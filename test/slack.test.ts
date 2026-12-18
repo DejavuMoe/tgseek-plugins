@@ -385,15 +385,22 @@ test("OP-08 startup rejects on abort", async () => {
   await tick();
   expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
 });
-test("OP-49 a reply cannot take an unrelated draft", async () => {
+test("OP-49 a final DM reply adopts a closed Markdown frame", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft("U1", 1, { text: "Hello **wor**", format: "markdown" });
+  expect(await adapter.port.send("U1", { text: "Hello **world**", format: "markdown" }, { replyTo: "m1" })).toBe("1001.0001");
+  expect(h.callsTo("chat.postMessage")).toHaveLength(1);
+  expect(h.callsTo("chat.update")[0]!.body.ts).toBe("1001.0001");
+  await adapter.stop();
+});
+
+test("OP-49 a notification leaves the DM preview available for the reply", async () => {
   const { adapter } = setup();
   const msg = { text: "draft", format: "plain" as const };
   await adapter.streamPort!.sendDraft("U1", 1, msg);
-  const other = await adapter.port.send("U1", msg, { replyTo: "123456789012345678" });
-  expect(other).not.toBe("1001.0001");
-  const notice = await adapter.port.send("U1", { ...msg, text: "unrelated notice" });
+  const notice = await adapter.port.send("U1", { ...msg, text: "Scheduled alert: meeting" });
   expect(notice).not.toBe("1001.0001");
-  expect(await adapter.port.send("U1", msg)).toBe("1001.0001");
+  expect(await adapter.port.send("U1", msg, { replyTo: "m1" })).toBe("1001.0001");
   await adapter.stop();
 });
 

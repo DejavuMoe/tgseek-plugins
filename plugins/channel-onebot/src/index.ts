@@ -18,6 +18,7 @@
 import {
   defineChannelDriver,
   definePlugin,
+  PluginStorageError,
   sha256Hex,
   z,
   type ButtonRows,
@@ -51,6 +52,10 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const CALL_TIMEOUT_MS = 30_000;
 const MAX_BAN_SEC = 30 * 86_400 - 60;
+const MAX_ROUTES = 3000; // Leave room for bans and locks under the SDK's 5000-entry quota.
+const ROUTE_TTL_MS = 30 * 86_400_000;
+type RouteKind = "dm" | "group" | "ambiguous";
+type Route = { kind: RouteKind; expiresAt: number };
 const SOFT_MUTE_WINDOW_MS = 120_000;
 const PROMPT_TTL_MS = 30 * 60_000;
 
@@ -268,10 +273,57 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     rememberRoute(id, "group");
   }
 
-  function rememberRoute(id: string, kind: "dm" | "group") {
+  // One LRU across account switches. Storage is only a restart cache.
+  let routes = new Map<string, Route>();
+  let restored = false;
+
+  function routeStorage(work: () => void) {
+    try {
+      work();
+    } catch (err) {
+      ctx.log.warn("onebot route storage unavailable; using memory", { err: errorMessage(err) });
+    }
+  }
+
+  function forgetRoute(key: string) {
+    routes.delete(key);
+    routeStorage(() => ctx.storage.delete(key));
+  }
+
+  function pruneRoutes() {
+    const now = Date.now();
+    if (!restored) {
+      restored = true;
+      routeStorage(() => {
+        for (const key of ctx.storage.keys("route:")) {
+          const saved = ctx.storage.get<Route | RouteKind>(key);
+          const route = typeof saved === "string" ? { kind: saved, expiresAt: now + ROUTE_TTL_MS } : saved;
+          if (!route || !["group", "dm", "ambiguous"].includes(route.kind) || !(route.expiresAt > now) || key.startsWith("route:undefined:")) {
+            forgetRoute(key);
+            continue;
+          }
+          routes.set(key, route);
+          if (typeof saved === "string") routeStorage(() => ctx.storage.set(key, route));
+        }
+      });
+      routes = new Map([...routes].sort((a, b) => a[1].expiresAt - b[1].expiresAt));
+    }
+    for (const [key, route] of routes) {
+      if (routes.size <= MAX_ROUTES && route.expiresAt > now) break;
+      forgetRoute(key);
+    }
+  }
+
+  function rememberRoute(id: string, kind: RouteKind) {
+    if (!selfId) return;
+    pruneRoutes();
     const key = `route:${selfId}:${id}`;
-    const previous = ctx.storage.get(key);
-    if (previous !== kind) ctx.storage.set(key, previous ? "ambiguous" : kind);
+    const previous = routes.get(key)?.kind;
+    const route: Route = { kind: previous && previous !== kind ? "ambiguous" : kind, expiresAt: Date.now() + ROUTE_TTL_MS };
+    routes.delete(key);
+    routes.set(key, route);
+    pruneRoutes();
+    routeStorage(() => ctx.storage.set(key, route));
   }
 
   async function refreshGroups(connection = apiSocket) {
@@ -287,6 +339,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     if (config.selfId && id !== config.selfId) throw new Error(`connected account ${id} is not the configured selfId ${config.selfId}`);
     if (id !== selfId) groups.clear();
     selfId = id;
+    pruneRoutes();
     selfName = info.nickname || ctx.name;
     try {
       await refreshGroups(connection);
@@ -518,7 +571,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         } else if (ev.notice_type === "group_decrease") {
           if (ev.sub_type === "kick_me" || userId === selfId) {
             groups.delete(groupId);
-            ctx.storage.delete(`route:${selfId}:${groupId}`);
+            if (selfId) forgetRoute(`route:${selfId}:${groupId}`);
             await memberEvent("self_removed", groupId, selfId ?? userId, operator);
             return;
           }
@@ -561,10 +614,24 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   // ------------------------------------------------------------ outbound
 
   async function isGroupChat(chatId: string): Promise<boolean> {
-    if (!groups.has(chatId) && !ctx.storage.get(`route:${selfId}:${chatId}`)) await refreshGroups();
-    const key = `route:${selfId}:${chatId}`;
-    const route = ctx.storage.get(key);
-    if (/^[1-9]\d{0,14}$/.test(chatId) && (route === "group" || route === "dm")) return route === "group";
+    if (!/^[1-9]\d{0,14}$/.test(chatId)) throw new Error("unknown or ambiguous OneBot destination");
+    if (!selfId) throw new Error("the OneBot account is not connected");
+    pruneRoutes();
+    const account = selfId;
+    const key = `route:${account}:${chatId}`;
+    if (!routes.has(key)) {
+      await refreshGroups();
+      const friends = await call<Array<{ user_id: number | string }>>("get_friend_list").catch(err => {
+        ctx.log.debug("onebot get_friend_list failed", { err: errorMessage(err) });
+        return undefined;
+      });
+      if (account !== selfId) throw new Error("OneBot account changed during destination lookup");
+      if (Array.isArray(friends) && friends.some(friend => String(friend.user_id) === chatId)) rememberRoute(chatId, "dm");
+    } else {
+      rememberRoute(chatId, routes.get(key)!.kind);
+    }
+    const route = routes.get(key)?.kind;
+    if (route === "group" || route === "dm") return route === "group";
     throw new Error("unknown or ambiguous OneBot destination");
   }
 
@@ -731,6 +798,21 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     },
   };
 
+  // Other instances share the SDK quota. Give a moderation record priority over cached routing.
+  function saveModeration(key: string, value: number | true | "unverified") {
+    try {
+      ctx.storage.set(key, value);
+    } catch (err) {
+      if (!(err instanceof PluginStorageError)) throw err;
+      for (const route of routes.keys()) {
+        if (!ctx.storage.delete(route)) continue;
+        ctx.storage.set(key, value);
+        return;
+      }
+      throw err;
+    }
+  }
+
   const modPort: OneBotModeration = {
     async mute(chatId, userId, untilMs) {
       // A member who just joined gets a soft mute so they can still answer the verification.
@@ -753,7 +835,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     async ban(chatId, userId, opts = {}) {
       // QQ has no timed ban: kick, refuse new join requests, and re-kick while the local ban lasts.
       await call("set_group_kick", { group_id: Number(chatId), user_id: Number(userId), reject_add_request: !opts.untilMs });
-      ctx.storage.set(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
+      saveModeration(`ban:${chatId}:${userId}`, opts.untilMs ?? 0);
       softMuted.delete(`${chatId}:${userId}`);
     },
     async unban(chatId, userId) {
@@ -765,17 +847,20 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     },
     async lockChat(chatId, mode) {
       if (mode === "links") throw new Error("QQ groups cannot restrict links only");
-      const info = await call<{ whole_ban?: boolean; is_whole_ban?: boolean }>("get_group_info", { group_id: Number(chatId), no_cache: true });
-      const wholeBan = info?.whole_ban ?? info?.is_whole_ban;
-      if (typeof wholeBan !== "boolean") throw new Error("cannot verify the current QQ whole-group mute");
-      if (!wholeBan) {
-        await call("set_group_whole_ban", { group_id: Number(chatId), enable: true });
-        ctx.storage.set(`lock:${chatId}`, true);
+      const info = await call<{ whole_ban?: boolean; is_whole_ban?: boolean; group_all_shut?: number }>("get_group_info", { group_id: Number(chatId), no_cache: true });
+      const wholeBan = typeof info?.group_all_shut === "number" ? info.group_all_shut > 0 : info?.whole_ban ?? info?.is_whole_ban;
+      if (wholeBan === true) return { wholeBan };
+      if (typeof wholeBan !== "boolean") {
+        ctx.log.warn("onebot cannot verify a pre-existing group mute; restoring this lock may also clear an admin mute");
       }
-      return { wholeBan };
+      await call("set_group_whole_ban", { group_id: Number(chatId), enable: true });
+      saveModeration(`lock:${chatId}`, wholeBan === false ? true : "unverified");
+      return { wholeBan: false };
     },
     async unlockChat(chatId, snapshot) {
-      if ((snapshot as { wholeBan?: boolean } | null)?.wholeBan || !ctx.storage.get(`lock:${chatId}`)) return;
+      const lock = ctx.storage.get(`lock:${chatId}`);
+      if ((snapshot as { wholeBan?: boolean } | null)?.wholeBan || (lock !== true && lock !== "unverified")) return;
+      if (lock === "unverified") ctx.log.warn("onebot clearing a bot-requested group mute; the prior admin mute state was unavailable");
       await call("set_group_whole_ban", { group_id: Number(chatId), enable: false });
       ctx.storage.delete(`lock:${chatId}`);
     },

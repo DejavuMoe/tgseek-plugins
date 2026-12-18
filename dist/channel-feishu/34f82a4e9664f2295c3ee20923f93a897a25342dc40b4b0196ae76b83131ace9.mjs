@@ -33,7 +33,7 @@ class ReconnectBackoff {
     if (connectedAt !== undefined && now - connectedAt >= 60000)
       this.attempt = 0;
     const attempt = this.attempt++;
-    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+    return (attempt ? minimum : 0) + backoffMs(attempt, cap);
   }
 }
 async function abortable(promise, signal) {
@@ -313,7 +313,8 @@ function reactionList(names) {
   return out;
 }
 function matchesPreview(partial, finalText) {
-  return !!partial.trim() && finalText.startsWith(partial);
+  const prefix = partial.trimEnd().replace(/ \u258C$/, "").replace(/[*_~`\])>|\s]+$/, "");
+  return prefix.length > 0 && finalText.startsWith(prefix);
 }
 
 // lib/markdown.ts
@@ -1303,7 +1304,7 @@ function createFeishuInstance(ctx, deps = {}) {
     },
     async send(chatId, message, opts = {}) {
       const draft = drafts.get(draftKey(chatId, opts.threadId));
-      if (draft && opts.replyTo === undefined && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
+      if (draft && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
         drafts.delete(draftKey(chatId, opts.threadId));
         try {
           await editMessage(draft.messageId, message, opts.buttons ?? []);

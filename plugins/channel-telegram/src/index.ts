@@ -381,6 +381,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   async function pollLoop(signal: AbortSignal): Promise<void> {
     let offset = ctx.storage.get<number>("offset");
     let failures = 0;
+    let rejected: { id: number; attempts: number } | undefined;
     while (!signal.aborted) {
       try {
         const updates = await api.call<TgUpdate[]>("getUpdates", {
@@ -393,7 +394,22 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         try {
           for (const update of updates) {
             signal.throwIfAborted();
-            await handleUpdate(update, signal);
+            try {
+              await handleUpdate(update, signal);
+            } catch (err) {
+              if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+                rejected = undefined;
+                throw err;
+              }
+              if (rejected?.id !== update.update_id) rejected = { id: update.update_id, attempts: 0 };
+              if (++rejected.attempts < 3) throw err;
+              ctx.log.error("telegram skipped update after repeated delivery failures", { updateId: update.update_id, err: errorMessage(err) });
+              const problem = { code: "update_skipped", message: `Skipped update ${update.update_id} after three delivery failures. Check the channel logs.` };
+              connected = { ...connected, problems: [...(me?.can_read_all_group_messages === false ? [GROUP_PRIVACY_PROBLEM] : []), problem] };
+              ctx.reportStatus(connected);
+              failures = 0;
+            }
+            rejected = undefined;
             next = update.update_id + 1;
             if (signal.aborted) break;
           }

@@ -34,7 +34,7 @@ class ReconnectBackoff {
     if (connectedAt !== undefined && now - connectedAt >= 60000)
       this.attempt = 0;
     const attempt = this.attempt++;
-    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+    return (attempt ? minimum : 0) + backoffMs(attempt, cap);
   }
 }
 async function abortable(promise, signal) {
@@ -314,7 +314,8 @@ function reactionList(names) {
   return out;
 }
 function matchesPreview(partial, finalText) {
-  return !!partial.trim() && finalText.startsWith(partial);
+  const prefix = partial.trimEnd().replace(/ \u258C$/, "").replace(/[*_~`\])>|\s]+$/, "");
+  return prefix.length > 0 && finalText.startsWith(prefix);
 }
 
 class DraftPreviews {
@@ -390,12 +391,12 @@ class DraftPreviews {
     if (this.previews.has(key))
       this.arm(key, chatId);
   }
-  async take(chatId, threadId, replyTo, finalText) {
+  async take(chatId, threadId, finalText) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview || replyTo !== undefined)
+    if (!preview)
       return;
-    if (finalText !== undefined && !matchesPreview(preview.lastText.replace(/ \u258C$/, ""), finalText))
+    if (finalText !== undefined && !matchesPreview(preview.lastText, finalText))
       return;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
@@ -1032,7 +1033,7 @@ function createSlackInstance(ctx, deps = {}) {
       const channel = await channelFor(chatId);
       const textValue = render(message);
       const blockList = blocks(textValue, opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId, opts.replyTo, textValue);
+      const preview = await previews.take(chatId, opts.threadId, textValue);
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });

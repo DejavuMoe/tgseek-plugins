@@ -591,16 +591,31 @@ describe("a command after a mention (textAfterMention)", () => {
   });
 });
 
-test("OP-49 a reply cannot take an unrelated draft", async () => {
+test("OP-49 a final DM reply adopts a closed Markdown frame", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft(ANN.id, 1, { text: "Hello **wor**", format: "markdown" });
+  expect(await adapter.port.send(ANN.id, { text: "Hello **world**", format: "markdown" }, { replyTo: "m1" })).toBe("500000000000000001");
+  expect(h.callsTo("/channels/700000000000000007/messages")).toHaveLength(1);
+  expect(h.callsTo("/messages/500000000000000001")[0]!.method).toBe("PATCH");
+  await adapter.stop();
+});
+
+test("OP-49 a notification leaves the DM preview available for the reply", async () => {
   const { adapter } = setup();
   const msg = { text: "draft", format: "plain" as const };
-  await adapter.streamPort!.sendDraft(CHANNEL, 1, msg);
-  const other = await adapter.port.send(CHANNEL, msg, { replyTo: "123456789012345678" });
-  expect(other).not.toBe("500000000000000001");
-  const notice = await adapter.port.send(CHANNEL, { ...msg, text: "unrelated notice" });
+  await adapter.streamPort!.sendDraft(ANN.id, 1, msg);
+  const notice = await adapter.port.send(ANN.id, { ...msg, text: "Scheduled alert: meeting" });
   expect(notice).not.toBe("500000000000000001");
-  expect(await adapter.port.send(CHANNEL, msg)).toBe("500000000000000001");
+  expect(await adapter.port.send(ANN.id, msg, { replyTo: "m1" })).toBe("500000000000000001");
   await adapter.stop();
+});
+
+test("OP-15 role-only moderators can remove quarantine without timeout permission", async () => {
+  const denied = { "PATCH /guilds/.*/members/.*": () => Response.json({ code: 50013, message: "Missing Permissions" }, { status: 403 }) };
+  const { h, adapter } = setup({ quarantineRoleId: "400000000000000005" }, denied);
+  await adapter.modPort!.unmute(CHANNEL, ANN.id);
+  expect(h.calls.filter(c => c.url.pathname.includes("/members/")).map(c => c.method)).toEqual(["DELETE", "PATCH"]);
+  await expect(setup({}, denied).adapter.modPort!.unmute(CHANNEL, ANN.id)).rejects.toThrow();
 });
 
 test("OP-15 timed mute uses native timeout despite configured role", async () => {

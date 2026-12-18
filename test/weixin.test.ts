@@ -513,9 +513,24 @@ test("OP-17 missing or broken send receipts reject", async () => {
   }
 });
 
-test("OP-43 discard unscoped contexts and cursor on binding change", async () => {
+test("OP-43 adopt the 2.0.1 cursor and string context on first binding", async () => {
   const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
   h.storage.set("cursor", "old");
+  h.storage.set("context:" + USER, "legacy");
+  await adapter.start(() => {});
+  expect((await until(() => h.callsTo("/getupdates")[0])).body.get_updates_buf).toBe("old");
+  expect(h.storage.has("binding")).toBe(true);
+  const saved = h.ctx.storage.get<{ token: string; expiresAt: number }>("context:" + USER)!;
+  expect(saved.token).toBe("legacy");
+  expect(saved.expiresAt).toBeGreaterThan(Date.now());
+  await adapter.port.send(USER, { text: "hi", format: "plain" });
+  expect(h.callsTo("/sendmessage")[0]!.body.msg.context_token).toBe("legacy");
+});
+
+test("OP-43 discard contexts and cursor on binding change", async () => {
+  const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
+  h.storage.set("cursor", "old");
+  h.storage.set("binding", "different");
   h.storage.set("context:" + USER, "old");
   await adapter.start(() => {});
   expect((await until(() => h.callsTo("/getupdates")[0])).body.get_updates_buf).toBe("");

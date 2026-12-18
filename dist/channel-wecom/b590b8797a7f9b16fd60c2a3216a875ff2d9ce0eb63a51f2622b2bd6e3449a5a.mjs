@@ -33,7 +33,7 @@ class ReconnectBackoff {
     if (connectedAt !== undefined && now - connectedAt >= 60000)
       this.attempt = 0;
     const attempt = this.attempt++;
-    return minimum && !attempt ? minimum : minimum + backoffMs(attempt, cap);
+    return (attempt ? minimum : 0) + backoffMs(attempt, cap);
   }
 }
 async function abortable(promise, signal) {

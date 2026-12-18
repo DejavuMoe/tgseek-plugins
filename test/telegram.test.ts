@@ -1304,6 +1304,36 @@ test("OP-19 rejected update is retried without skipping its prefix", async () =>
   expect(h.storage.get("offset")).toBe(44);
 });
 
+test("OP-19 skip only the update rejected three times and report the loss", async () => {
+  const message = { date: 1, chat: { id: 5, type: "private" }, from: { id: 5, is_bot: false, first_name: "A" }, text: "poll" };
+  const { adapter, h } = setup({}, { getUpdates: body => {
+    if (body.offset === 44) h.abort();
+    return {
+      ok: true, result: [42, 43].map(update_id => ({ update_id, message: { ...message, message_id: update_id } })),
+    };
+  } });
+  const seen: string[] = [];
+  h.storage.set("offset", 42);
+  vi.useFakeTimers();
+  try {
+    await adapter.start(async e => {
+      if (e.type !== "message") return;
+      seen.push(e.message.messageId);
+      if (e.message.messageId === "42") throw new Error("invalid update");
+    });
+    await tick();
+    for (const delay of [2000, 4000]) {
+      expect(h.storage.get("offset")).toBe(42);
+      vi.advanceTimersByTime(delay);
+      await tick();
+    }
+  } finally { vi.useRealTimers(); await adapter.stop(); }
+  expect(seen).toEqual(["42", "42", "42", "43"]);
+  expect(h.storage.get("offset")).toBe(44);
+  expect(h.logs.some(l => l.level === "error" && l.msg.includes("skipped"))).toBe(true);
+  expect(h.statuses.some(s => s.state === "connected" && JSON.stringify(s.problems)?.includes("update_skipped"))).toBe(true);
+});
+
 test("OP-18 only photo format refusal permits document fallback", async () => {
   const { h, adapter } = setup({}, { sendPhoto: () => ({ ok: false, error_code: 400, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" }) });
   await adapter.port.sendDocument!("5", { name: "a.jpg", bytes: new Uint8Array([1]) });

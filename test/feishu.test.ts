@@ -551,15 +551,23 @@ test("OP-08 startup rejects on abort", async () => {
   await tick();
   expect(await Promise.race([result, Promise.resolve("pending")])).toBe("rejected");
 });
-test("OP-49 a reply cannot take an unrelated draft", async () => {
+test("OP-49 a final DM reply adopts a closed Markdown frame", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft("oc_p2p", 1, { text: "Hello **wor**", format: "markdown" });
+  expect(await adapter.port.send("oc_p2p", { text: "Hello **world**", format: "markdown" }, { replyTo: "m1" })).toBe("om_1");
+  expect(h.callsTo("/messages")).toHaveLength(1);
+  expect(h.callsTo("/reply")).toHaveLength(0);
+  expect(h.callsTo("/cards/card_1")[0]!.method).toBe("PUT");
+  await adapter.stop();
+});
+
+test("OP-49 a notification leaves the DM preview available for the reply", async () => {
   const { adapter } = setup();
   const msg = { text: "draft", format: "plain" as const };
-  await adapter.streamPort!.sendDraft("oc_group", 1, msg);
-  const other = await adapter.port.send("oc_group", msg, { replyTo: "123456789012345678" });
-  expect(other).not.toBe("om_1");
-  const notice = await adapter.port.send("oc_group", { ...msg, text: "unrelated notice" });
+  await adapter.streamPort!.sendDraft("oc_p2p", 1, msg);
+  const notice = await adapter.port.send("oc_p2p", { ...msg, text: "Scheduled alert: meeting" });
   expect(notice).not.toBe("om_1");
-  expect(await adapter.port.send("oc_group", msg)).toBe("om_1");
+  expect(await adapter.port.send("oc_p2p", msg, { replyTo: "m1" })).toBe("om_1");
   await adapter.stop();
 });
 
@@ -613,9 +621,22 @@ test("OP-48 silent socket closes, OP-38 server reconnect interval applies", asyn
     vi.advanceTimersByTime(20_000);
     await tick();
     expect(ws.readyState).toBe(3);
-    vi.advanceTimersByTime(6999);
+    vi.advanceTimersByTime(499);
     await tick();
     expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(501);
+    await tick();
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    await tick();
+    sockets[1]!.close();
+    await tick();
+    vi.advanceTimersByTime(7999);
+    await tick();
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1001);
+    await tick();
+    expect(sockets).toHaveLength(3);
   } finally { vi.useRealTimers(); await adapter.stop(); }
 });
 
