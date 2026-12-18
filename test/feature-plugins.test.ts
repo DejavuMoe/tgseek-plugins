@@ -153,8 +153,46 @@ for (const book of [releaseWatch, releasesPlaybook]) {
       calls.push(page);
       return { ok: true, data: releases.slice((page - 1) * 20, page * 20) };
     } });
-    return { params, releases, calls, ctx };
+    const baseline = async () => {
+      calls.length = 0;
+      const { collected, coverageGaps } = await book.collect(ctx as any, null);
+      expect(calls).toEqual([1]);
+      expect(coverageGaps).toEqual([]);
+      const report = await (book.render as any)(ctx, { collected, prevState: null });
+      expect(report.outcome).toBe("deliver");
+      return book.stateSchema.parse(report.nextState);
+    };
+    return { params, releases, calls, ctx, baseline };
   }
+
+  test(`OP-26 ${book.id} retries an undelivered stable release behind 25 nightlies`, async () => {
+    const { releases, ctx, baseline } = releasePages("retry/" + book.id, true);
+    const prevState = await baseline();
+    releases.unshift({ id: 220, tag_name: "stable", prerelease: false });
+    for (let run = 1; run <= 25; run++) {
+      releases.unshift({ id: 220 + run, tag_name: "nightly-" + run, prerelease: true });
+      // Delivery fails every time, so the saved baseline stays unchanged.
+      const { collected, coverageGaps } = await book.collect(ctx as any, prevState);
+      expect(coverageGaps).toEqual([]);
+      expect(collected.fresh.map(r => r.tag)).toEqual(["stable"]);
+      const report = await (book.render as any)(ctx, { collected, prevState });
+      expect(report.outcome).toBe("deliver");
+    }
+  });
+
+  test(`OP-26 ${book.id} keeps independent skipped boundaries for two jobs on one repo`, async () => {
+    const { releases, calls, ctx, baseline } = releasePages("jobs/" + book.id, true);
+    const first = await baseline();
+    releases.unshift(...releases.splice(200));
+    await book.collect(ctx as any, first);
+    const second = await baseline();
+    await book.collect(ctx as any, second);
+    calls.length = 0;
+    const { collected, coverageGaps } = await book.collect(ctx as any, first);
+    expect(calls).toEqual([1]);
+    expect(coverageGaps).toEqual([]);
+    expect(collected.fresh).toEqual([]);
+  });
 
   for (const legacy of [false, true]) {
     test(`OP-26 ${book.id} delivers once after ${legacy ? "an empty legacy baseline" : "210 skipped nightlies"}`, async () => {
@@ -188,16 +226,7 @@ for (const book of [releaseWatch, releasesPlaybook]) {
   }
 
   test("OP-26 " + book.id + " baselines one page and reports exhaustion only on later runs", async () => {
-    const { params, releases, calls, ctx } = releasePages("org/app", false);
-    const baseline = async () => {
-      calls.length = 0;
-      const first = await book.collect(ctx as any, null);
-      expect(calls).toEqual([1]);
-      expect(first.coverageGaps).toEqual([]);
-      const report = await (book.render as any)(ctx, { collected: first.collected, prevState: null });
-      expect(report.outcome).toBe("deliver");
-      return book.stateSchema.parse(report.nextState);
-    };
+    const { params, releases, calls, ctx, baseline } = releasePages("org/app", false);
     const stable = await baseline();
     expect(stable.seen).toHaveLength(20);
     calls.length = 0;

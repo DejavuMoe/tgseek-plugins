@@ -72,16 +72,12 @@ async function fetchPage(ctx, page) {
 async function collect(ctx, prev) {
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
-  const key = `${params.repo.toLowerCase()}:${params.includePrereleases ? "1" : "0"}`;
+  const repoKey = `${params.repo.toLowerCase()}:${params.includePrereleases ? "1" : "0"}`;
   const anchor = JSON.stringify({ b: prev?.boundary ?? null, s: prev?.seen?.slice(0, 5) ?? [] });
-  if (!before)
-    boundaryCache.delete(key);
-  const cached = boundaryCache.get(key);
+  const cacheKey = `${repoKey}:${anchor}`;
   const stopIds = new Set(prev?.boundary ?? before);
-  if (cached?.anchor === anchor) {
-    for (const id of cached.ids)
-      stopIds.add(id);
-  }
+  for (const id of boundaryCache.get(cacheKey) ?? [])
+    stopIds.add(id);
   const legacyEmpty = !prev?.boundary && before?.size === 0;
   const boundary = [];
   const releases = [];
@@ -104,12 +100,12 @@ async function collect(ctx, prev) {
       break;
     }
   }
-  if (!incomplete && boundary.length) {
-    boundaryCache.set(key, { anchor, ids: new Set(boundary) });
+  const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
+  if (before && !incomplete && !fresh.length && boundary.length) {
+    boundaryCache.set(cacheKey, [...boundary]);
     if (boundaryCache.size > MAX_CACHED_BOUNDARIES)
       boundaryCache.delete(boundaryCache.keys().next().value);
   }
-  const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
   return { collected: { firstRun: before === null, boundary, releases, fresh }, coverageGaps };
 }

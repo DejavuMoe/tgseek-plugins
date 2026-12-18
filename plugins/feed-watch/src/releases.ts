@@ -17,7 +17,7 @@ const MAX_PAGES = 10;
 const MAX_REMEMBERED = PAGE_SIZE * MAX_PAGES;
 const MAX_REPORTED = 10;
 const MAX_CACHED_BOUNDARIES = 200;
-const boundaryCache = new Map<string, { anchor: string; ids: Set<string> }>();
+const boundaryCache = new Map<string, string[]>();
 
 export const ReleasesParams = z.object({
   repo: z.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository").describe("Public GitHub repository, owner/name"),
@@ -108,14 +108,11 @@ export async function collect(ctx: PlaybookContext<ReleasesParams>, prev: Releas
   const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
   // Skipped runs don't persist nextState. Reuse their page only for the same saved baseline.
-  const key = `${params.repo.toLowerCase()}:${params.includePrereleases ? "1" : "0"}`;
+  const repoKey = `${params.repo.toLowerCase()}:${params.includePrereleases ? "1" : "0"}`;
   const anchor = JSON.stringify({ b: prev?.boundary ?? null, s: prev?.seen?.slice(0, 5) ?? [] });
-  if (!before) boundaryCache.delete(key);
-  const cached = boundaryCache.get(key);
+  const cacheKey = `${repoKey}:${anchor}`;
   const stopIds = new Set(prev?.boundary ?? before);
-  if (cached?.anchor === anchor) {
-    for (const id of cached.ids) stopIds.add(id);
-  }
+  for (const id of boundaryCache.get(cacheKey) ?? []) stopIds.add(id);
   const legacyEmpty = !prev?.boundary && before?.size === 0;
   const boundary: string[] = [];
   const releases: ReleaseSummary[] = [];
@@ -135,11 +132,11 @@ export async function collect(ctx: PlaybookContext<ReleasesParams>, prev: Releas
       break;
     }
   }
-  if (!incomplete && boundary.length) {
-    boundaryCache.set(key, { anchor, ids: new Set(boundary) });
+  const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
+  if (before && !incomplete && !fresh.length && boundary.length) {
+    boundaryCache.set(cacheKey, [...boundary]);
     if (boundaryCache.size > MAX_CACHED_BOUNDARIES) boundaryCache.delete(boundaryCache.keys().next().value!);
   }
-  const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
   const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
   return { collected: { firstRun: before === null, boundary, releases, fresh } satisfies ReleasesCollected, coverageGaps };
 }

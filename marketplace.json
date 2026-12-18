@@ -349,8 +349,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/feed-watch/plugin.json",
       "sha256": "a7e74e1b087d900e7d01500803c3838abe2a3f59ed12b0d66e7142b35f41476e",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/7565021bf443a8ba26073dd2e7be87fe72e7564806d20c8c47a21bd10e1368b9.mjs",
-      "bundleSha256": "7565021bf443a8ba26073dd2e7be87fe72e7564806d20c8c47a21bd10e1368b9"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/feed-watch/2c4a8207e0b9f80d574f46520956a2ce43ae09825588e01980e319f0d8b6727b.mjs",
+      "bundleSha256": "2c4a8207e0b9f80d574f46520956a2ce43ae09825588e01980e319f0d8b6727b"
     },
     {
       "id": "github-watch",
@@ -494,8 +494,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
       "sha256": "9b48ebd323b7960b73b336b09cbb323429186b0d451db39d40a5ea4608f7395d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/97b458492db90e76e3613532b7cb4f3b6d5ffe3015583622f46e66b4d3d666ad.mjs",
-      "bundleSha256": "97b458492db90e76e3613532b7cb4f3b6d5ffe3015583622f46e66b4d3d666ad",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/12929785058965aeef2f3b648483527af0d25759e2fe7d8ad4ecbf2c5df14f05.mjs",
+      "bundleSha256": "12929785058965aeef2f3b648483527af0d25759e2fe7d8ad4ecbf2c5df14f05",
       "deprecated": true,
       "replacedBy": "feed-watch"
     },
