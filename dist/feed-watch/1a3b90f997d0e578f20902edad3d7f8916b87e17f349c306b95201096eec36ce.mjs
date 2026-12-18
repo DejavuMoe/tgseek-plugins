@@ -2,6 +2,49 @@
 // plugins/feed-watch/src/index.ts
 import { definePlugin } from "@tgseek/sdk";
 
+// plugins/feed-watch/src/xml.ts
+function xmlRoot(xml, visitSitemap) {
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/y;
+  const stack = [];
+  let root = "";
+  const invalid = () => {
+    throw new Error("Invalid or incomplete XML");
+  };
+  while (token.lastIndex < xml.length) {
+    const match = token.exec(xml);
+    if (!match)
+      throw new Error("Malformed XML token");
+    const raw = match[0];
+    const name = match[2];
+    if (!name) {
+      if (raw.startsWith("<!--") || raw.startsWith("<?"))
+        continue;
+      if (raw.trim() && (!stack.length || visitSitemap && stack.length <= 2))
+        invalid();
+      continue;
+    }
+    if (match[1]) {
+      const open = stack.pop();
+      if (!open || open.name !== name || match[3] || match[4])
+        throw new Error("Unmatched XML closing tag");
+      visitSitemap?.(name, stack.length, xml.slice(open.start, match.index));
+    } else {
+      if (!stack.length) {
+        if (root)
+          invalid();
+        root = name;
+      }
+      if (match[4])
+        visitSitemap?.(name, stack.length, "");
+      else
+        stack.push({ name, start: token.lastIndex });
+    }
+  }
+  if (!root || stack.length)
+    invalid();
+  return root;
+}
+
 // plugins/feed-watch/src/rss.ts
 import { definePlaybook, formatLocal, mdLink, mdText, PlaybookAbortError, sha256Hex, z } from "@tgseek/sdk";
 var FEED_PLAYBOOK_ID = "feed-watch-rss";
@@ -57,7 +100,16 @@ function dateOf(value) {
   return Number.isFinite(ms) ? ms : null;
 }
 function parseFeed(xml) {
-  const isAtom = /<feed\b/i.test(xml) && /<entry\b/i.test(xml);
+  let root;
+  try {
+    root = xmlRoot(xml);
+  } catch {
+    throw new PlaybookAbortError("Incomplete or invalid feed XML");
+  }
+  if (!["rss", "feed", "rdf:RDF"].includes(root))
+    throw new PlaybookAbortError("The response is not an RSS or Atom feed");
+  const isAtom = root === "feed";
+  const ids = new Set;
   const blocks = [...xml.matchAll(isAtom ? /<entry\b[\s\S]*?<\/entry>/gi : /<item\b[\s\S]*?<\/item>/gi)].map((m) => m[0]);
   const head = xml.slice(0, xml.search(isAtom ? /<entry\b/i : /<item\b/i) >>> 0);
   const entries = [];
@@ -67,7 +119,10 @@ function parseFeed(xml) {
     const guid = textOf(tag(block, isAtom ? "id" : "guid"));
     const published = textOf(tag(block, isAtom ? "updated" : "pubDate") ?? tag(block, "published") ?? tag(block, "dc:date"));
     const id = guid || link || `${title}#${published}`;
-    entries.push({ id: id.slice(0, 300), title, link, publishedAt: published ? dateOf(published) : null });
+    if (ids.has(id))
+      continue;
+    ids.add(id);
+    entries.push({ id, title, link, publishedAt: published ? dateOf(published) : null });
   }
   return { title: textOf(tag(head, "title")), entries };
 }
@@ -83,8 +138,6 @@ async function collect(ctx, prev) {
     throw new PlaybookAbortError(`Feed returned HTTP ${res.status}`, [{ area: "feed", status: res.status, reason: `HTTP ${res.status}` }]);
   const parsed = parseFeed(res.text);
   const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
-  if (!feed.entries.length && !/<(rss|feed|rdf:RDF)\b/i.test(res.text))
-    throw new PlaybookAbortError("The response is not an RSS or Atom feed");
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
   const fresh = before ? feed.entries.filter((e) => !before.has(key(e))) : [];
   return {
@@ -143,7 +196,9 @@ var feedPlaybook = definePlaybook({
 import { definePlaybook as definePlaybook2, formatLocal as formatLocal2, mdLink as mdLink2, mdText as mdText2, PlaybookAbortError as PlaybookAbortError2, z as z2 } from "@tgseek/sdk";
 var RELEASES_PLAYBOOK_ID = "feed-watch-releases";
 var API = "https://api.github.com";
-var MAX_REMEMBERED2 = 200;
+var PAGE_SIZE = 20;
+var MAX_PAGES = 10;
+var MAX_REMEMBERED2 = PAGE_SIZE * MAX_PAGES;
 var MAX_REPORTED = 10;
 var ReleasesParams = z2.object({
   repo: z2.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository").describe("Public GitHub repository, owner/name"),
@@ -179,9 +234,9 @@ function parseReleases(data, includePrereleases) {
   }
   return out;
 }
-async function collect2(ctx, prev) {
+async function fetchPage(ctx, page) {
   const { params, signal } = ctx;
-  const url = `${API}/repos/${params.repo}/releases?per_page=20`;
+  const url = `${API}/repos/${params.repo}/releases?per_page=${PAGE_SIZE}${page === 1 ? "" : `&page=${page}`}`;
   let res;
   try {
     res = await ctx.http.getJson(url, {
@@ -197,17 +252,39 @@ async function collect2(ctx, prev) {
     throw new PlaybookAbortError2(`Repository ${params.repo} was not found or is private`, [{ area: "github", status: 404, reason: "not found" }]);
   if (!res.ok)
     throw new PlaybookAbortError2(`GitHub returned HTTP ${res.status}`, [{ area: "github", status: res.status, reason: `HTTP ${res.status}` }]);
-  const releases = parseReleases(res.data, params.includePrereleases);
+  if (!Array.isArray(res.data))
+    throw new PlaybookAbortError2("GitHub did not return a release list");
+  return res.data;
+}
+async function collect2(ctx, prev) {
+  const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
+  const releases = [];
+  const seen = new Set;
+  let incomplete = true;
+  for (let page = 1;page <= MAX_PAGES; page++) {
+    const data = await fetchPage(ctx, page);
+    const batch = parseReleases(data, params.includePrereleases);
+    for (const release of batch) {
+      if (!seen.has(release.id))
+        releases.push(release);
+      seen.add(release.id);
+    }
+    if (data.length < PAGE_SIZE || batch.some((r) => before?.has(r.id))) {
+      incomplete = false;
+      break;
+    }
+  }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
-  return { collected: { firstRun: before === null, releases, fresh }, coverageGaps: [] };
+  const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
+  return { collected: { firstRun: before === null, releases, fresh }, coverageGaps };
 }
 function firstLines(notes, max = 3) {
   return notes.split(/\r?\n/).map((line) => line.replace(/^[#>*\-\s]+/, "").trim()).filter(Boolean).slice(0, max);
 }
 function renderReleases(ctx, collected, prev) {
   const { params, now, timeZone } = ctx;
-  const remembered = [...collected.releases.map((r) => r.id), ...prev?.seen ?? []];
+  const remembered = [...collected.releases.map((r) => r.id), ...collected.firstRun ? [] : prev?.seen ?? []];
   const nextState = { version: 1, repo: params.repo, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED2) };
   const name = mdText2(params.title ?? params.repo, 80);
   if (collected.firstRun) {
@@ -261,7 +338,7 @@ var src_default = definePlugin({
   description: "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
   names: { "zh-CN": "\u8BA2\u9605\u66F4\u65B0\u63D0\u9192" },
   descriptions: { "zh-CN": "\u5B9A\u65F6\u68C0\u67E5 RSS \u6216 Atom \u8BA2\u9605\u6E90\u548C GitHub \u516C\u5F00\u4ED3\u5E93\uFF0C\u6709\u65B0\u6587\u7AE0\u6216\u65B0\u7248\u672C\u65F6\u53D1\u9001\u901A\u77E5\u3002" },
-  version: "1.0.2",
+  version: "1.0.3",
   risk: "standard",
   category: "monitoring",
   permissions: {

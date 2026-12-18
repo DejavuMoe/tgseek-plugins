@@ -28,7 +28,7 @@ export const HttpJsonWatchParams = z.object({
 });
 export type HttpJsonWatchParams = z.output<typeof HttpJsonWatchParams>;
 
-const Snapshot = z.object({ label: z.string(), fields: z.record(z.string(), z.string()) });
+const Snapshot = z.object({ label: z.string(), fields: z.record(z.string(), z.string()), hashes: z.record(z.string(), z.string()).optional() });
 type Snapshot = z.output<typeof Snapshot>;
 
 export const HttpJsonWatchState = z.object({
@@ -101,10 +101,14 @@ async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJson
   for (const item of list.slice(0, params.maxItems)) {
     const raw = getJsonPath(item, params.idField);
     const id = typeof raw === "string" || typeof raw === "number" ? String(raw) : `#${hashText(JSON.stringify(item) ?? "")}`;
-    const fields = params.watchFields
-      ? Object.fromEntries(params.watchFields.map((f) => [f, fieldText(getJsonPath(item, f))]))
+    const values = params.watchFields?.map(f => [f, getJsonPath(item, f)] as const);
+    const fields = values
+      ? Object.fromEntries(values.map(([f, value]) => [f, fieldText(value)]))
       : { "*": hashText(JSON.stringify(item) ?? "") };
-    items[id] = { label: labelOf(item, id), fields };
+    const hashes = values
+      ? Object.fromEntries(values.map(([f, value]) => [f, hashText(JSON.stringify(value) ?? "undefined")]))
+      : fields;
+    items[id] = { label: labelOf(item, id), fields, hashes };
   }
 
   const before = prev && prev.url === params.url ? prev.items : null;
@@ -119,7 +123,8 @@ async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJson
         continue;
       }
       const diffs = Object.entries(snap.fields)
-        .filter(([f, v]) => old.fields[f] !== v)
+        // A legacy excerpt cannot distinguish types or long suffixes. Compare it once, then retain hashes.
+        .filter(([f, v]) => old.hashes ? old.hashes[f] !== snap.hashes?.[f] : old.fields[f] !== v)
         .map(([field, after]) => ({ field, before: old.fields[field] ?? "∅", after }));
       if (diffs.length) changed.push({ id, snap, diffs });
     }

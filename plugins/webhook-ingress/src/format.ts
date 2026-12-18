@@ -119,7 +119,8 @@ export function formatWebhookPayload(
     `Body:\n${clippedBody}`,
   ];
   const goalContext = ctxLines.join("\n").slice(0, 3800);
-  const preview = `${title}${status ? ` [${status}]` : ""}: ${clippedBody.replace(/\s+/g, " ").slice(0, 140)}`;
+  const clip = (value: string, limit: number) => Array.from(value).slice(0, limit).join("");
+  const preview = `${clip(title, 120)}${status ? ` [${clip(status, 40)}]` : ""}: ${clip(clippedBody.replace(/\s+/g, " "), 140)}`;
 
   return { markdown, goalContext, preview };
 }

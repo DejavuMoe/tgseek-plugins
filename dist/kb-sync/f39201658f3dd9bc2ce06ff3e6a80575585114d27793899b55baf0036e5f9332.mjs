@@ -9,6 +9,14 @@ import { SECRET_NAME_RE, sha256Hex as sha256Hex2, z } from "@tgseek/sdk";
 import { sha256Hex } from "@tgseek/sdk";
 var MAX_PATH_DEPTH = 6;
 var MAX_SEGMENT = 60;
+function takeWindow(items, cap, storage, key) {
+  if (items.length <= cap)
+    return items;
+  const start = (storage.get(key) ?? 0) % items.length;
+  const window = items.slice(start, start + cap);
+  remember(storage, key, (start + window.length) % items.length);
+  return window;
+}
 function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
@@ -167,13 +175,21 @@ async function fetchGithub(source, ctx) {
   } catch (err) {
     throw new Error(`GitHub repository ${repo} at ${ref}: ${err instanceof GithubError && err.status === 404 ? "ref not found" : errorMessage(err)}`);
   }
-  let complete = tree.truncated !== true;
+  if (!Array.isArray(tree?.tree) || typeof tree.truncated !== "boolean") {
+    log.warn("github: invalid tree response", { repo });
+    return { complete: false, documents: [], unchanged: [] };
+  }
+  let complete = !tree.truncated;
   if (!complete)
     log.warn("github: the tree is too large for one listing; documents are only added and updated", { repo });
   const prefix = folder ? `${folder}/` : "";
   const files = [];
-  for (const raw of Array.isArray(tree.tree) ? tree.tree : []) {
-    if (raw?.type !== "blob" || raw.mode === "120000" || typeof raw.path !== "string" || typeof raw.sha !== "string")
+  for (const raw of tree.tree) {
+    if (!raw || typeof raw.type !== "string" || !["tree", "blob", "commit"].includes(raw.type) || typeof raw.path !== "string" || !raw.path.trim() || typeof raw.sha !== "string" || !raw.sha.trim()) {
+      log.warn("github: invalid tree entry", { repo });
+      return { complete: false, documents: [], unchanged: [] };
+    }
+    if (raw.type !== "blob" || raw.mode === "120000")
       continue;
     if (!raw.path.startsWith(prefix))
       continue;
@@ -184,11 +200,9 @@ async function fetchGithub(source, ctx) {
     files.push({ path: raw.path, rel: raw.path.slice(prefix.length), sha: raw.sha, oversized });
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  const matched = files.length;
   if (files.length > source.maxFiles) {
     complete = false;
     log.info("github: more files than the cap; the rest waits", { repo, files: files.length, cap: source.maxFiles });
-    files.length = source.maxFiles;
   }
   const keyPrefix = `github:${sha256Hex2(`${repo.toLowerCase()}
 ${source.ref ?? ""}
@@ -206,6 +220,7 @@ ${folder}`).slice(0, 16)}:`;
     if (ctx.previous.has(path))
       unchanged.push(path);
   };
+  const window = new Set(takeWindow(files, source.maxFiles, storage, keyPrefix + "cursor"));
   for (const file of files) {
     const path = docPath(file.rel.split("/"));
     if (!path || paths.has(pathKey(path))) {
@@ -213,6 +228,8 @@ ${folder}`).slice(0, 16)}:`;
       continue;
     }
     paths.add(pathKey(path));
+    if (!window.has(file))
+      continue;
     if (file.oversized) {
       keepOversized(path, file.path, GITHUB_MAX_FILE_BYTES);
       continue;
@@ -265,7 +282,7 @@ ${folder}`).slice(0, 16)}:`;
     }
   });
   complete &&= !signal.aborted;
-  if (tree.truncated !== true && matched === files.length)
+  if (complete)
     forgetOthers(storage, keyPrefix, kept);
   log.info("github: source read", { repo, ref, files: files.length, downloaded: downloads, changed: documents.length, unchanged: unchanged.length, complete });
   documents.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -469,6 +486,7 @@ class NotionClient {
   signal;
   options;
   nextAt = 0;
+  deadline = Date.now() + 10 * 60000;
   requests = 0;
   constructor(http, secret, signal, options) {
     this.http = http;
@@ -481,6 +499,8 @@ class NotionClient {
       if (this.requests >= (this.options.maxRequests ?? NOTION_MAX_REQUESTS))
         throw new BudgetError("request budget of this run used up");
       const wait = this.nextAt - Date.now();
+      if (Math.max(Date.now(), this.nextAt) >= this.deadline)
+        throw new BudgetError("run deadline reached");
       if (wait > 0)
         await sleep(wait, this.signal);
       this.nextAt = Date.now() + (this.options.minIntervalMs ?? MIN_INTERVAL_MS);
@@ -493,28 +513,43 @@ class NotionClient {
       if (res.ok && res.data !== null)
         return res.data;
       if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
-        const after = Number(res.headers.get("retry-after"));
-        await sleep(Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt, 30000), this.signal);
+        const after = res.headers.get("retry-after")?.trim() ?? "";
+        const delay = /^\d+$/.test(after) ? Number(after) * 1000 : /GMT$/i.test(after) ? Date.parse(after) - Date.now() : NaN;
+        this.nextAt = Math.max(this.nextAt, Date.now() + (Number.isNaN(delay) ? 1000 * 2 ** attempt : delay));
         continue;
       }
+      if (res.status === 429)
+        throw new BudgetError("Notion retry budget used up");
       throw new NotionError(`Notion returned HTTP ${res.status}`, res.status);
     }
   }
   async children(id, nesting = 0) {
     const blocks = [];
     let cursor = null;
+    const cursors = new Set;
     do {
       const query = cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : "";
       const page = await this.get(`/blocks/${encodeURIComponent(id)}/children?page_size=100${query}`);
-      for (const raw of Array.isArray(page.results) ? page.results : []) {
-        if (raw && typeof raw === "object" && typeof raw.id === "string" && typeof raw.type === "string")
-          blocks.push(raw);
+      if (!Array.isArray(page.results) || page.has_more !== undefined && typeof page.has_more !== "boolean") {
+        throw new Error("Invalid Notion block list");
+      }
+      for (const raw of page.results) {
+        if (!raw || typeof raw.id !== "string" || !raw.id || typeof raw.type !== "string" || !raw.type)
+          throw new Error("Invalid Notion block");
+        blocks.push(raw);
       }
       cursor = page.has_more === true && typeof page.next_cursor === "string" ? page.next_cursor : null;
+      if (page.has_more === true) {
+        if (!cursor?.trim() || cursors.has(cursor))
+          throw new Error("Missing or repeated Notion cursor");
+        cursors.add(cursor);
+      }
     } while (cursor);
     for (const block of blocks) {
-      if (block.has_children !== true || block.type === "child_page" || block.type === "child_database" || nesting >= MAX_BLOCK_NESTING)
+      if (block.has_children !== true || block.type === "child_page" || block.type === "child_database")
         continue;
+      if (nesting >= MAX_BLOCK_NESTING)
+        throw new Error("Nested blocks exceed the read limit");
       block.children = await this.children(block.id, nesting + 1);
     }
     return blocks;
@@ -540,29 +575,46 @@ ${[...roots].sort().join(",")}`).slice(0, 16)}:`;
   const unchanged = [];
   const visited = new Set;
   const queue = roots.map((id) => ({ id, depth: 0 }));
-  let complete = true;
+  const cursorKey = keyPrefix + "cursor";
+  const offset = storage.get(cursorKey) ?? 0;
+  let complete = offset === 0;
+  let count = 0;
+  let resume = 0;
   while (queue.length) {
     if (signal.aborted) {
       complete = false;
       break;
     }
-    if (visited.size >= source.maxPages) {
-      complete = false;
-      log.info("notion: more pages than the cap; the rest waits", { cap: source.maxPages });
-      break;
-    }
     const { id, depth } = queue.shift();
     if (visited.has(id))
       continue;
+    if (count >= source.maxPages) {
+      complete = false;
+      resume = visited.size;
+      log.info("notion: more pages than the cap; the rest waits", { cap: source.maxPages });
+      break;
+    }
     visited.add(id);
     const key = `${keyPrefix}${id}`;
+    const stored = storage.get(key);
+    const enqueue = (children) => {
+      if (depth < source.maxDepth) {
+        for (const child of children)
+          if (!visited.has(child))
+            queue.push({ id: child, depth: depth + 1 });
+      }
+    };
+    if (visited.size <= offset) {
+      enqueue(stored?.children ?? []);
+      continue;
+    }
+    count++;
     try {
       const page = await client.get(`/pages/${dashed(id)}`);
       if (page.archived === true || page.in_trash === true)
         continue;
       kept.add(key);
       const edited = typeof page.last_edited_time === "string" ? page.last_edited_time : "";
-      const stored = storage.get(key);
       let children;
       if (stored && edited && stored.edited === edited && stored.readAt - Date.parse(edited) >= 60000 && ctx.previous.get(id) === stored.hash) {
         unchanged.push(id);
@@ -586,15 +638,12 @@ ${rendered.markdown}` : rendered.markdown,
         children = [...new Set(rendered.childPages.map((child) => child.id))];
         remember(storage, key, { edited, readAt: Date.now(), hash: contentHash(doc.content), children });
       }
-      if (depth < source.maxDepth) {
-        for (const child of children)
-          if (!visited.has(child))
-            queue.push({ id: child, depth: depth + 1 });
-      }
+      enqueue(children);
     } catch (err) {
       complete = false;
       if (err instanceof BudgetError) {
-        log.warn("notion: request budget of this run used up; the rest waits", { requests: client.requests });
+        resume = visited.size - 1;
+        log.warn(`notion: ${err.message}; the rest waits`, { requests: client.requests });
         break;
       }
       if (signal.aborted)
@@ -606,6 +655,10 @@ ${rendered.markdown}` : rendered.markdown,
       });
     }
   }
+  if (resume)
+    remember(storage, cursorKey, resume);
+  else if (offset)
+    storage.delete(cursorKey);
   if (complete)
     forgetOthers(storage, keyPrefix, kept);
   log.info("notion: source read", { pages: visited.size, requests: client.requests, changed: documents.length, unchanged: unchanged.length, complete });
@@ -614,6 +667,51 @@ ${rendered.markdown}` : rendered.markdown,
 
 // plugins/kb-sync/src/web.ts
 import { sha256Hex as sha256Hex4, z as z3 } from "@tgseek/sdk";
+
+// plugins/feed-watch/src/xml.ts
+function xmlRoot(xml, visitSitemap) {
+  const token = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|[^<]+/y;
+  const stack = [];
+  let root = "";
+  const invalid = () => {
+    throw new Error("Invalid or incomplete XML");
+  };
+  while (token.lastIndex < xml.length) {
+    const match = token.exec(xml);
+    if (!match)
+      throw new Error("Malformed XML token");
+    const raw = match[0];
+    const name = match[2];
+    if (!name) {
+      if (raw.startsWith("<!--") || raw.startsWith("<?"))
+        continue;
+      if (raw.trim() && (!stack.length || visitSitemap && stack.length <= 2))
+        invalid();
+      continue;
+    }
+    if (match[1]) {
+      const open = stack.pop();
+      if (!open || open.name !== name || match[3] || match[4])
+        throw new Error("Unmatched XML closing tag");
+      visitSitemap?.(name, stack.length, xml.slice(open.start, match.index));
+    } else {
+      if (!stack.length) {
+        if (root)
+          invalid();
+        root = name;
+      }
+      if (match[4])
+        visitSitemap?.(name, stack.length, "");
+      else
+        stack.push({ name, start: token.lastIndex });
+    }
+  }
+  if (!root || stack.length)
+    invalid();
+  return root;
+}
+
+// plugins/kb-sync/src/web.ts
 var WEB_MAX_PAGE_BYTES = 2 * 1024 * 1024;
 var MAX_SITEMAP_BYTES = 8 * 1024 * 1024;
 var WEB_MAX_CHILD_SITEMAPS = 50;
@@ -640,19 +738,43 @@ function webDocPath(url) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (!parts.length || url.pathname.endsWith("/"))
     parts.push("index");
-  let last = parts.pop().replace(/\.(?:x?html?|php|aspx?|jsp)$/i, "") || "index";
-  if (url.search && url.search !== "?")
-    last += `-q${sha256Hex4(url.search).slice(0, 8)}`;
-  return docPath([url.host.replace(":", "-"), ...parts, last]);
+  const last = parts.pop().replace(/\.(?:x?html?|php|aspx?|jsp)$/i, "") || "index";
+  const path = docPath([url.host.replace(":", "-"), ...parts, last]);
+  return path && url.search ? withSuffix(path, "-q" + sha256Hex4(url.search).slice(0, 8)) : path;
+}
+function withSuffix(path, suffix) {
+  const start = path.lastIndexOf("/") + 1;
+  return path.slice(0, start) + Array.from(path.slice(start)).slice(0, MAX_SEGMENT - suffix.length).join("") + suffix;
 }
 function parseSitemap(xml) {
-  const index = /<sitemapindex\b/i.test(xml);
   const locations = [];
-  for (const match of xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi)) {
-    const value = decodeEntities(match[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim());
-    if (value)
-      locations.push(value);
-  }
+  let entry;
+  let loc;
+  const root = xmlRoot(xml, (name, depth, body) => {
+    if ((name === "url" || name === "sitemap") && depth !== 1)
+      throw new Error("Nested sitemap entry");
+    if (name === "loc" && depth !== 2)
+      throw new Error("Misplaced sitemap location");
+    if (depth === 2 && name === "loc") {
+      const value = body.trim();
+      const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(value);
+      if (loc || !cdata && value.includes("<"))
+        throw new Error("Invalid sitemap location");
+      loc = (cdata ? cdata[1] : decodeEntities(value)).trim();
+      if (!/^https?:\/\//i.test(loc) || /\s/.test(loc) || !normalize(loc))
+        throw new Error("Invalid sitemap URL");
+    }
+    if (depth === 1) {
+      if (!loc || entry && name !== entry)
+        throw new Error("Invalid sitemap entry");
+      entry = name;
+      locations.push(loc);
+      loc = undefined;
+    }
+  });
+  const index = root === "sitemapindex";
+  if (!index && root !== "urlset" || entry && entry !== (index ? "sitemap" : "url"))
+    throw new Error("Invalid sitemap");
   return { index, locations };
 }
 function looksLikeHtml(text) {
@@ -686,6 +808,7 @@ async function fetchWeb(source, ctx) {
     complete = false;
     log.warn(`web: ${what} not read`, { host: URL.parse(address)?.host ?? "", reason });
   };
+  const keyPrefix = `web:${sha256Hex4(JSON.stringify([[...source.pages].sort(), source.sitemap ?? "", source.pathPrefix ?? ""])).slice(0, 16)}:`;
   const entered = [...source.pages, ...source.sitemap ? [source.sitemap] : []];
   const hosts = new Set(entered.map((address) => normalize(address)?.hostname).filter((host) => Boolean(host)));
   const candidates = [];
@@ -726,13 +849,22 @@ async function fetchWeb(source, ctx) {
       const children = root.locations.filter((loc) => hosts.has(normalize(loc)?.hostname ?? ""));
       if (children.length > WEB_MAX_CHILD_SITEMAPS)
         fail("sitemap index", source.sitemap, `more than ${WEB_MAX_CHILD_SITEMAPS} sitemaps`);
-      for (const child of children.slice(0, WEB_MAX_CHILD_SITEMAPS)) {
+      const mapOffset = children.length > WEB_MAX_CHILD_SITEMAPS ? (ctx.storage.get(keyPrefix + "maps") ?? 0) % children.length : 0;
+      for (const child of children.slice(mapOffset, mapOffset + WEB_MAX_CHILD_SITEMAPS)) {
         if (signal.aborted)
           break;
         const map = await readSitemap(child);
-        if (map && !map.index)
+        if (map?.index)
+          fail("sitemap", child, "nested index");
+        else if (map)
           for (const loc of map.locations)
             add(loc, true);
+      }
+      if (children.length > WEB_MAX_CHILD_SITEMAPS) {
+        const pageOffset = ctx.storage.get(keyPrefix + "cursor") ?? 0;
+        if (pageOffset + source.maxPages >= candidates.length) {
+          remember(ctx.storage, keyPrefix + "maps", mapOffset + WEB_MAX_CHILD_SITEMAPS >= children.length ? 0 : mapOffset + WEB_MAX_CHILD_SITEMAPS);
+        }
       }
     } else if (root) {
       for (const loc of root.locations)
@@ -742,16 +874,22 @@ async function fetchWeb(source, ctx) {
   if (candidates.length > source.maxPages) {
     complete = false;
     log.info("web: more pages than the cap; the rest waits", { pages: candidates.length, cap: source.maxPages });
-    candidates.length = source.maxPages;
   }
-  const keyPrefix = `web:${sha256Hex4(JSON.stringify([[...source.pages].sort(), source.sitemap ?? "", source.pathPrefix ?? ""])).slice(0, 16)}:`;
   const keyOf = (url) => `${keyPrefix}${sha256Hex4(url.href).slice(0, 24)}`;
   const kept = new Set;
   const PAGE_ACCEPT = "text/html, application/xhtml+xml;q=0.9, */*;q=0.5";
-  const outcomes = await mapPool(candidates, PARALLEL2, signal, async (url) => {
-    const path = webDocPath(url);
+  const counts = new Map;
+  for (const url of candidates) {
+    const key = pathKey(webDocPath(url) ?? "");
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const window = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
+  const outcomes = await mapPool(window, PARALLEL2, signal, async (url) => {
+    let path = webDocPath(url);
     if (!path)
       return "skip";
+    if (counts.get(pathKey(path)) > 1)
+      path = withSuffix(path, "-" + sha256Hex4(url.href).slice(0, 16));
     const key = keyOf(url);
     kept.add(key);
     const stored = ctx.storage.get(key);
@@ -819,7 +957,7 @@ async function fetchWeb(source, ctx) {
     else
       documents.push(outcome);
   }
-  if (outcomes.length < candidates.length || outcomes.includes(undefined))
+  if (outcomes.length < window.length || outcomes.includes(undefined))
     complete = false;
   complete &&= !signal.aborted;
   if (complete)
@@ -835,7 +973,7 @@ var src_default = definePlugin({
   description: "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
   names: { "zh-CN": "\u77E5\u8BC6\u5E93\u540C\u6B65" },
   descriptions: { "zh-CN": "\u6309\u8BA1\u5212\u5C06\u7F51\u9875\u3001GitHub \u6587\u6863\u76EE\u5F55\u548C Notion \u9875\u9762\u540C\u6B65\u5230\u77E5\u8BC6\u5E93\u3002" },
-  version: "1.0.1",
+  version: "1.0.2",
   risk: "elevated",
   category: "productivity",
   permissions: {

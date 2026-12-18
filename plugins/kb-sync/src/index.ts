@@ -31,7 +31,7 @@ export default definePlugin({
   description: "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
   names: { "zh-CN": "知识库同步" },
   descriptions: { "zh-CN": "按计划将网页、GitHub 文档目录和 Notion 页面同步到知识库。" },
-  version: "1.0.1",
+  version: "1.0.2",
   risk: "elevated",
   category: "productivity",
   permissions: {

@@ -13,7 +13,7 @@
  * `auth: { secret }`; the plugin never sees its value.
  */
 import { SECRET_NAME_RE, sha256Hex, z, type PluginKbDocument, type PluginKbFetchContext, type PluginKbFetchResult, type PluginKbImporter } from "@tgseek/sdk";
-import { contentHash, docPath, errorMessage, forgetOthers, isTooLarge, isUnchanged, mapPool, pathKey, remember } from "./common.ts";
+import { contentHash, docPath, errorMessage, forgetOthers, isTooLarge, isUnchanged, mapPool, pathKey, remember, takeWindow } from "./common.ts";
 
 export const GITHUB_API = "https://api.github.com";
 /**
@@ -133,14 +133,23 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
   } catch (err) {
     throw new Error(`GitHub repository ${repo} at ${ref}: ${err instanceof GithubError && err.status === 404 ? "ref not found" : errorMessage(err)}`);
   }
-  let complete = tree.truncated !== true;
+  if (!Array.isArray(tree?.tree) || typeof tree.truncated !== "boolean") {
+    log.warn("github: invalid tree response", { repo });
+    return { complete: false, documents: [], unchanged: [] };
+  }
+  let complete = !tree.truncated;
   if (!complete) log.warn("github: the tree is too large for one listing; documents are only added and updated", { repo });
 
   const prefix = folder ? `${folder}/` : "";
   const files: Array<{ path: string; rel: string; sha: string; oversized: boolean }> = [];
-  for (const raw of Array.isArray(tree.tree) ? (tree.tree as TreeEntry[]) : []) {
+  for (const raw of tree.tree as TreeEntry[]) {
     // Blobs only: no folders, submodules (`commit`) or symbolic links (mode 120000).
-    if (raw?.type !== "blob" || raw.mode === "120000" || typeof raw.path !== "string" || typeof raw.sha !== "string") continue;
+    if (!raw || typeof raw.type !== "string" || !["tree", "blob", "commit"].includes(raw.type) ||
+        typeof raw.path !== "string" || !raw.path.trim() || typeof raw.sha !== "string" || !raw.sha.trim()) {
+      log.warn("github: invalid tree entry", { repo });
+      return { complete: false, documents: [], unchanged: [] };
+    }
+    if (raw.type !== "blob" || raw.mode === "120000") continue;
     if (!raw.path.startsWith(prefix)) continue;
     const dot = raw.path.lastIndexOf(".");
     if (dot < 0 || !extensions.includes(raw.path.slice(dot).toLowerCase())) continue;
@@ -148,11 +157,9 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
     files.push({ path: raw.path, rel: raw.path.slice(prefix.length), sha: raw.sha, oversized });
   }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const matched = files.length;
   if (files.length > source.maxFiles) {
     complete = false;
     log.info("github: more files than the cap; the rest waits", { repo, files: files.length, cap: source.maxFiles });
-    files.length = source.maxFiles;
   }
 
   const keyPrefix = `github:${sha256Hex(`${repo.toLowerCase()}\n${source.ref ?? ""}\n${folder}`).slice(0, 16)}:`;
@@ -170,6 +177,8 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
     if (ctx.previous.has(path)) unchanged.push(path);
   };
 
+  // Choose the same owner for a normalized path even when colliding files fall in different windows.
+  const window = new Set(takeWindow(files, source.maxFiles, storage, keyPrefix + "cursor"));
   for (const file of files) {
     const path = docPath(file.rel.split("/"));
     if (!path || paths.has(pathKey(path))) {
@@ -177,6 +186,7 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
       continue;
     }
     paths.add(pathKey(path));
+    if (!window.has(file)) continue;
     if (file.oversized) {
       keepOversized(path, file.path, GITHUB_MAX_FILE_BYTES);
       continue;
@@ -226,7 +236,7 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
 
   complete &&= !signal.aborted;
   // A file that left the folder leaves the storage too (only when the whole folder was listed).
-  if (tree.truncated !== true && matched === files.length) forgetOthers(storage, keyPrefix, kept);
+  if (complete) forgetOthers(storage, keyPrefix, kept);
   log.info("github: source read", { repo, ref, files: files.length, downloaded: downloads, changed: documents.length, unchanged: unchanged.length, complete });
   documents.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { documents, unchanged, complete };

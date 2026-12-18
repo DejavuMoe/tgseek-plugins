@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "kb-sync",
   "kind": "plugin",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "minCoreVersion": "0.6.9",
   "risk": "elevated",
   "category": "productivity",

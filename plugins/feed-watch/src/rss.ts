@@ -2,14 +2,13 @@
  * Feed Watch, RSS / Atom: reports new entries of an RSS 2.0 or Atom feed
  * (Hacker News via hnrss.org, GitHub `releases.atom`, blogs, …).
  *
- * Carried over from `rss-watch` 2.0.0 unchanged apart from the playbook id
- * (`feed-watch-rss`; playbook ids are global, so both plugins can be installed
- * while an operator moves the jobs over). The feed is fetched with the
+ * The feed is fetched with the
  * plugin's read-only HTTP client and parsed without a DOM library. The first
  * run records a baseline; later runs report entries that were not seen
  * before. The baseline is committed by the core only after the report was
  * delivered.
  */
+import { xmlRoot } from "./xml.ts";
 import { definePlaybook, formatLocal, mdLink, mdText, PlaybookAbortError, sha256Hex, z, type PlaybookContext } from "@tgseek/sdk";
 
 export const FEED_PLAYBOOK_ID = "feed-watch-rss";
@@ -97,7 +96,15 @@ function dateOf(value: string): number | null {
 
 /** Parses RSS 2.0 (`<item>`) and Atom (`<entry>`) documents. */
 export function parseFeed(xml: string): Feed {
-  const isAtom = /<feed\b/i.test(xml) && /<entry\b/i.test(xml);
+  let root: string;
+  try {
+    root = xmlRoot(xml);
+  } catch {
+    throw new PlaybookAbortError("Incomplete or invalid feed XML");
+  }
+  if (!["rss", "feed", "rdf:RDF"].includes(root)) throw new PlaybookAbortError("The response is not an RSS or Atom feed");
+  const isAtom = root === "feed";
+  const ids = new Set<string>();
   const blocks = [...xml.matchAll(isAtom ? /<entry\b[\s\S]*?<\/entry>/gi : /<item\b[\s\S]*?<\/item>/gi)].map((m) => m[0]);
   const head = xml.slice(0, xml.search(isAtom ? /<entry\b/i : /<item\b/i) >>> 0);
   const entries: FeedEntry[] = [];
@@ -107,12 +114,14 @@ export function parseFeed(xml: string): Feed {
     const guid = textOf(tag(block, isAtom ? "id" : "guid"));
     const published = textOf(tag(block, isAtom ? "updated" : "pubDate") ?? tag(block, "published") ?? tag(block, "dc:date"));
     const id = guid || link || `${title}#${published}`;
-    entries.push({ id: id.slice(0, 300), title, link, publishedAt: published ? dateOf(published) : null });
+    if (ids.has(id)) continue;
+    ids.add(id);
+    entries.push({ id, title, link, publishedAt: published ? dateOf(published) : null });
   }
   return { title: textOf(tag(head, "title")), entries };
 }
 
-async function collect(ctx: PlaybookContext<FeedParams>, prev: FeedState | null) {
+export async function collect(ctx: PlaybookContext<FeedParams>, prev: FeedState | null) {
   const { params, signal } = ctx;
   let res;
   try {
@@ -124,7 +133,6 @@ async function collect(ctx: PlaybookContext<FeedParams>, prev: FeedState | null)
   const parsed = parseFeed(res.text);
   // Only as many entries as are remembered are watched: the rest of a long feed would look new on every run.
   const feed = { ...parsed, entries: parsed.entries.slice(0, MAX_REMEMBERED) };
-  if (!feed.entries.length && !/<(rss|feed|rdf:RDF)\b/i.test(res.text)) throw new PlaybookAbortError("The response is not an RSS or Atom feed");
   const before = prev && prev.url === params.url ? new Set(prev.seen) : null;
   const fresh = before ? feed.entries.filter((e) => !before.has(key(e))) : [];
   return {

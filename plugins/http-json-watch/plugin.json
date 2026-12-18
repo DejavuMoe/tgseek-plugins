@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "http-json-watch",
   "kind": "plugin",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "minCoreVersion": "0.6.9",
   "risk": "elevated",
   "category": "monitoring",

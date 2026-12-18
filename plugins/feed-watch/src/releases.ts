@@ -3,8 +3,7 @@
  * repository, with an optional pre-release filter and the first lines of the
  * release notes.
  *
- * Carried over from `release-watch` 2.0.0 unchanged apart from the playbook id
- * (`feed-watch-releases`). Collection reads the public REST API
+ * Collection reads the public REST API
  * (`api.github.com`) through the plugin's read-only HTTP client; the first run
  * only records a baseline. The new baseline is committed by the core only
  * after the report was delivered.
@@ -13,7 +12,9 @@ import { definePlaybook, formatLocal, mdLink, mdText, PlaybookAbortError, z, typ
 
 export const RELEASES_PLAYBOOK_ID = "feed-watch-releases";
 const API = "https://api.github.com";
-const MAX_REMEMBERED = 200;
+const PAGE_SIZE = 20;
+const MAX_PAGES = 10;
+const MAX_REMEMBERED = PAGE_SIZE * MAX_PAGES;
 const MAX_REPORTED = 10;
 
 export const ReleasesParams = z.object({
@@ -79,9 +80,9 @@ export function parseReleases(data: unknown, includePrereleases: boolean): Relea
   return out;
 }
 
-async function collect(ctx: PlaybookContext<ReleasesParams>, prev: ReleasesState | null) {
+async function fetchPage(ctx: PlaybookContext<ReleasesParams>, page: number) {
   const { params, signal } = ctx;
-  const url = `${API}/repos/${params.repo}/releases?per_page=20`;
+  const url = `${API}/repos/${params.repo}/releases?per_page=${PAGE_SIZE}${page === 1 ? "" : `&page=${page}`}`;
   let res;
   try {
     res = await ctx.http.getJson(url, {
@@ -95,10 +96,31 @@ async function collect(ctx: PlaybookContext<ReleasesParams>, prev: ReleasesState
   }
   if (res.status === 404) throw new PlaybookAbortError(`Repository ${params.repo} was not found or is private`, [{ area: "github", status: 404, reason: "not found" }]);
   if (!res.ok) throw new PlaybookAbortError(`GitHub returned HTTP ${res.status}`, [{ area: "github", status: res.status, reason: `HTTP ${res.status}` }]);
-  const releases = parseReleases(res.data, params.includePrereleases);
+  if (!Array.isArray(res.data)) throw new PlaybookAbortError("GitHub did not return a release list");
+  return res.data;
+}
+
+export async function collect(ctx: PlaybookContext<ReleasesParams>, prev: ReleasesState | null) {
+  const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
+  const releases: ReleaseSummary[] = [];
+  const seen = new Set<string>();
+  let incomplete = true;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const data = await fetchPage(ctx, page);
+    const batch = parseReleases(data, params.includePrereleases);
+    for (const release of batch) {
+      if (!seen.has(release.id)) releases.push(release);
+      seen.add(release.id);
+    }
+    if (data.length < PAGE_SIZE || batch.some(r => before?.has(r.id))) {
+      incomplete = false;
+      break;
+    }
+  }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
-  return { collected: { firstRun: before === null, releases, fresh } satisfies ReleasesCollected, coverageGaps: [] };
+  const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
+  return { collected: { firstRun: before === null, releases, fresh } satisfies ReleasesCollected, coverageGaps };
 }
 
 function firstLines(notes: string, max = 3): string[] {
@@ -115,7 +137,7 @@ export function renderReleases(
   prev: ReleasesState | null,
 ) {
   const { params, now, timeZone } = ctx;
-  const remembered = [...collected.releases.map((r) => r.id), ...(prev?.seen ?? [])];
+  const remembered = [...collected.releases.map((r) => r.id), ...(collected.firstRun ? [] : prev?.seen ?? [])];
   const nextState: ReleasesState = { version: 1, repo: params.repo, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? params.repo, 80);
   if (collected.firstRun) {

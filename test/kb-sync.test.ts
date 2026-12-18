@@ -855,3 +855,128 @@ describe("kb-sync: notion", () => {
     expect(rendered.markdown).toBe("- Sub-page: Inside");
   });
 });
+
+describe("inventory integrity", () => {
+  const web = webImporter();
+  const gh = githubImporter();
+  const notion = notionImporter({ minIntervalMs: 0 });
+  const root = "a".repeat(32);
+  const source = notion.sourceSchema.parse({ tokenSecret: "notion", pages: [root] });
+
+  test("OP-01 incomplete or unsupported XML cannot prune", async () => {
+    for (const text of ["<html>offline</html>", "<urlset>", "<urlset>down</urlset>", "<urlset invalid></urlset>", "<urlset><url/></urlset>", "<urlset><url><loc>bad</loc></url></urlset>",
+      "<sitemapindex><sitemap><loc>https://x.test/sub</loc></sitemap></sitemapindex>", "<urlset></urlset>"]) {
+      const result = await web.fetch(web.sourceSchema.parse({ sitemap: "https://x.test/map" }), fake(() => ({ text })).ctx());
+      expect(result.complete).toBe(text === "<urlset></urlset>");
+    }
+  });
+
+  test("OP-02 malformed trees keep previously delivered validators", async () => {
+    const src = gh.sourceSchema.parse({ repo: "a/b", ref: "main" });
+    let body: unknown = { tree: [{ type: "blob", path: "docs/a.md", sha: "abc" }], truncated: false };
+    const f = fake(url => ({ body: url.pathname.includes("/blobs/") ? { content: "YQ==", encoding: "base64" } : body }));
+    const previous = commit(new Map(), await gh.fetch(src, f.ctx()));
+    const saved = structuredClone(f.kv);
+    expect(saved.size).toBe(1);
+    for (body of [{}, { tree: {} }, { tree: [], truncated: "false" }, { tree: [{ type: "blob", path: "docs/a.md" }], truncated: false }]) {
+      expect((await gh.fetch(src, f.ctx(previous))).complete).toBe(false);
+      expect(f.kv).toEqual(saved);
+    }
+  });
+
+  test("OP-03 malformed pagination and deep nested blocks do not replace a page", async () => {
+    for (const body of [{ results: {} }, { results: [], has_more: true }, { results: [], has_more: true, next_cursor: "loop" },
+      { results: [{ id: "nested", type: "toggle", has_children: true }] }]) {
+      let edited = false;
+      const f = fake(url => ({ body: url.pathname.includes("/pages/") ? {} : edited ? body : { results: [] } }));
+      const previous = commit(new Map(), await notion.fetch(source, f.ctx()));
+      const saved = structuredClone(f.kv);
+      f.reset();
+      edited = true;
+      const result = await notion.fetch(source, f.ctx(previous));
+      expect(result.complete).toBe(false);
+      expect(result.documents).toHaveLength(0);
+      expect(f.calls.length).toBeLessThan(12);
+      expect(f.kv).toEqual(saved);
+    }
+  });
+
+  test("OP-29 stable paths for clipped queries and normalized collisions", async () => {
+    const base = "https://x.test/" + "a".repeat(90);
+    const urls = [base + "?a", base + "?b", "https://x.test/a+b", "https://x.test/a-b"];
+    const paths = async (pages: string[]) => {
+      const result = await web.fetch(web.sourceSchema.parse({ pages }), fake(() => ({ text: "<html/>", headers: { "content-type": "text/html" } })).ctx());
+      return Object.fromEntries(result.documents.map(d => [d.sourceUrl!, coreDocPath(d.path)]));
+    };
+    const first = await paths(urls);
+    expect(new Set(Object.values(first)).size).toBe(4);
+    expect(await paths(urls.reverse())).toEqual(first);
+  });
+
+  test("OP-30 capped web and GitHub runs advance", async () => {
+    const f = fake(url => url.host === "x.test" ? { text: "<html>ok</html>" } : { body: url.pathname.includes("/blobs/") ?
+      { content: "YQ==", encoding: "base64" } : { truncated: false, tree: ["a","b"].map(sha => ({ type: "blob", path: "docs/" + sha + ".md", sha })) } });
+    const pages = web.sourceSchema.parse({ pages: ["https://x.test/a","https://x.test/b"], maxPages: 1 });
+    const repo = gh.sourceSchema.parse({ repo: "a/b", ref: "main", maxFiles: 1 });
+    for (const run of [() => web.fetch(pages, f.ctx()), () => gh.fetch(repo, f.ctx())]) {
+      const first = await run();
+      const next = await run();
+      expect(first.complete || next.complete).toBe(false);
+      expect(next.documents[0]?.path).not.toBe(first.documents[0]?.path);
+    }
+  });
+
+  test("OP-30 Notion continues through cached parents", async () => {
+    const child = "b".repeat(32);
+    const f = fake(url => ({ body: url.pathname.includes("/pages/") ? {} :
+      { results: url.pathname.includes("aaaaaaaa") ? [{ type: "child_page", id: child, child_page: { title: "Child" } }] : [] } }));
+    const src = { ...source, maxDepth: 1, maxPages: 1 };
+    const previous = commit(new Map(), await notion.fetch(src, f.ctx()));
+    const next = await notion.fetch(src, f.ctx(previous));
+    expect(next.complete).toBe(false);
+    expect(next.documents[0]?.path).toBe(child);
+  });
+
+  test("OP-53 stop on Retry-After outside run deadline", async () => {
+    for (const after of [new Date(Date.now() + 3600000).toUTCString(), "3600"]) {
+      let first = true;
+      const f = fake(url => {
+        if (!first) return { body: url.pathname.includes("/pages/") ? {} : { results: [] } };
+        first = false;
+        return { status: 429, headers: { "retry-after": after } };
+      });
+      expect((await notion.fetch(source, f.ctx())).complete).toBe(false);
+      expect(f.calls).toHaveLength(1);
+    }
+  });
+});
+
+test("OP-30 all three inventories reach document 101 after the first 100", async () => {
+  const ids = Array.from({ length: 101 }, (_, i) => String(i + 1).padStart(32, "0"));
+  const root = "a".repeat(32);
+  const f = fake(url => {
+    if (url.pathname === "/map") return { text: "<urlset>" + ids.map(id => "<url><loc>https://x.test/" + id + "</loc></url>").join("") + "</urlset>" };
+    if (url.host === "x.test") return { text: "<html>ok</html>" };
+    if (url.host === "api.notion.com") {
+      if (url.pathname.includes("/pages/")) return { body: {} };
+      const results = url.pathname.includes("aaaaaaaa") ? ids.slice(1).map(id => ({ id, type: "child_page", child_page: { title: id } })) : [];
+      return { body: { results, has_more: false } };
+    }
+    if (url.pathname.includes("/blobs/")) return { body: { content: "YQ==", encoding: "base64" } };
+    return { body: { truncated: false, tree: ids.map(sha => ({ type: "blob", path: "docs/" + sha + ".md", sha })) } };
+  });
+  const web = webImporter();
+  const gh = githubImporter();
+  const notion = notionImporter({ minIntervalMs: 0 });
+  for (const run of [
+    (ctx: ReturnType<typeof f.ctx>) => web.fetch(web.sourceSchema.parse({ sitemap: "https://x.test/map" }), ctx),
+    (ctx: ReturnType<typeof f.ctx>) => gh.fetch(gh.sourceSchema.parse({ repo: "a/b", ref: "main", maxFiles: 100 }), ctx),
+    (ctx: ReturnType<typeof f.ctx>) => notion.fetch(notion.sourceSchema.parse({ tokenSecret: "notion", pages: [root] }), ctx),
+  ]) {
+    const first = await run(f.ctx());
+    expect(first.documents).toHaveLength(100);
+    const next = await run(f.ctx(commit(new Map(), first)));
+    expect(first.complete || next.complete).toBe(false);
+    expect(next.documents[0]?.path).toContain(ids[100]!);
+  }
+});

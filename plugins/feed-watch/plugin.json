@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "feed-watch",
   "kind": "plugin",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "minCoreVersion": "0.6.9",
   "risk": "standard",
   "category": "monitoring",

@@ -1,16 +1,21 @@
 // @bun
 // plugins/release-watch/src/index.ts
-import { definePlaybook, definePlugin, formatLocal, mdLink, mdText, PlaybookAbortError, z } from "@tgseek/sdk";
-var RELEASE_WATCH_ID = "release-watch";
+import { definePlaybook as definePlaybook2, definePlugin, z as z2 } from "@tgseek/sdk";
+
+// plugins/feed-watch/src/releases.ts
+import { definePlaybook, formatLocal, mdLink, mdText, PlaybookAbortError, z } from "@tgseek/sdk";
+var RELEASES_PLAYBOOK_ID = "feed-watch-releases";
 var API = "https://api.github.com";
-var MAX_REMEMBERED = 200;
+var PAGE_SIZE = 20;
+var MAX_PAGES = 10;
+var MAX_REMEMBERED = PAGE_SIZE * MAX_PAGES;
 var MAX_REPORTED = 10;
-var ReleaseWatchParams = z.object({
-  repo: z.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository"),
-  includePrereleases: z.boolean().default(false),
-  title: z.string().trim().min(1).max(80).optional()
+var ReleasesParams = z.object({
+  repo: z.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository").describe("Public GitHub repository, owner/name"),
+  includePrereleases: z.boolean().default(false).describe("Report pre-releases too"),
+  title: z.string().trim().min(1).max(80).optional().describe("Report title; the repository name when empty")
 });
-var ReleaseWatchState = z.object({
+var ReleasesState = z.object({
   version: z.literal(1),
   repo: z.string(),
   seen: z.array(z.string()).max(MAX_REMEMBERED)
@@ -39,9 +44,9 @@ function parseReleases(data, includePrereleases) {
   }
   return out;
 }
-async function collect(ctx, prev) {
+async function fetchPage(ctx, page) {
   const { params, signal } = ctx;
-  const url = `${API}/repos/${params.repo}/releases?per_page=20`;
+  const url = `${API}/repos/${params.repo}/releases?per_page=${PAGE_SIZE}${page === 1 ? "" : `&page=${page}`}`;
   let res;
   try {
     res = await ctx.http.getJson(url, {
@@ -57,17 +62,39 @@ async function collect(ctx, prev) {
     throw new PlaybookAbortError(`Repository ${params.repo} was not found or is private`, [{ area: "github", status: 404, reason: "not found" }]);
   if (!res.ok)
     throw new PlaybookAbortError(`GitHub returned HTTP ${res.status}`, [{ area: "github", status: res.status, reason: `HTTP ${res.status}` }]);
-  const releases = parseReleases(res.data, params.includePrereleases);
+  if (!Array.isArray(res.data))
+    throw new PlaybookAbortError("GitHub did not return a release list");
+  return res.data;
+}
+async function collect(ctx, prev) {
+  const { params } = ctx;
   const before = prev && prev.repo.toLowerCase() === params.repo.toLowerCase() ? new Set(prev.seen) : null;
+  const releases = [];
+  const seen = new Set;
+  let incomplete = true;
+  for (let page = 1;page <= MAX_PAGES; page++) {
+    const data = await fetchPage(ctx, page);
+    const batch = parseReleases(data, params.includePrereleases);
+    for (const release of batch) {
+      if (!seen.has(release.id))
+        releases.push(release);
+      seen.add(release.id);
+    }
+    if (data.length < PAGE_SIZE || batch.some((r) => before?.has(r.id))) {
+      incomplete = false;
+      break;
+    }
+  }
   const fresh = before ? releases.filter((r) => !before.has(r.id)) : [];
-  return { collected: { firstRun: before === null, releases, fresh }, coverageGaps: [] };
+  const coverageGaps = incomplete ? [{ area: "github", reason: "incomplete: release pagination limit reached" }] : [];
+  return { collected: { firstRun: before === null, releases, fresh }, coverageGaps };
 }
 function firstLines(notes, max = 3) {
   return notes.split(/\r?\n/).map((line) => line.replace(/^[#>*\-\s]+/, "").trim()).filter(Boolean).slice(0, max);
 }
 function renderReleases(ctx, collected, prev) {
   const { params, now, timeZone } = ctx;
-  const remembered = [...collected.releases.map((r) => r.id), ...prev?.seen ?? []];
+  const remembered = [...collected.releases.map((r) => r.id), ...collected.firstRun ? [] : prev?.seen ?? []];
   const nextState = { version: 1, repo: params.repo, seen: [...new Set(remembered)].slice(0, MAX_REMEMBERED) };
   const name = mdText(params.title ?? params.repo, 80);
   if (collected.firstRun) {
@@ -95,13 +122,39 @@ function renderReleases(ctx, collected, prev) {
   return { outcome: "deliver", markdown: lines.join(`
 `), summary: `${collected.fresh.length} new release(s)`, nextState };
 }
-var releaseWatch = definePlaybook({
+var releasesPlaybook = definePlaybook({
+  id: RELEASES_PLAYBOOK_ID,
+  title: "Feed Watch: GitHub releases",
+  description: "Reports new published releases of a public GitHub repository. Params: repo (owner/name), includePrereleases, title.",
+  schemaVersion: 1,
+  paramsSchema: ReleasesParams,
+  stateSchema: ReleasesState,
+  setup: {
+    defaultCron: "0 9 * * *",
+    fields: {
+      repo: { label: "GitHub repository", placeholder: "owner/repository" },
+      includePrereleases: { label: "Include pre-releases", hint: "Optional" },
+      title: { label: "Report title", hint: "Optional" }
+    }
+  },
+  collect,
+  render: (ctx, { collected, prevState }) => renderReleases(ctx, collected, prevState)
+});
+
+// plugins/release-watch/src/index.ts
+var RELEASE_WATCH_ID = "release-watch";
+var ReleaseWatchParams = z2.object({
+  repo: z2.string().trim().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/repository"),
+  includePrereleases: z2.boolean().default(false),
+  title: z2.string().trim().min(1).max(80).optional()
+});
+var releaseWatch = definePlaybook2({
   id: RELEASE_WATCH_ID,
   title: "GitHub Release Watch",
   description: "Reports new published releases of a public GitHub repository. Params: repo (owner/name), includePrereleases, title.",
   schemaVersion: 1,
   paramsSchema: ReleaseWatchParams,
-  stateSchema: ReleaseWatchState,
+  stateSchema: ReleasesState,
   setup: {
     defaultCron: "0 9 * * *",
     fields: {
@@ -118,7 +171,7 @@ var src_default = definePlugin({
   description: "Report new releases from a public GitHub repository.",
   names: { "zh-CN": "GitHub \u7248\u672C\u8BA2\u9605" },
   descriptions: { "zh-CN": "\u8BA2\u9605 GitHub \u516C\u5F00\u4ED3\u5E93\u7684\u65B0\u7248\u672C\u3002\u6B64\u63D2\u4EF6\u5DF2\u5F03\u7528\uFF0C\u8BF7\u6539\u7528\u300C\u8BA2\u9605\u66F4\u65B0\u63D0\u9192\u300D\u3002" },
-  version: "2.0.1",
+  version: "2.0.2",
   risk: "standard",
   category: "monitoring",
   permissions: {
@@ -132,7 +185,7 @@ var src_default = definePlugin({
 export {
   RELEASE_WATCH_ID,
   ReleaseWatchParams,
-  ReleaseWatchState,
+  ReleasesState as ReleaseWatchState,
   src_default as default,
   parseReleases,
   releaseWatch,

@@ -113,7 +113,7 @@ var lower = (s) => s.toLowerCase();
 function dependabotItem(repo, a) {
   const pkg = a.packageName ?? "\u4F9D\u8D56";
   return {
-    id: `dependabot:${repo}#${a.number}`,
+    id: `dependabot:${lower(repo)}#${a.number}`,
     repo,
     kind: "dependabot",
     title: `${pkg}\uFF1A${a.summary ?? a.ghsaId ?? a.cveId ?? "\u5B89\u5168\u516C\u544A"}`,
@@ -128,7 +128,7 @@ function dependabotItem(repo, a) {
 function codeScanningItem(repo, a) {
   const sev = a.securitySeverity ?? a.severity;
   return {
-    id: `code-scanning:${repo}#${a.number}`,
+    id: `code-scanning:${lower(repo)}#${a.number}`,
     repo,
     kind: "code_scanning",
     title: `${a.ruleId ?? "\u89C4\u5219"}\uFF1A${a.description ?? "\u4EE3\u7801\u626B\u63CF\u544A\u8B66"}${a.path ? `\uFF08${a.path}\uFF09` : ""}`,
@@ -141,7 +141,7 @@ function codeScanningItem(repo, a) {
 }
 function secretScanningItem(repo, a) {
   return {
-    id: `secret-scanning:${repo}#${a.number}`,
+    id: `secret-scanning:${lower(repo)}#${a.number}`,
     repo,
     kind: "secret_scanning",
     title: `\u6CC4\u9732\u7684\u51ED\u636E\uFF1A${a.secretTypeDisplayName ?? a.secretType ?? "\u672A\u77E5\u7C7B\u578B"}${a.validity ? `\uFF08\u6709\u6548\u6027\uFF1A${a.validity}\uFF09` : ""}`,
@@ -218,7 +218,12 @@ async function collect(ctx, prev) {
         counted("notifications");
     }
   }
-  const tracked = { ...prev?.trackedItems };
+  const tracked = {};
+  for (const item of Object.values(prev?.trackedItems ?? {})) {
+    const id = lower(item.id);
+    if (tracked[id]?.status !== "open" || item.status === "open")
+      tracked[id] = { ...item, id };
+  }
   const newAlerts = [];
   const unresolvedAlerts = [];
   const resolvedAlerts = [];
@@ -227,7 +232,7 @@ async function collect(ctx, prev) {
   const upsertAlert = (item) => {
     const existing = tracked[item.id];
     if (existing && existing.status === "open") {
-      const merged = { ...existing, title: item.title, lastSeenAt: nowIso };
+      const merged = { ...existing, repo: item.repo, title: item.title, lastSeenAt: nowIso };
       if (item.severity)
         merged.severity = item.severity;
       if (item.url)
@@ -286,7 +291,7 @@ async function collect(ctx, prev) {
           counted("issues-prs");
         for (const i of [...issues.issues, ...issues.pullRequests]) {
           const kind = i.isPullRequest ? "pull_request" : "issue";
-          const id = `${i.isPullRequest ? "pr" : "issue"}:${repo}#${i.number}`;
+          const id = `${i.isPullRequest ? "pr" : "issue"}:${lower(repo)}#${i.number}`;
           const status = issueStatus(i);
           const existing = tracked[id];
           const item = {
@@ -422,6 +427,7 @@ async function analyze(ctx, c) {
     }
   };
   const { signal } = ctx;
+  const evidence = new Set;
   const allowedRepos = new Set(c.repos.map((r) => lower(r.fullName)));
   const tools = playbookToolRunner([
     {
@@ -440,6 +446,14 @@ async function analyze(ctx, c) {
           ctx.addGap(r.gap);
           return { ok: false, status: r.gap.status, reason: r.gap.reason };
         }
+        for (const cand of c.candidates) {
+          if (lower(cand.repo) !== lower(a.repo) || !r.content.trim())
+            continue;
+          const manifest = cand.manifestPath?.replace(/^\/+/, "");
+          if (manifest ? manifest === r.path.replace(/^\/+/, "") : cand.packageName && r.content.includes(cand.packageName)) {
+            evidence.add(cand.id);
+          }
+        }
         if (r.truncated || r.content.length > 20000)
           ctx.addGap({ area: "repo-file", repo: a.repo, reason: "\u7814\u5224\u6587\u4EF6\u5185\u5BB9\u88AB\u622A\u65AD" });
         return { ok: true, path: r.path, size: r.size, truncated: r.truncated, untrustedContent: r.content.slice(0, 20000) };
@@ -455,6 +469,13 @@ async function analyze(ctx, c) {
         const r = await c.advisory.lookupAdvisory(a.id, signal);
         for (const gap of r.gaps)
           ctx.addGap(gap);
+        if (Object.values(r.sources).includes("ok")) {
+          const ids = new Set([r.id, r.ghsaId, ...r.cveIds, ...r.aliases].filter(Boolean).map((id) => lower(id)));
+          for (const cand of c.candidates) {
+            if ([cand.ghsaId, cand.cveId].some((id) => id && ids.has(lower(id))))
+              evidence.add(cand.id);
+          }
+        }
         return {
           id: r.id,
           ghsaId: r.ghsaId,
@@ -517,6 +538,10 @@ ${JSON.stringify(material, null, 2)}`
     for (const a of parsed.data.assessments) {
       if (!wanted.has(a.id))
         continue;
+      if (a.assessment.startsWith("confirmed_") && !evidence.has(a.id)) {
+        result.assessments[a.id] = { assessment: "insufficient_evidence", facts: [], pending: ["\u6CA1\u6709\u6210\u529F\u8BFB\u53D6\u76F8\u5173\u6587\u4EF6\u6216\u516C\u544A"] };
+        continue;
+      }
       result.assessments[a.id] = {
         assessment: a.assessment,
         facts: clipList(a.facts),
@@ -697,7 +722,7 @@ function render(ctx, input) {
     ...gaps.map((gap) => gap.reason)
   ];
   const summary = summaryParts.filter(Boolean).join("\uFF0C");
-  const repositories = Object.fromEntries(c.repos.map((r) => [r.fullName, r.stars]));
+  const repositories = Object.fromEntries(c.repos.map((r) => [lower(r.fullName), r.stars]));
   const nextState = {
     version: 1,
     lastSuccessfulRunAt: nowIso,
@@ -759,7 +784,7 @@ var githubWatchPlugin = definePlugin({
   description: githubSecurityWatch.description,
   names: { "zh-CN": "GitHub \u4ED3\u5E93\u5DE1\u68C0" },
   descriptions: { "zh-CN": "\u6BCF\u65E5\u6C47\u603B GitHub \u4ED3\u5E93\u7684\u661F\u6807\u3001\u8BAE\u9898\u3001\u62C9\u53D6\u8BF7\u6C42\u548C\u901A\u77E5\uFF0C\u8DDF\u8E2A Dependabot\u3001\u4EE3\u7801\u626B\u63CF\u548C\u5BC6\u94A5\u626B\u63CF\u544A\u8B66\u3002" },
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "security",
   permissions: {

@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { feedPlaybook, releasesPlaybook } from "../plugins/feed-watch/src/index.ts";
+import { httpJsonWatch } from "../plugins/http-json-watch/src/template.ts";
+import { githubSecurityWatch } from "../plugins/github-watch/src/template.ts";
 import { parseFeed, rssWatch } from "../plugins/rss-watch/src/index.ts";
 import { parseReleases, releaseWatch } from "../plugins/release-watch/src/index.ts";
 import { PlaybookAbortError } from "./sdk-mock.ts";
@@ -90,3 +93,89 @@ describe("release-watch", () => {
       .rejects.toBeInstanceOf(PlaybookAbortError);
   });
 });
+
+
+test("OP-23 watched values include types and long suffixes", async () => {
+  const params = httpJsonWatch.paramsSchema.parse({ url: "https://x.test", watchFields: ["a", "b", "c"] });
+  const long = "x".repeat(501);
+  let item: object = { id: 1, a: 1, b: long, c: null };
+  const ctx = playbookCtx(params, { getJson: async () => ({ ok: true, data: [item] }) });
+  const { collected } = await httpJsonWatch.collect(ctx as any, null);
+  item = { id: 1, a: "1", b: long + "y" };
+  const prev = { version: 1 as const, lastSuccessfulRunAt: null, url: params.url, items: collected.items };
+  const legacy = { ...prev, items: { "1": { label: "1", fields: collected.items["1"]!.fields } } };
+  const baseline = await httpJsonWatch.collect(ctx as any, legacy);
+  expect(baseline.collected.changed[0]?.diffs.map(d => d.field)).toEqual(["c"]);
+  const next = await httpJsonWatch.collect(ctx as any, prev);
+  expect(next.collected.changed[0]?.diffs.map(d => d.field)).toEqual(["a","b","c"]);
+});
+
+test("OP-24 mixed-case legacy alert remains open once", async () => {
+  const id = "dependabot:Org/App#1";
+  const ctx = {
+    ...playbookCtx({ owner: "org", checks: ["dependabot"], excludeRepos: [] }, {}),
+    githubReaders: () => ({ github: {
+      listOwnedActiveRepos: async () => ({ repos: [{ fullName: "org/app", owner: "org", stars: 1 }] }),
+      listDependabotAlerts: async () => ({ ok: true, items: [{ number: 1 }] }),
+    } }),
+  };
+  const { collected } = await githubSecurityWatch.collect(ctx as any, {
+    coverageScope: {}, starTracking: { repositories: {} },
+    trackedItems: { [id]: { id, repo: "Org/App", kind: "dependabot", status: "open" } },
+  } as any);
+  expect(collected.newAlerts).toHaveLength(0);
+  expect(collected.resolvedAlerts).toHaveLength(0);
+  expect(Object.keys(collected.trackedItems)).toEqual([id.toLowerCase()]);
+});
+
+test("OP-25 unsupported confirmations remain eligible for review", async () => {
+  const candidates = ["confirmed_affected", "confirmed_not_affected"].map((assessment, i) => ({ id: String(i), assessment, repo: "org/app" }));
+  const ctx = { params: {}, addGap() {}, analysis: async () => ({ text: JSON.stringify({ assessments: candidates }) }) };
+  const result = await githubSecurityWatch.analyze!(ctx as any, { candidates, github: {}, repos: [] } as any, null);
+  expect(Object.values(result.assessments).map(a => a.assessment)).toEqual(["insufficient_evidence", "insufficient_evidence"]);
+});
+
+for (const book of [releaseWatch, releasesPlaybook]) {
+  test("OP-26 " + book.id + " paginates past prereleases and reports exhaustion", async () => {
+    const params = book.paramsSchema.parse({ repo: "org/app" });
+    const full = Array.from({ length: 20 }, (_, id) => ({ id, tag_name: String(id), prerelease: true }));
+    let endless = false;
+    const ctx = playbookCtx(params, { getJson: async (url: string) => ({
+      ok: true, data: !endless && new URL(url).searchParams.get("page") === "2" ? [{ tag_name: "stable" }] : full,
+    }) });
+    expect((await book.collect(ctx as any, null)).collected.releases[0]?.tag).toBe("stable");
+    endless = true;
+    expect((await book.collect(ctx as any, null)).coverageGaps?.length).toBeGreaterThan(0);
+    ctx.http.getJson = async () => ({ ok: true, data: {} });
+    await expect(book.collect(ctx as any, null)).rejects.toThrow();
+  });
+}
+
+for (const book of [rssWatch, feedPlaybook]) {
+  const params = book.paramsSchema.parse({ url: "https://x.test" });
+  const feed = (ids: string[]) => "<rss><channel>" + ids.map(id => "<item><guid>" + id + "</guid></item>").join("") + "</channel></rss>";
+  const context = (text: string) => playbookCtx(params, { getText: async () => ({ ok: true, text }) }) as any;
+
+  test("OP-27 " + book.id + " distinct long GUIDs and repeated entries", async () => {
+    const long = "a".repeat(301);
+    const ctx = context(feed([long, long, long + "b"]));
+    const { collected } = await book.collect(ctx, null);
+    const baseline = await (book.render as any)(ctx, { collected, prevState: null });
+    expect(collected.entries).toHaveLength(2);
+    expect(baseline.nextState.seen).toHaveLength(2);
+  });
+
+  test("OP-28 " + book.id + " 501st item stays quiet", async () => {
+    const ctx = context(feed(Array.from({ length: 501 }, (_, i) => String(i))));
+    const { collected } = await book.collect(ctx, null);
+    const baseline = await (book.render as any)(ctx, { collected, prevState: null });
+    expect((await book.collect(ctx, baseline.nextState)).collected.fresh).toHaveLength(0);
+  });
+
+  test("OP-51 " + book.id + " truncated feeds abort, closed empty feeds work", async () => {
+    for (const xml of ["<rss><item></item>", "<feed>", "<rdf:RDF>", "<html><rss/></html>", "<rss><channel></rss>"]) {
+      await expect(book.collect(context(xml), null)).rejects.toThrow();
+    }
+    expect((await book.collect(context("<feed></feed>"), null)).collected.entries).toHaveLength(0);
+  });
+}

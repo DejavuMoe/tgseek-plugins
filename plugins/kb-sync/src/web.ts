@@ -21,7 +21,8 @@
  * is skipped too, and a copy the knowledge base already has is kept.
  */
 import { sha256Hex, z, type PluginKbDocument, type PluginKbFetchContext, type PluginKbFetchResult, type PluginKbImporter } from "@tgseek/sdk";
-import { contentHash, decodeEntities, docPath, errorMessage, forgetOthers, isTooLarge, isUnchanged, mapPool, pathKey, remember } from "./common.ts";
+import { xmlRoot } from "../../feed-watch/src/xml.ts";
+import { MAX_SEGMENT, takeWindow, contentHash, decodeEntities, docPath, errorMessage, forgetOthers, isTooLarge, isUnchanged, mapPool, pathKey, remember } from "./common.ts";
 
 /** Largest page read; a bigger one is skipped without failing the run. */
 export const WEB_MAX_PAGE_BYTES = 2 * 1024 * 1024;
@@ -64,19 +65,40 @@ function normalize(address: string): URL | null {
 export function webDocPath(url: URL): string | null {
   const parts = url.pathname.split("/").filter(Boolean);
   if (!parts.length || url.pathname.endsWith("/")) parts.push("index");
-  let last = parts.pop()!.replace(/\.(?:x?html?|php|aspx?|jsp)$/i, "") || "index";
-  if (url.search && url.search !== "?") last += `-q${sha256Hex(url.search).slice(0, 8)}`;
-  return docPath([url.host.replace(":", "-"), ...parts, last]);
+  const last = parts.pop()!.replace(/\.(?:x?html?|php|aspx?|jsp)$/i, "") || "index";
+  const path = docPath([url.host.replace(":", "-"), ...parts, last]);
+  return path && url.search ? withSuffix(path, "-q" + sha256Hex(url.search).slice(0, 8)) : path;
+}
+
+function withSuffix(path: string, suffix: string): string {
+  const start = path.lastIndexOf("/") + 1;
+  return path.slice(0, start) + Array.from(path.slice(start)).slice(0, MAX_SEGMENT - suffix.length).join("") + suffix;
 }
 
 /** `<loc>` values of a sitemap (`<url>`) or a sitemap index (`<sitemap>`). */
 export function parseSitemap(xml: string): { index: boolean; locations: string[] } {
-  const index = /<sitemapindex\b/i.test(xml);
   const locations: string[] = [];
-  for (const match of xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi)) {
-    const value = decodeEntities(match[1]!.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim());
-    if (value) locations.push(value);
-  }
+  let entry: string | undefined;
+  let loc: string | undefined;
+  const root = xmlRoot(xml, (name, depth, body) => {
+    if ((name === "url" || name === "sitemap") && depth !== 1) throw new Error("Nested sitemap entry");
+    if (name === "loc" && depth !== 2) throw new Error("Misplaced sitemap location");
+    if (depth === 2 && name === "loc") {
+      const value = body.trim();
+      const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(value);
+      if (loc || (!cdata && value.includes("<"))) throw new Error("Invalid sitemap location");
+      loc = (cdata ? cdata[1]! : decodeEntities(value)).trim();
+      if (!/^https?:\/\//i.test(loc) || /\s/.test(loc) || !normalize(loc)) throw new Error("Invalid sitemap URL");
+    }
+    if (depth === 1) {
+      if (!loc || (entry && name !== entry)) throw new Error("Invalid sitemap entry");
+      entry = name;
+      locations.push(loc);
+      loc = undefined;
+    }
+  });
+  const index = root === "sitemapindex";
+  if ((!index && root !== "urlset") || (entry && entry !== (index ? "sitemap" : "url"))) throw new Error("Invalid sitemap");
   return { index, locations };
 }
 
@@ -124,6 +146,7 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
     log.warn(`web: ${what} not read`, { host: URL.parse(address)?.host ?? "", reason });
   };
 
+  const keyPrefix = `web:${sha256Hex(JSON.stringify([[...source.pages].sort(), source.sitemap ?? "", source.pathPrefix ?? ""])).slice(0, 16)}:`;
   const entered = [...source.pages, ...(source.sitemap ? [source.sitemap] : [])];
   const hosts = new Set(entered.map((address) => normalize(address)?.hostname).filter((host): host is string => Boolean(host)));
   const candidates: URL[] = [];
@@ -162,10 +185,19 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
       // One level deep: entries of a child that is itself an index are not followed.
       const children = root.locations.filter((loc) => hosts.has(normalize(loc)?.hostname ?? ""));
       if (children.length > WEB_MAX_CHILD_SITEMAPS) fail("sitemap index", source.sitemap, `more than ${WEB_MAX_CHILD_SITEMAPS} sitemaps`);
-      for (const child of children.slice(0, WEB_MAX_CHILD_SITEMAPS)) {
+      const mapOffset = children.length > WEB_MAX_CHILD_SITEMAPS ? (ctx.storage.get<number>(keyPrefix + "maps") ?? 0) % children.length : 0;
+      for (const child of children.slice(mapOffset, mapOffset + WEB_MAX_CHILD_SITEMAPS)) {
         if (signal.aborted) break;
         const map = await readSitemap(child);
-        if (map && !map.index) for (const loc of map.locations) add(loc, true);
+        if (map?.index) fail("sitemap", child, "nested index");
+        else if (map) for (const loc of map.locations) add(loc, true);
+      }
+      // Finish a batch of maps before rotating it, so the two caps cannot starve each other.
+      if (children.length > WEB_MAX_CHILD_SITEMAPS) {
+        const pageOffset = ctx.storage.get<number>(keyPrefix + "cursor") ?? 0;
+        if (pageOffset + source.maxPages >= candidates.length) {
+          remember(ctx.storage, keyPrefix + "maps", mapOffset + WEB_MAX_CHILD_SITEMAPS >= children.length ? 0 : mapOffset + WEB_MAX_CHILD_SITEMAPS);
+        }
       }
     } else if (root) {
       for (const loc of root.locations) add(loc, true);
@@ -175,18 +207,24 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
   if (candidates.length > source.maxPages) {
     complete = false;
     log.info("web: more pages than the cap; the rest waits", { pages: candidates.length, cap: source.maxPages });
-    candidates.length = source.maxPages;
   }
 
-  const keyPrefix = `web:${sha256Hex(JSON.stringify([[...source.pages].sort(), source.sitemap ?? "", source.pathPrefix ?? ""])).slice(0, 16)}:`;
   const keyOf = (url: URL) => `${keyPrefix}${sha256Hex(url.href).slice(0, 24)}`;
   const kept = new Set<string>();
   const PAGE_ACCEPT = "text/html, application/xhtml+xml;q=0.9, */*;q=0.5";
 
   type Outcome = PluginKbDocument | { unchanged: string } | "gone" | "skip" | "fail";
-  const outcomes = await mapPool(candidates, PARALLEL, signal, async (url): Promise<Outcome> => {
-    const path = webDocPath(url);
+  // Resolve collisions against the full listing before selecting a window.
+  const counts = new Map<string, number>();
+  for (const url of candidates) {
+    const key = pathKey(webDocPath(url) ?? "");
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const window = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
+  const outcomes = await mapPool(window, PARALLEL, signal, async (url): Promise<Outcome> => {
+    let path = webDocPath(url);
     if (!path) return "skip";
+    if (counts.get(pathKey(path))! > 1) path = withSuffix(path, "-" + sha256Hex(url.href).slice(0, 16));
     const key = keyOf(url);
     kept.add(key);
     const stored = ctx.storage.get<Validators>(key);
@@ -244,13 +282,12 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
   for (const outcome of outcomes) {
     if (!outcome || typeof outcome === "string") continue;
     const path = "unchanged" in outcome ? outcome.unchanged : outcome.path;
-    // Two addresses that end up at one path: the first one wins.
     if (paths.has(pathKey(path))) continue;
     paths.add(pathKey(path));
     if ("unchanged" in outcome || isUnchanged(ctx.previous, outcome)) unchanged.push(path);
     else documents.push(outcome);
   }
-  if (outcomes.length < candidates.length || outcomes.includes(undefined)) complete = false;
+  if (outcomes.length < window.length || outcomes.includes(undefined)) complete = false;
   complete &&= !signal.aborted;
   if (complete) forgetOthers(ctx.storage, keyPrefix, kept);
   log.info("web: source read", { pages: candidates.length, changed: documents.length, unchanged: unchanged.length, complete });

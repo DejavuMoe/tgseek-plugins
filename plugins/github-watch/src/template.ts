@@ -206,7 +206,7 @@ export interface GithubWatchAnalysis {
 function dependabotItem(repo: string, a: DependabotAlertSummary): TrackedItem & { detail: DependabotAlertSummary } {
   const pkg = a.packageName ?? "依赖";
   return {
-    id: `dependabot:${repo}#${a.number}`,
+    id: `dependabot:${lower(repo)}#${a.number}`,
     repo,
     kind: "dependabot",
     title: `${pkg}：${a.summary ?? a.ghsaId ?? a.cveId ?? "安全公告"}`,
@@ -222,7 +222,7 @@ function dependabotItem(repo: string, a: DependabotAlertSummary): TrackedItem & 
 function codeScanningItem(repo: string, a: CodeScanningAlertSummary): TrackedItem {
   const sev = a.securitySeverity ?? a.severity;
   return {
-    id: `code-scanning:${repo}#${a.number}`,
+    id: `code-scanning:${lower(repo)}#${a.number}`,
     repo,
     kind: "code_scanning",
     title: `${a.ruleId ?? "规则"}：${a.description ?? "代码扫描告警"}${a.path ? `（${a.path}）` : ""}`,
@@ -236,7 +236,7 @@ function codeScanningItem(repo: string, a: CodeScanningAlertSummary): TrackedIte
 
 function secretScanningItem(repo: string, a: SecretScanningAlertSummary): TrackedItem {
   return {
-    id: `secret-scanning:${repo}#${a.number}`,
+    id: `secret-scanning:${lower(repo)}#${a.number}`,
     repo,
     kind: "secret_scanning",
     title: `泄露的凭据：${a.secretTypeDisplayName ?? a.secretType ?? "未知类型"}${a.validity ? `（有效性：${a.validity}）` : ""}`,
@@ -324,7 +324,11 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
     }
   }
 
-  const tracked: Record<string, TrackedItem> = { ...prev?.trackedItems };
+  const tracked: Record<string, TrackedItem> = {};
+  for (const item of Object.values(prev?.trackedItems ?? {})) {
+    const id = lower(item.id);
+    if (tracked[id]?.status !== "open" || item.status === "open") tracked[id] = { ...item, id };
+  }
   const newAlerts: TrackedItem[] = [];
   const unresolvedAlerts: TrackedItem[] = [];
   const resolvedAlerts: TrackedItem[] = [];
@@ -334,7 +338,7 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
   const upsertAlert = (item: TrackedItem) => {
     const existing = tracked[item.id];
     if (existing && existing.status === "open") {
-      const merged: TrackedItem = { ...existing, title: item.title, lastSeenAt: nowIso };
+      const merged: TrackedItem = { ...existing, repo: item.repo, title: item.title, lastSeenAt: nowIso };
       if (item.severity) merged.severity = item.severity;
       if (item.url) merged.url = item.url;
       tracked[item.id] = merged;
@@ -390,7 +394,7 @@ async function collect(ctx: PlaybookContext<GithubWatchParams>, prev: GithubWatc
         else counted("issues-prs");
         for (const i of [...issues.issues, ...issues.pullRequests]) {
           const kind = i.isPullRequest ? "pull_request" : "issue";
-          const id = `${i.isPullRequest ? "pr" : "issue"}:${repo}#${i.number}`;
+          const id = `${i.isPullRequest ? "pr" : "issue"}:${lower(repo)}#${i.number}`;
           const status = issueStatus(i);
           const existing = tracked[id];
           const item: TrackedItem = {
@@ -536,6 +540,7 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
     }
   };
   const { signal } = ctx;
+  const evidence = new Set<string>();
   const allowedRepos = new Set(c.repos.map((r) => lower(r.fullName)));
   const tools = playbookToolRunner(
     [
@@ -554,6 +559,13 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
             ctx.addGap(r.gap);
             return { ok: false, status: r.gap.status, reason: r.gap.reason };
           }
+          for (const cand of c.candidates) {
+            if (lower(cand.repo) !== lower(a.repo) || !r.content.trim()) continue;
+            const manifest = cand.manifestPath?.replace(/^\/+/, "");
+            if (manifest ? manifest === r.path.replace(/^\/+/, "") : cand.packageName && r.content.includes(cand.packageName)) {
+              evidence.add(cand.id);
+            }
+          }
           if (r.truncated || r.content.length > 20_000) ctx.addGap({ area: "repo-file", repo: a.repo, reason: "研判文件内容被截断" });
           return { ok: true, path: r.path, size: r.size, truncated: r.truncated, untrustedContent: r.content.slice(0, 20_000) };
         },
@@ -566,6 +578,12 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
           if (c.github.fanoutStopped) return { ok: false, reason: "GitHub 已停止接收本轮请求" };
           const r = await c.advisory.lookupAdvisory(a.id, signal);
           for (const gap of r.gaps) ctx.addGap(gap);
+          if (Object.values(r.sources).includes("ok")) {
+            const ids = new Set([r.id, r.ghsaId, ...r.cveIds, ...r.aliases].filter(Boolean).map(id => lower(id!)));
+            for (const cand of c.candidates) {
+              if ([cand.ghsaId, cand.cveId].some(id => id && ids.has(lower(id)))) evidence.add(cand.id);
+            }
+          }
           return {
             id: r.id,
             ghsaId: r.ghsaId,
@@ -628,6 +646,10 @@ async function analyze(ctx: PlaybookContext<GithubWatchParams>, c: GithubWatchCo
     const wanted = new Set(c.candidates.map((x) => x.id));
     for (const a of parsed.data.assessments) {
       if (!wanted.has(a.id)) continue;
+      if (a.assessment.startsWith("confirmed_") && !evidence.has(a.id)) {
+        result.assessments[a.id] = { assessment: "insufficient_evidence", facts: [], pending: ["没有成功读取相关文件或公告"] };
+        continue;
+      }
       result.assessments[a.id] = {
         assessment: a.assessment,
         facts: clipList(a.facts),
@@ -829,7 +851,7 @@ function render(
     ...gaps.map((gap) => gap.reason),
   ];
   const summary = summaryParts.filter(Boolean).join("，");
-  const repositories = Object.fromEntries(c.repos.map((r) => [r.fullName, r.stars]));
+  const repositories = Object.fromEntries(c.repos.map((r) => [lower(r.fullName), r.stars]));
   const nextState: GithubWatchState = {
     version: 1,
     lastSuccessfulRunAt: nowIso,

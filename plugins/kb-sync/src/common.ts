@@ -13,7 +13,16 @@ import { sha256Hex, type PluginKbDocument, type PluginStorage } from "@tgseek/sd
 /** Levels the core keeps below the source folder. */
 export const MAX_PATH_DEPTH = 6;
 /** Characters per segment; six of them stay below the core's 400-character limit. */
-const MAX_SEGMENT = 60;
+export const MAX_SEGMENT = 60;
+
+/** A capped run is always partial. Remember just the next inventory offset. */
+export function takeWindow<T>(items: T[], cap: number, storage: PluginStorage, key: string): T[] {
+  if (items.length <= cap) return items;
+  const start = (storage.get<number>(key) ?? 0) % items.length;
+  const window = items.slice(start, start + cap);
+  remember(storage, key, (start + window.length) % items.length);
+  return window;
+}
 
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

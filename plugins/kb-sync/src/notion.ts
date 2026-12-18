@@ -242,6 +242,7 @@ interface ClientOptions {
 
 class NotionClient {
   private nextAt = 0;
+  private readonly deadline = Date.now() + 10 * 60_000;
   requests = 0;
 
   constructor(
@@ -255,6 +256,7 @@ class NotionClient {
     for (let attempt = 0; ; attempt++) {
       if (this.requests >= (this.options.maxRequests ?? NOTION_MAX_REQUESTS)) throw new BudgetError("request budget of this run used up");
       const wait = this.nextAt - Date.now();
+      if (Math.max(Date.now(), this.nextAt) >= this.deadline) throw new BudgetError("run deadline reached");
       if (wait > 0) await sleep(wait, this.signal);
       this.nextAt = Date.now() + (this.options.minIntervalMs ?? MIN_INTERVAL_MS);
       this.requests++;
@@ -265,10 +267,13 @@ class NotionClient {
       });
       if (res.ok && res.data !== null) return res.data;
       if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
-        const after = Number(res.headers.get("retry-after"));
-        await sleep(Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt, 30_000), this.signal);
+        const after = res.headers.get("retry-after")?.trim() ?? "";
+        const delay = /^\d+$/.test(after) ? Number(after) * 1000
+          : /GMT$/i.test(after) ? Date.parse(after) - Date.now() : NaN;
+        this.nextAt = Math.max(this.nextAt, Date.now() + (Number.isNaN(delay) ? 1000 * 2 ** attempt : delay));
         continue;
       }
+      if (res.status === 429) throw new BudgetError("Notion retry budget used up");
       throw new NotionError(`Notion returned HTTP ${res.status}`, res.status);
     }
   }
@@ -277,17 +282,27 @@ class NotionClient {
   async children(id: string, nesting = 0): Promise<NotionBlock[]> {
     const blocks: NotionBlock[] = [];
     let cursor: string | null = null;
+    const cursors = new Set<string>();
     do {
       const query: string = cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : "";
       const page = await this.get<{ results?: unknown; has_more?: unknown; next_cursor?: unknown }>(`/blocks/${encodeURIComponent(id)}/children?page_size=100${query}`);
-      for (const raw of Array.isArray(page.results) ? page.results : []) {
-        if (raw && typeof raw === "object" && typeof (raw as NotionBlock).id === "string" && typeof (raw as NotionBlock).type === "string") blocks.push(raw as NotionBlock);
+      if (!Array.isArray(page.results) || (page.has_more !== undefined && typeof page.has_more !== "boolean")) {
+        throw new Error("Invalid Notion block list");
+      }
+      for (const raw of page.results) {
+        if (!raw || typeof raw.id !== "string" || !raw.id || typeof raw.type !== "string" || !raw.type) throw new Error("Invalid Notion block");
+        blocks.push(raw);
       }
       cursor = page.has_more === true && typeof page.next_cursor === "string" ? page.next_cursor : null;
+      if (page.has_more === true) {
+        if (!cursor?.trim() || cursors.has(cursor)) throw new Error("Missing or repeated Notion cursor");
+        cursors.add(cursor);
+      }
     } while (cursor);
     for (const block of blocks) {
       // A child page or database is its own document (or none); its content is not part of this page.
-      if (block.has_children !== true || block.type === "child_page" || block.type === "child_database" || nesting >= MAX_BLOCK_NESTING) continue;
+      if (block.has_children !== true || block.type === "child_page" || block.type === "child_database") continue;
+      if (nesting >= MAX_BLOCK_NESTING) throw new Error("Nested blocks exceed the read limit");
       block.children = await this.children(block.id, nesting + 1);
     }
     return blocks;
@@ -327,29 +342,43 @@ async function fetchNotion(source: NotionSource, ctx: PluginKbFetchContext, opti
   const unchanged: string[] = [];
   const visited = new Set<string>();
   const queue = roots.map((id) => ({ id, depth: 0 }));
-  let complete = true;
+  const cursorKey = keyPrefix + "cursor";
+  const offset = storage.get<number>(cursorKey) ?? 0;
+  // Replay earlier edges from the cache. Only a fresh, uncapped traversal can authorize removals.
+  let complete = offset === 0;
+  let count = 0;
+  let resume = 0;
 
   while (queue.length) {
     if (signal.aborted) {
       complete = false;
       break;
     }
-    if (visited.size >= source.maxPages) {
+    const { id, depth } = queue.shift()!;
+    if (visited.has(id)) continue;
+    if (count >= source.maxPages) {
       complete = false;
+      resume = visited.size;
       log.info("notion: more pages than the cap; the rest waits", { cap: source.maxPages });
       break;
     }
-    const { id, depth } = queue.shift()!;
-    if (visited.has(id)) continue;
     visited.add(id);
     const key = `${keyPrefix}${id}`;
+    const stored = storage.get<Stored>(key);
+    const enqueue = (children: string[]) => {
+      if (depth < source.maxDepth) for (const child of children) if (!visited.has(child)) queue.push({ id: child, depth: depth + 1 });
+    };
+    if (visited.size <= offset) {
+      enqueue(stored?.children ?? []);
+      continue;
+    }
+    count++;
     try {
       const page = await client.get<{ url?: unknown; last_edited_time?: unknown; archived?: unknown; in_trash?: unknown; properties?: unknown }>(`/pages/${dashed(id)}`);
       // A page in the trash is gone from the source.
       if (page.archived === true || page.in_trash === true) continue;
       kept.add(key);
       const edited = typeof page.last_edited_time === "string" ? page.last_edited_time : "";
-      const stored = storage.get<Stored>(key);
       let children: string[];
       if (stored && edited && stored.edited === edited && stored.readAt - Date.parse(edited) >= 60_000 && ctx.previous.get(id) === stored.hash) {
         unchanged.push(id);
@@ -369,11 +398,12 @@ async function fetchNotion(source: NotionSource, ctx: PluginKbFetchContext, opti
         children = [...new Set(rendered.childPages.map((child) => child.id))];
         remember(storage, key, { edited, readAt: Date.now(), hash: contentHash(doc.content), children } satisfies Stored);
       }
-      if (depth < source.maxDepth) for (const child of children) if (!visited.has(child)) queue.push({ id: child, depth: depth + 1 });
+      enqueue(children);
     } catch (err) {
       complete = false;
       if (err instanceof BudgetError) {
-        log.warn("notion: request budget of this run used up; the rest waits", { requests: client.requests });
+        resume = visited.size - 1;
+        log.warn(`notion: ${err.message}; the rest waits`, { requests: client.requests });
         break;
       }
       if (signal.aborted) break;
@@ -386,6 +416,8 @@ async function fetchNotion(source: NotionSource, ctx: PluginKbFetchContext, opti
     }
   }
 
+  if (resume) remember(storage, cursorKey, resume);
+  else if (offset) storage.delete(cursorKey);
   if (complete) forgetOthers(storage, keyPrefix, kept);
   log.info("notion: source read", { pages: visited.size, requests: client.requests, changed: documents.length, unchanged: unchanged.length, complete });
   return { documents, unchanged, complete };

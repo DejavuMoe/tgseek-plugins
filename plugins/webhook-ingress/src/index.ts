@@ -7,6 +7,15 @@ const ENDPOINTS_KEY = "endpoints";
 const RECENT_KEY = "recent";
 const DEDUP_KEY = "dedup";
 const MAX_ENDPOINTS = 50;
+const STORAGE_BUDGET = 56_000;
+
+interface Receipt {
+  expires: number;
+  attempt: string;
+  pending: boolean;
+  goal: boolean;
+  notify: boolean;
+}
 
 export type WebhookAuthMode = "bearer" | "hmac-sha256";
 export type WebhookDispatchMode = "notify" | "goal" | "both";
@@ -52,12 +61,12 @@ function safeEqualText(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function verifyRequest(req: Request, url: URL, rawBody: string, endpoint: WebhookEndpoint): boolean {
+function verifyRequest(req: Request, url: URL, rawBody: Uint8Array, endpoint: WebhookEndpoint): boolean {
   if (endpoint.authMode === "hmac-sha256") {
     const sigHeader = req.headers.get("x-hub-signature-256") ?? req.headers.get("x-webhook-signature") ?? "";
     const provided = sigHeader.trim().replace(/^sha256=/i, "").toLowerCase();
     if (!provided || !/^[a-f0-9]{64}$/.test(provided)) return false;
-    const expected = createHmac("sha256", endpoint.secret).update(rawBody, "utf8").digest("hex");
+    const expected = createHmac("sha256", endpoint.secret).update(rawBody).digest("hex");
     return safeEqualText(provided, expected);
   }
 
@@ -87,7 +96,7 @@ export default definePlugin({
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
   names: { "zh-CN": "Webhook 接收器" },
   descriptions: { "zh-CN": "接收外部监控服务或脚本发来的 Webhook，通过身份验证后唤醒长期目标或向会话推送通知。" },
-  version: "1.0.3",
+  version: "1.0.4",
   risk: "standard",
   category: "utility",
   permissions: {
@@ -105,30 +114,52 @@ export default definePlugin({
     };
 
     const appendRecent = (record: WebhookDeliveryRecord): void => {
-      const list = api.storage.get<WebhookDeliveryRecord[]>(RECENT_KEY) ?? [];
-      list.unshift(record);
-      api.storage.set(RECENT_KEY, list.slice(0, api.config.maxRecentLogs));
-    };
-
-    const checkAndRecordDedup = (endpointId: string, bodyHash: string, windowSec: number): boolean => {
-      if (windowSec <= 0) return false;
-      const now = Date.now();
-      const map = api.storage.get<Record<string, { hash: string; at: number }>>(DEDUP_KEY) ?? {};
-      const prev = map[endpointId];
-      if (prev && prev.hash === bodyHash && now - prev.at < windowSec * 1000) {
-        return true;
+      try {
+        const list = [record, ...(api.storage.get<WebhookDeliveryRecord[]>(RECENT_KEY) ?? [])].slice(0, api.config.maxRecentLogs);
+        let size = 2;
+        const end = list.findIndex(item => (size += Buffer.byteLength(JSON.stringify(item)) + 1) > STORAGE_BUDGET);
+        api.storage.set(RECENT_KEY, end < 0 ? list : list.slice(0, end));
+      } catch {
+        api.log.warn("Could not save webhook history");
       }
-      map[endpointId] = { hash: bodyHash, at: now };
-      api.storage.set(DEDUP_KEY, map);
-      return false;
     };
 
-    /** A delivery that failed is forgotten, so the sender's retry is not taken for a duplicate. */
-    const forgetDedup = (endpointId: string, bodyHash: string): void => {
-      const map = api.storage.get<Record<string, { hash: string; at: number }>>(DEDUP_KEY) ?? {};
-      if (map[endpointId]?.hash !== bodyHash) return;
-      delete map[endpointId];
+    // Prune legacy single-hash slots, expired attempts and removed endpoints together.
+    const receipts = (clear?: string) => {
+      const map = api.storage.get<Record<string, Receipt>>(DEDUP_KEY) ?? {};
+      const endpoints = loadEndpoints();
+      const now = Date.now();
+      for (const [key, value] of Object.entries(map)) {
+        const id = key.split(":")[0]!;
+        if (id === clear || !Object.hasOwn(endpoints, id) || !(value.expires > now)) delete map[key];
+      }
+      return map;
+    };
+
+    // A pending attempt owns its receipt. A late completion cannot overwrite a replacement.
+    const reserve = (key: string, windowSec: number) => {
+      const map = receipts();
+      const prev = map[key];
+      if (prev?.pending) return null;
+      const receipt: Receipt = {
+        attempt: randomBytes(12).toString("hex"),
+        expires: prev?.expires ?? Date.now() + (windowSec || 60) * 1000,
+        pending: true,
+        goal: prev?.goal ?? false,
+        notify: prev?.notify ?? false,
+      };
+      delete map[key];
+      map[key] = receipt;
+      let bytes = Buffer.byteLength(JSON.stringify(map));
+      for (const [oldest, value] of Object.entries(map)) {
+        if (bytes <= STORAGE_BUDGET) break;
+        if (value.pending) continue;
+        bytes -= Buffer.byteLength(JSON.stringify({ [oldest]: value })) - 1;
+        delete map[oldest];
+      }
+      if (bytes > STORAGE_BUDGET) return null;
       api.storage.set(DEDUP_KEY, map);
+      return receipt;
     };
 
     // ---- inbound HTTP handler: /webhooks/plugin/webhook-ingress/<endpointId> ----
@@ -140,12 +171,12 @@ export default definePlugin({
         return Response.json({ error: "Unknown webhook endpoint" }, { status: 404 });
       }
       const endpoints = loadEndpoints();
-      const endpoint = endpoints[endpointId];
+      const endpoint = Object.hasOwn(endpoints, endpointId) ? endpoints[endpointId] : undefined;
       if (!endpoint) {
         return Response.json({ error: "Unknown webhook endpoint" }, { status: 404 });
       }
 
-      const rawBody = req.method === "GET" ? "" : await req.text();
+      const rawBody = new Uint8Array(await req.arrayBuffer());
       if (!verifyRequest(req, url, rawBody, endpoint)) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
@@ -159,23 +190,33 @@ export default definePlugin({
         });
       }
 
-      const bodyHash = sha256Hex(rawBody);
-      const deduplicated = checkAndRecordDedup(endpoint.id, bodyHash, endpoint.dedupWindowSec);
-      const formatted = formatWebhookPayload(rawBody, req.headers.get("content-type") ?? "", endpoint.title);
-
+      if (loadEndpoints()[endpointId]?.secret !== endpoint.secret) return Response.json({ error: "Endpoint changed" }, { status: 409 });
+      const formatted = formatWebhookPayload(new TextDecoder().decode(rawBody), req.headers.get("content-type") ?? "", endpoint.title);
+      const key = `${endpointId}:${sha256Hex(rawBody)}`;
+      const receipt = reserve(key, endpoint.dedupWindowSec);
+      if (!receipt) return Response.json({ error: "Delivery busy" }, { status: 503 });
+      const goal = endpoint.mode !== "notify" && !receipt.goal;
+      const notify = endpoint.mode !== "goal" && !receipt.notify;
+      const deduplicated = !goal && !notify;
       let goalsWoken = 0;
       let notified = false;
-      if (!deduplicated) {
-        if ((endpoint.mode === "goal" || endpoint.mode === "both") && endpoint.webhookTag) {
+      try {
+        if (goal && endpoint.webhookTag) {
           goalsWoken = api.goals.emitWebhook(endpoint.webhookTag, formatted.goalContext);
+          receipt.goal = true;
         }
-        if ((endpoint.mode === "notify" || endpoint.mode === "both") && endpoint.scopeKey) {
-          try {
-            notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
-          } catch (err) {
-            forgetDedup(endpoint.id, bodyHash);
-            throw err;
-          }
+        if (notify && endpoint.scopeKey) {
+          notified = await api.notify.sendMarkdown(endpoint.scopeKey, formatted.markdown);
+          receipt.notify = notified;
+        }
+      } finally {
+        const map = receipts();
+        if (map[key]?.attempt === receipt.attempt) {
+          const partial = endpoint.mode === "both" && receipt.goal && !receipt.notify;
+          const ttl = partial ? endpoint.dedupWindowSec || 60 : endpoint.dedupWindowSec;
+          if (!ttl || (!receipt.goal && !receipt.notify)) delete map[key];
+          else map[key] = { ...receipt, pending: false, expires: deduplicated ? receipt.expires : Date.now() + ttl * 1000 };
+          api.storage.set(DEDUP_KEY, map);
         }
       }
 
@@ -188,6 +229,8 @@ export default definePlugin({
         deduplicated,
         preview: formatted.preview,
       });
+
+      if (notify && !notified) return Response.json({ error: "Notification unavailable" }, { status: 503 });
 
       api.log.info("webhook processed", {
         endpointId: endpoint.id,
@@ -214,10 +257,10 @@ export default definePlugin({
       schema: z.object({
         id: z.string().regex(ENDPOINT_ID_RE, "id must be 2-48 lowercase letters, digits, '-' or '_'"),
         title: z.string().trim().min(1).max(100).optional(),
-        mode: z.enum(["notify", "goal", "both"]).default("both"),
+        mode: z.enum(["notify", "goal", "both"]).optional(),
         webhookTag: z.string().trim().min(1).max(120).optional(),
         scopeKey: z.string().trim().min(1).max(200).optional(),
-        authMode: z.enum(["bearer", "hmac-sha256"]).default("bearer"),
+        authMode: z.enum(["bearer", "hmac-sha256"]).optional(),
         dedupWindowSec: z.number().int().min(0).max(86_400).optional(),
         rotateSecret: z.boolean().optional(),
       }),
@@ -225,12 +268,12 @@ export default definePlugin({
       async execute(args, ctx) {
         requireOwner(ctx);
         const endpoints = loadEndpoints();
-        const existing = endpoints[args.id];
+        const existing = Object.hasOwn(endpoints, args.id) ? endpoints[args.id] : undefined;
         if (!existing && Object.keys(endpoints).length >= MAX_ENDPOINTS) {
           throw new PluginToolError(`At most ${MAX_ENDPOINTS} inbound webhook endpoints can be created.`);
         }
 
-        const mode = args.mode;
+        const mode = args.mode ?? existing?.mode ?? "both";
         const scopeKey = mode === "goal" ? undefined : (args.scopeKey ?? existing?.scopeKey ?? ctx.chat.scopeKey);
         const webhookTag = mode === "notify" ? undefined : (args.webhookTag ?? existing?.webhookTag ?? args.id);
         const secret = (!existing || args.rotateSecret) ? randomBytes(24).toString("hex") : existing.secret;
@@ -239,13 +282,14 @@ export default definePlugin({
           id: args.id,
           title: args.title ?? existing?.title ?? args.id,
           secret,
-          authMode: args.authMode,
+          authMode: args.authMode ?? existing?.authMode ?? "bearer",
           mode,
           ...(scopeKey ? { scopeKey } : {}),
           ...(webhookTag ? { webhookTag } : {}),
           dedupWindowSec: args.dedupWindowSec ?? existing?.dedupWindowSec ?? api.config.defaultDedupSec,
           createdAt: existing?.createdAt ?? Date.now(),
         };
+        if (!existing) api.storage.set(DEDUP_KEY, receipts(args.id));
         endpoints[args.id] = next;
         saveEndpoints(endpoints);
 
@@ -303,7 +347,8 @@ export default definePlugin({
       async execute({ id }, ctx) {
         requireOwner(ctx);
         const endpoints = loadEndpoints();
-        if (!endpoints[id]) return { deleted: false, id };
+        if (!Object.hasOwn(endpoints, id)) return { deleted: false, id };
+        api.storage.set(DEDUP_KEY, receipts(id));
         delete endpoints[id];
         saveEndpoints(endpoints);
         return { deleted: true, id };

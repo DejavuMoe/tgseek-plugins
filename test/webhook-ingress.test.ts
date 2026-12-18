@@ -9,7 +9,7 @@ function createHarness(config: Record<string, unknown> = {}) {
   const tools = new Map<string, any>();
   let webhookHandler: ((req: Request) => Response | Promise<Response>) | undefined;
   const sentMarkdown: Array<{ scopeKey: string; markdown: string }> = [];
-  const failing = { next: false, started: Promise.withResolvers<void>(), wait: Promise.resolve() };
+  const failing = { disabled: false, history: false, next: false, started: Promise.withResolvers<void>(), wait: Promise.resolve() };
   const emittedGoals: Array<{ tag: string; context: string }> = [];
 
   const parsedConfig = plugin.configSchema!.parse(config);
@@ -20,7 +20,7 @@ function createHarness(config: Record<string, unknown> = {}) {
     log: { debug() {}, info() {}, warn() {}, error() {} },
     storage: {
       get: <T>(k: string) => kv.get(k) as T | undefined,
-      set: (k: string, v: unknown) => { kv.set(k, structuredClone(v)); },
+      set: (k: string, v: unknown) => { if (k === "recent" && failing.history) throw Error("quota"); kv.set(k, structuredClone(v)); },
       delete: (k: string) => kv.delete(k),
       keys: (prefix = "") => [...kv.keys()].filter((k) => k.startsWith(prefix)).sort(),
     },
@@ -29,6 +29,7 @@ function createHarness(config: Record<string, unknown> = {}) {
     webhookPath: "/webhooks/plugin/webhook-ingress",
     notify: {
       async sendMarkdown(scopeKey: string, markdown: string) {
+        if (failing.disabled) return false;
         if (failing.next) {
           failing.next = false;
           failing.started.resolve();
@@ -77,7 +78,7 @@ function createHarness(config: Record<string, unknown> = {}) {
     http: {} as any,
   };
 
-  return { tools, webhookHandler: () => webhookHandler!, sentMarkdown, emittedGoals, ownerCtx, failing };
+  return { kv, tools, webhookHandler: () => webhookHandler!, sentMarkdown, emittedGoals, ownerCtx, failing };
 }
 
 describe("webhook-ingress plugin", () => {
@@ -242,4 +243,82 @@ describe("webhook-ingress plugin", () => {
     expect(emittedGoals).toHaveLength(1);
     expect(sentMarkdown).toHaveLength(0);
   });
+});
+
+async function endpoint(options: Record<string, unknown> = {}) {
+  const h = createHarness({ maxRecentLogs: 100 });
+  const create = h.tools.get("webhook_create");
+  const update = (args: Record<string, unknown>) => create.execute(create.schema.parse({ id: "test", ...args }), h.ownerCtx);
+  const { secret } = await update(options);
+  const post = (body: string, token = secret) => h.webhookHandler()(new Request("https://x.test/webhooks/plugin/webhook-ingress/test", {
+    method: "POST", body: Buffer.from(body), headers: { authorization: "Bearer " + token,
+      "x-hub-signature-256": createHmac("sha256", token).update(body).digest("hex") },
+  }));
+  return { ...h, post, update };
+}
+
+test("OP-04 retry only the failed notification", async () => {
+  const h = await endpoint();
+  h.failing.disabled = true;
+  expect((await h.post("x")).status).toBe(503);
+  h.failing.disabled = false;
+  expect(await (await h.post("x")).json()).toMatchObject({ notified: true, deduplicated: false });
+  expect(h.emittedGoals).toHaveLength(1);
+});
+
+test("OP-05 bounded UTF-8 history is best effort", async () => {
+  const h = await endpoint();
+  for (let i = 0; i < 100; i++) {
+    const text = "文".repeat(500);
+    await h.post(JSON.stringify({ title: text, status: text, message: text + i }));
+  }
+  expect(Buffer.byteLength(JSON.stringify(h.kv.get("recent")))).toBeLessThan(60000);
+  h.failing.history = true;
+  expect((await h.post("next")).ok).toBe(true);
+});
+
+test("OP-20 recreated endpoint has independent receipts", async () => {
+  const h = await endpoint();
+  await h.post("x");
+  await h.tools.get("webhook_delete").execute({ id: "test" }, h.ownerCtx);
+  const next = await h.update({});
+  expect(await (await h.post("x", next.secret)).json()).toMatchObject({ notified: true });
+});
+
+test("OP-21 title update preserves transport", async () => {
+  const h = await endpoint({ mode: "goal", authMode: "hmac-sha256" });
+  expect(await h.update({ title: "new" })).toMatchObject({ mode: "goal", authMode: "hmac-sha256" });
+});
+
+test("OP-22 signed BOM bytes survive authentication", async () => {
+  const h = await endpoint({ authMode: "hmac-sha256" });
+  expect((await h.post("\uFEFFhello")).status).toBe(200);
+});
+
+test("OP-52 A B A is deduplicated within the window", async () => {
+  const h = await endpoint();
+  for (const body of ["a", "b", "a"]) await h.post(body);
+  expect(h.sentMarkdown).toHaveLength(2);
+});
+
+test("OP-20/52 late failure cannot erase a recreated endpoint's identical delivery", async () => {
+  const h = await endpoint();
+  const gate = Promise.withResolvers<void>();
+  h.failing.next = true;
+  h.failing.wait = gate.promise;
+  const old = h.post("same");
+  await h.failing.started.promise;
+  await h.tools.get("webhook_delete").execute({ id: "test" }, h.ownerCtx);
+  const { secret } = await h.update({});
+  expect((await h.post("same", secret)).ok).toBe(true);
+  gate.resolve();
+  await expect(old).rejects.toThrow("channel not connected");
+  expect(await (await h.post("same", secret)).json()).toMatchObject({ deduplicated: true });
+});
+
+test("OP-52 receipts stay below the value limit under many distinct deliveries", async () => {
+  const h = await endpoint({ mode: "goal" });
+  for (let i = 0; i < 400; i++) expect((await h.post(String(i))).ok).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(h.kv.get("dedup")))).toBeLessThan(60000);
+  expect(await (await h.post("399")).json()).toMatchObject({ deduplicated: true });
 });
