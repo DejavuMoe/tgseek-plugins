@@ -125,6 +125,17 @@ describe("manifest schema (SDK 2.2 permission entries, as the core accepts them)
     ...base, risk, permissions: { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [], ...permissions },
   });
 
+  test("localized names or descriptions require core 0.6.9 or later", () => {
+    expect(validateManifestV2(withPermissions({}))).toEqual([]);
+    for (const key of ["names", "descriptions"]) {
+      const sample = { ...withPermissions({}), [key]: { "zh-CN": "示例" } };
+      expect(validateManifestV2({ ...sample, minCoreVersion: "0.6.8" })).toContain("localized text requires minCoreVersion >= 0.6.9");
+      for (const minCoreVersion of ["0.6.9", "0.6.10", "0.7.0", "1.0.0"]) {
+        expect(validateManifestV2({ ...sample, minCoreVersion })).toEqual([]);
+      }
+    }
+  });
+
   test("localized text accepts only SDK 2.3 languages and trimmed lengths", () => {
     const sample = { ...withPermissions({}), minCoreVersion: "0.6.9" };
     for (const [key, max] of [["names", 80], ["descriptions", 500]] as const) {
@@ -258,7 +269,7 @@ for (const id of ids) {
       expect(manifest.id).toBe(id);
       expect(id).toMatch(/^[a-z][a-z0-9-]{1,31}$/); // core PLUGIN_ID_RE
       expect(manifest.kind).toBe("plugin");
-      expect(manifest.minCoreVersion).toBe("0.6.9");
+      expect(Bun.semver.order(manifest.minCoreVersion, "0.6.9")).toBeGreaterThanOrEqual(0);
       expect(manifest.names?.["zh-CN"]).toMatch(/^[^·]+$/);
       expect(manifest.descriptions?.["zh-CN"]).toMatch(/^[^·]+$/);
     });

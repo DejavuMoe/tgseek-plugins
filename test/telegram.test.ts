@@ -966,7 +966,7 @@ describe("channel tools", () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
     expect(item.version).toBe("2.7.1");
-    expect(item.minCoreVersion).toBe("0.6.9");
+    expect(Bun.semver.order(item.minCoreVersion, "0.6.9")).toBeGreaterThanOrEqual(0);
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
     mod.default.setup({ channel: (d: unknown) => drivers.push(d) });

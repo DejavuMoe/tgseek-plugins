@@ -137,7 +137,12 @@ export function validateManifestV2(manifest: unknown): string[] {
   if (typeof manifest.id !== "string" || !isValidPluginId(manifest.id)) errors.push("id must match /^[a-z][a-z0-9-]{1,31}$/ and not be a reserved id");
   oneOf("kind", KINDS);
   for (const key of ["version", "minCoreVersion"]) {
-    if (typeof manifest[key] !== "string" || !SEMVER_RE.test(manifest[key] as string)) errors.push(`${key} must be a MAJOR.MINOR.PATCH version`);
+    const version = manifest[key];
+    if (typeof version !== "string" || !SEMVER_RE.test(version)) {
+      errors.push(`${key} must be a MAJOR.MINOR.PATCH version`);
+    } else if (key === "minCoreVersion" && (manifest.names !== undefined || manifest.descriptions !== undefined) && Bun.semver.order(version, "0.6.9") < 0) {
+      errors.push("localized text requires minCoreVersion >= 0.6.9");
+    }
   }
   oneOf("risk", RISKS);
   oneOf("category", CATEGORIES);

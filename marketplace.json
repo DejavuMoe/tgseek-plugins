@@ -153,7 +153,7 @@
         "zh-CN": "Slack 通道"
       },
       "descriptions": {
-        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和消息串。"
+        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和话题。"
       },
       "permissions": {
         "channel": [
@@ -177,9 +177,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "3c60c48d1167686e09533988b61986b7e2ac53a0d51ac2dd75f6d058d1fbf291",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/52eed66fab80a6f01ca7590fe9edfaa61ccfde6016532305e783fb9b588ccfe2.mjs",
-      "bundleSha256": "52eed66fab80a6f01ca7590fe9edfaa61ccfde6016532305e783fb9b588ccfe2"
+      "sha256": "8e7242deb542428637fcd8cf38dc32eaa32fe7dbc2cac5cdeced87dc468eb485",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/5372bfebfc814909f7f911665648cabdbf0cb83a109d93820d21d142036789ae.mjs",
+      "bundleSha256": "5372bfebfc814909f7f911665648cabdbf0cb83a109d93820d21d142036789ae"
     },
     {
       "id": "channel-telegram",
@@ -403,7 +403,7 @@
         "zh-CN": "JSON 接口监控"
       },
       "descriptions": {
-        "zh-CN": "定时读取 HTTP 接口的 JSON 数据，报告新增、变更和删除的条目。可使用密钥库中的只读令牌。"
+        "zh-CN": "定时读取 HTTP 接口的 JSON 数据，报告新增、变更和删除的条目。可使用凭据保险箱中的只读令牌。"
       },
       "permissions": {
         "channel": [],
@@ -420,9 +420,9 @@
         ]
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/http-json-watch/plugin.json",
-      "sha256": "a83e834141adc3838ed1787e1a20b11d895efb465a7c758879eb6db6efcc2a2b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/http-json-watch/24639e3a3b626c707bdd5c326ecb9582b8e92b1c31c4009ffb553f28abef6281.mjs",
-      "bundleSha256": "24639e3a3b626c707bdd5c326ecb9582b8e92b1c31c4009ffb553f28abef6281"
+      "sha256": "d1002dff8bb83a5f9a62f51961859194f47eaa9932a7b8573d87768af1200b79",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/http-json-watch/fcab56a20f999be91518e2aaeeeeee2bda167f90a5d9d81bf93f07355d5f4bd0.mjs",
+      "bundleSha256": "fcab56a20f999be91518e2aaeeeeee2bda167f90a5d9d81bf93f07355d5f4bd0"
     },
     {
       "id": "kb-sync",
