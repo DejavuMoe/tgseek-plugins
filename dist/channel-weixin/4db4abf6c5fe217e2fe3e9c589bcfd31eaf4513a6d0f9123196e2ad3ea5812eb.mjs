@@ -188,7 +188,7 @@ function randomUin() {
 }
 
 // plugins/channel-weixin/src/ilink.ts
-var CHANNEL_VERSION = "2.1.0";
+var CHANNEL_VERSION = "2.1.1";
 function encodeClientVersion(version) {
   const [major = 0, minor = 0, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10) || 0);
   return (major & 255) << 16 | (minor & 255) << 8 | patch & 255;
@@ -400,6 +400,8 @@ function itemTypeOf(media) {
 function textOf(msg) {
   const parts = [];
   for (const item of msg.item_list ?? []) {
+    if (!item || typeof item !== "object")
+      continue;
     if (item.text_item?.text)
       parts.push(item.text_item.text);
     else if (item.voice_item?.text)
@@ -567,6 +569,8 @@ function createWeixinInstance(ctx, deps = {}) {
   function attachmentsOf(msg) {
     const out = [];
     for (const item of msg.item_list ?? []) {
+      if (!item || typeof item !== "object")
+        continue;
       let attachment;
       if (item.voice_item) {
         const ms = item.voice_item.playtime;
@@ -674,7 +678,7 @@ function createWeixinInstance(ctx, deps = {}) {
     }
     const body = textOf(msg);
     const images = (msg.item_list ?? []).flatMap((item) => {
-      const image = item.image_item ? imageOf(item.image_item) : undefined;
+      const image = item?.image_item ? imageOf(item.image_item) : undefined;
       return image ? [image] : [];
     });
     const attachments = attachmentsOf(msg);
@@ -779,13 +783,22 @@ function createWeixinInstance(ctx, deps = {}) {
       const timeout = AbortSignal.timeout(nextTimeoutMs + POLL_SLACK_MS);
       try {
         const res = await client.post("/ilink/bot/getupdates", { get_updates_buf: cursor }, AbortSignal.any([signal, timeout]));
+        signal.throwIfAborted();
+        const nextCursor = res.get_updates_buf;
+        const advanced = typeof nextCursor === "string" && nextCursor !== cursor;
+        if (advanced) {
+          ctx.storage.set("cursor", nextCursor);
+          cursor = nextCursor;
+        }
         for (const msg of res.msgs ?? []) {
           signal.throwIfAborted();
-          await handleMessage(msg);
-        }
-        if (typeof res.get_updates_buf === "string" && res.get_updates_buf !== cursor) {
-          ctx.storage.set("cursor", res.get_updates_buf);
-          cursor = res.get_updates_buf;
+          try {
+            await handleMessage(msg);
+          } catch (err) {
+            if (!advanced)
+              throw err;
+            ctx.log.warn("WeChat inbound message could not be handled");
+          }
         }
         const asked = res.longpolling_timeout_ms;
         if (typeof asked === "number" && Number.isFinite(asked) && asked > 0)
@@ -975,7 +988,7 @@ var src_default = definePlugin({
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
   names: { "zh-CN": "\u4E2A\u4EBA\u5FAE\u4FE1\u901A\u9053" },
   descriptions: { "zh-CN": "\u5728\u63A7\u5236\u53F0\u626B\u7801\u7ED1\u5B9A\u4E2A\u4EBA\u5FAE\u4FE1\uFF0C\u901A\u8FC7\u817E\u8BAF iLink Bot API \u6536\u53D1\u6D88\u606F\uFF0C\u652F\u6301\u8F93\u5165\u72B6\u6001\u63D0\u793A\u548C\u52A0\u5BC6\u5A92\u4F53\u4F20\u8F93\u3002" },
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

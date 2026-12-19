@@ -135,6 +135,7 @@ export function itemTypeOf(media: Pick<OutboundMedia, "kind" | "mime" | "filenam
 export function textOf(msg: WeixinMessage): string {
   const parts: string[] = [];
   for (const item of msg.item_list ?? []) {
+    if (!item || typeof item !== "object") continue;
     if (item.text_item?.text) parts.push(item.text_item.text);
     else if (item.voice_item?.text) parts.push(item.voice_item.text);
   }
@@ -293,6 +294,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
   function attachmentsOf(msg: WeixinMessage): InboundAttachment[] {
     const out: InboundAttachment[] = [];
     for (const item of msg.item_list ?? []) {
+      if (!item || typeof item !== "object") continue;
       let attachment: InboundAttachment | undefined;
       if (item.voice_item) {
         const ms = item.voice_item.playtime;
@@ -402,7 +404,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
     }
     const body = textOf(msg);
     const images = (msg.item_list ?? []).flatMap((item) => {
-      const image = item.image_item ? imageOf(item.image_item) : undefined;
+      const image = item?.image_item ? imageOf(item.image_item) : undefined;
       return image ? [image] : [];
     });
     const attachments = attachmentsOf(msg);
@@ -508,13 +510,23 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       const timeout = AbortSignal.timeout(nextTimeoutMs + POLL_SLACK_MS);
       try {
         const res = await client.post<GetUpdatesResponse>("/ilink/bot/getupdates", { get_updates_buf: cursor }, AbortSignal.any([signal, timeout]));
+        signal.throwIfAborted();
+        // Commit first to prevent replay on restart. A crash can lose the rest of this batch.
+        const nextCursor = res.get_updates_buf;
+        const advanced = typeof nextCursor === "string" && nextCursor !== cursor;
+        if (advanced) {
+          ctx.storage.set("cursor", nextCursor);
+          cursor = nextCursor;
+        }
         for (const msg of res.msgs ?? []) {
           signal.throwIfAborted();
-          await handleMessage(msg);
-        }
-        if (typeof res.get_updates_buf === "string" && res.get_updates_buf !== cursor) {
-          ctx.storage.set("cursor", res.get_updates_buf);
-          cursor = res.get_updates_buf;
+          try {
+            await handleMessage(msg);
+          } catch (err) {
+            if (!advanced) throw err;
+            // This batch is already acknowledged. Keep delivering its remaining messages.
+            ctx.log.warn("WeChat inbound message could not be handled");
+          }
         }
         const asked = res.longpolling_timeout_ms;
         if (typeof asked === "number" && Number.isFinite(asked) && asked > 0) nextTimeoutMs = Math.min(Math.max(asked, MIN_POLL_MS), MAX_POLL_MS);
@@ -699,7 +711,7 @@ export default definePlugin({
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
   names: { "zh-CN": "个人微信通道" },
   descriptions: { "zh-CN": "在控制台扫码绑定个人微信，通过腾讯 iLink Bot API 收发消息，支持输入状态提示和加密媒体传输。" },
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

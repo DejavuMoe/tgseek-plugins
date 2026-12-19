@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 2,
+  "id": "edge-tts",
+  "kind": "plugin",
+  "version": "1.0.0",
+  "minCoreVersion": "0.6.23",
+  "risk": "standard",
+  "category": "utility",
+  "name": "Edge Neural TTS",
+  "description": "Microsoft Edge Neural TTS voice synthesis without an API key.",
+  "names": { "en": "Edge Neural TTS", "zh-CN": "Edge 语音合成" },
+  "descriptions": {
+    "en": "Microsoft Edge Neural TTS voice synthesis without an API key.",
+    "zh-CN": "使用 Microsoft Edge 神经网络语音合成朗读文本，无需 API 密钥。"
+  },
+  "author": "DejavuMoe",
+  "entry": "src/index.ts",
+  "permissions": {
+    "channel": [],
+    "tools": [],
+    "storage": [],
+    "network": ["speech.platform.bing.com"],
+    "secrets": [],
+    "automation": ["provider:tts"]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "defaultVoice": {
+        "type": "string",
+        "pattern": "^[A-Za-z]{2,3}-[A-Za-z0-9-]{2,40}$",
+        "default": "zh-CN-XiaoxiaoNeural"
+      },
+      "rate": {
+        "type": "integer", "minimum": -50, "maximum": 100, "default": 0,
+        "description": "Default change in speech rate (%) when no speed is requested."
+      },
+      "pitch": {
+        "type": "integer", "minimum": -50, "maximum": 50, "default": 0,
+        "description": "Change in voice pitch (Hz)."
+      }
+    },
+    "additionalProperties": false
+  }
+}

@@ -16,6 +16,7 @@ import {
   parseSkillFrontmatter,
   PERMISSION_DOMAINS,
   PERMISSION_ENTRY_RULES,
+  RESERVED_TOOL_PREFIXES,
   validateManifestV2,
   type PluginManifestV2,
 } from "../scripts/schema.ts";
@@ -55,6 +56,7 @@ function registrations(plugin: any) {
     every: () => undefined,
     onDispose: () => undefined,
     provide: (kind: string, provider: unknown) => out.providers.push({ kind, provider }),
+    ttsProvider: (provider: unknown) => out.providers.push({ kind: "tts", provider }),
     command: (spec: unknown) => out.commands.push(spec),
     on: () => undefined,
     skill: () => undefined,
@@ -65,7 +67,7 @@ function registrations(plugin: any) {
 test("there are the official plugins", () => {
   expect(ids).toEqual([
     "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin",
-    "feed-watch", "github-watch", "http-json-watch", "kb-sync", "release-watch", "rss-watch", "webhook-ingress",
+    "edge-tts", "feed-watch", "github-watch", "http-json-watch", "kb-sync", "release-watch", "rss-watch", "webhook-ingress",
   ]);
 });
 
@@ -116,13 +118,27 @@ test("deprecated.json is validated entry by entry and against the catalog", () =
   ]);
 });
 
-describe("manifest schema (SDK 2.2 permission entries, as the core accepts them)", () => {
+describe("manifest schema (SDK 2.7 permission entries)", () => {
   const base = {
     schemaVersion: 2, id: "sample-plugin", kind: "plugin", version: "1.0.0", minCoreVersion: "0.6.4", risk: "elevated",
     category: "utility", name: "Sample", description: "A sample.", author: "me", entry: "src/index.ts",
   };
   const withPermissions = (permissions: Partial<Record<string, string[]>>, risk = "elevated") => ({
     ...base, risk, permissions: { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [], ...permissions },
+  });
+
+  test("media providers require standard risk and core 0.6.21 even without network permissions", () => {
+    for (const entry of ["provider:tts", "provider:stt", "provider:image"]) {
+      const sample = withPermissions({ automation: [entry] }, "standard");
+      expect(validateManifestV2({ ...sample, minCoreVersion: "0.6.20" })).toEqual(["media providers require minCoreVersion >= 0.6.21"]);
+      expect(validateManifestV2({ ...sample, minCoreVersion: "0.6.21" })).toEqual([]);
+      expect(minimumRisk(sample.permissions)).toBe("standard");
+    }
+  });
+
+  test("tools cannot claim reserved prefixes", () => {
+    for (const prefix of RESERVED_TOOL_PREFIXES) expect(PERMISSION_ENTRY_RULES.tools(prefix + "test")).toBe(false);
+    expect(PERMISSION_ENTRY_RULES.tools("webhook_test")).toBe(true);
   });
 
   test("localized names or descriptions require core 0.6.9 or later", () => {
@@ -337,6 +353,7 @@ for (const id of ids) {
       const importers = reg.providers.filter((p) => p.kind === "kb-importer");
       expect(importers.length > 0).toBe(manifest.permissions.automation.includes("provider:kb-import"));
       expect(reg.providers.some((p) => p.kind === "search")).toBe(manifest.permissions.automation.includes("provider:search"));
+      expect(reg.providers.some((p) => p.kind === "tts")).toBe(manifest.permissions.automation.includes("provider:tts"));
       for (const { provider } of importers) {
         expect(provider.id).toMatch(/^[a-z][a-z0-9-]{0,31}$/);
         expect(typeof provider.fetch).toBe("function");

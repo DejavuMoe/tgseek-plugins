@@ -64,7 +64,7 @@ function expectIlinkHeaders(call: RecordedCall, token = TOKEN) {
   const uin = call.headers.get("x-wechat-uin")!;
   expect(Buffer.from(uin, "base64").toString()).toMatch(/^\d{1,10}$/);
   expect(call.headers.get("ilink-app-id")).toBe("bot");
-  expect(call.headers.get("ilink-app-clientversion")).toBe(String(0x00020100));
+  expect(call.headers.get("ilink-app-clientversion")).toBe(String(0x00020101));
 }
 
 describe("helpers", () => {
@@ -240,6 +240,44 @@ describe("messages", () => {
     const s = setup({ tokenSecret: "wx" }, answers, { wx: TOKEN });
     return { ...s, sent };
   }
+
+  test("the cursor is durable before the first dispatch of a batch", async () => {
+    const { h, adapter } = pollingSetup();
+    const cursors: unknown[] = [];
+    await adapter.start(() => { cursors.push(h.storage.get("cursor")); });
+    await until(() => cursors.length >= 2);
+    expect(cursors).toEqual(["cursor-1", "cursor-1"]);
+  });
+
+  test("a failed dispatch does not discard the rest of the committed batch", async () => {
+    const { h, adapter } = pollingSetup();
+    const received: string[] = [];
+    await adapter.start((event) => {
+      if (event.type !== "message") return;
+      if (event.message.messageId === "1001") throw new Error("rejected");
+      received.push(event.message.messageId);
+    });
+    await until(() => h.callsTo("/getupdates").length >= 2);
+    expect(received).toEqual(["1002"]);
+    expect(h.callsTo("/getupdates")[1]!.body.get_updates_buf).toBe("cursor-1");
+  });
+
+  test("bad items do not hide valid text or break image and attachment extraction", async () => {
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {
+      async getupdates(call) {
+        if (call.body.get_updates_buf) {
+          await Bun.sleep(10);
+          return { msgs: [] };
+        }
+        return { get_updates_buf: "next", msgs: [{
+          message_id: 1, from_user_id: USER, message_type: 1,
+          item_list: [null, "bad", 7, { type: 1, text_item: { text: "still here" } }],
+        }] };
+      },
+    }, { wx: TOKEN });
+    await adapter.start((event) => { h.events.push(event); });
+    expect((await until(() => h.events[0])).message.text).toBe("still here");
+  });
 
   test("getupdates: cursor persistence, dedup, context_token capture, text and encrypted images", async () => {
     const { h, adapter } = pollingSetup();
@@ -568,10 +606,10 @@ describe("parseWeixinApiJson", () => {
   });
 
   test("the client version is 0x00MMNNPP of the channel version", () => {
-    expect(CHANNEL_VERSION).toBe("2.1.0");
-    expect(encodeClientVersion("2.1.0")).toBe(0x00020100);
+    expect(CHANNEL_VERSION).toBe("2.1.1");
+    expect(encodeClientVersion("2.1.1")).toBe(0x00020101);
     expect(encodeClientVersion("1.20.3")).toBe(0x00011403);
-    expect(CLIENT_VERSION_NUM).toBe(0x00020100);
+    expect(CLIENT_VERSION_NUM).toBe(0x00020101);
   });
 });
 
@@ -658,7 +696,7 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     await adapter.start(async () => undefined);
     const poll = await until(() => h.callsTo("/getupdates")[0]);
     expectIlinkHeaders(poll);
-    expect(poll.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek/2.1.0" });
+    expect(poll.body.base_info).toEqual({ channel_version: "2.1.1", bot_agent: "tgseek/2.1.1" });
   });
 
   test("sendmessage returns the server-assigned 64-bit message_id exactly, or the client id", async () => {
@@ -753,7 +791,7 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     expect(start.method).toBe("POST");
     expect(start.url.pathname).toBe("/ilink/bot/msg/notifystart");
     expectIlinkHeaders(start);
-    expect(start.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek/2.1.0" });
+    expect(start.body.base_info).toEqual({ channel_version: "2.1.1", bot_agent: "tgseek/2.1.1" });
     await adapter.stop();
     expect(h.callsTo("/notifystop")).toHaveLength(1);
     expect(h.callsTo("/notifystop")[0]!.url.pathname).toBe("/ilink/bot/msg/notifystop");

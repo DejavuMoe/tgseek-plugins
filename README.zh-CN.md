@@ -30,7 +30,8 @@
 | `channel-slack` | 频道 | 需要核心 ≥ 0.6.2。Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；接收表情回应（`reaction_added` / `reaction_removed`）；`thread_ts` 线程。 |
 | `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
 | `channel-wecom` | 频道 | 企业微信（WeCom）：智能机器人长连接（`wss://openws.work.weixin.qq.com`，`aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送、AES-256-CBC 图片解密）或自建应用加密 XML 回调 + REST API（`qyapi.weixin.qq.com`）。 |
-| `channel-weixin` | 频道 | 个人微信（微信 ClawBot，基于腾讯官方 iLink Bot API `ilinkai.weixin.qq.com`）：管理后台内联二维码扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。 |
+| `channel-weixin` | 频道 | 个人微信（微信 ClawBot，基于腾讯官方 iLink Bot API `ilinkai.weixin.qq.com`）：管理后台内联二维码扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。2.1.1 版在投递前保存游标，重启时避免重复投递，但可能跳过该批尚未处理的消息。 |
+| `edge-tts` | 语音合成 | 需要核心 ≥ 0.6.23。`edge` 提供方通过宿主 WebSocket 将文本发往 `speech.platform.bing.com`，返回 MP3 音频，无需 API 密钥。可设置默认音色 `defaultVoice`（默认 `zh-CN-XiaoxiaoNeural`）、语速 `rate`（−50 到 +100%）和音高 `pitch`（−50 到 +50 Hz）。请求指定语速时优先使用请求值。 |
 | `feed-watch` | 任务 | RSS / Atom 订阅的新条目，以及公开 GitHub 仓库的新版本发布（见[订阅监视](#订阅监视feed-watch)）。取代 `rss-watch` 与 `release-watch`。 |
 | `github-watch` | 任务 | GitHub 安全告警，可选 AI 研判。 |
 | `http-json-watch` | 任务 | 监视任意 HTTP API 的 JSON 字段。 |
@@ -156,7 +157,7 @@
 
 `kind` 可选 `plugin`、`template`、`skill`；`risk` 可选 `safe`、`standard`、`elevated`；`category` 可选 `channel`、`security`、`monitoring`、`productivity`、`utility`、`general`。`permissions` 的六个域必须全部提供（无权限用 `[]`）；`configSchema` 为可选的 JSON Schema。
 
-权限条目遵循核心的规则（SDK 2.2）：`storage` 可用 `plugin`、`chat`、`chat-history`、`memory`；`automation` 可用 `interval`、`webhook`、`notify`、`observe:message`、`event:member`、`event:reaction`、`llm`、`provider:search`、`provider:kb-import`、`skills`、`learning-signal`、`playbook:<id>` 和 `command:<name>`（小写字母、数字和 `_`，最多 32 个字符，且不能是核心自带的命令，如 `help`、`pair`）。`risk` 低于权限所需等级时构建会拒绝：用到凭据、通道或 `observe:message` 须为 `elevated`；网络访问、Webhook、通知、事件、模型调用、提供方、技能、学习信号、命令、聊天记录与记忆至少为 `standard`。
+权限条目遵循 SDK 2.7。`storage` 可用 `plugin`、`chat`、`chat-history`、`memory`；`automation` 可用 `interval`、`webhook`、`notify`、`observe:message`、`event:member`、`event:reaction`、`llm`、`provider:search`、`provider:kb-import`、`provider:tts`、`provider:stt`、`provider:image`（后三项需要核心 ≥ 0.6.21）、`skills`、`learning-signal`、`playbook:<id>` 和 `command:<name>`（小写字母、数字和 `_`，最多 32 个字符，且不能是核心自带的命令，如 `help`、`pair`）。`risk` 低于权限所需等级时构建会拒绝：用到凭据、通道或 `observe:message` 须为 `elevated`；网络访问、Webhook、通知、事件、模型调用、提供方、技能、学习信号、命令、聊天记录与记忆至少为 `standard`。
 
 ## 构建命令
 

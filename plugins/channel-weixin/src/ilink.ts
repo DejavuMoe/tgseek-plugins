@@ -8,7 +8,7 @@ import type { ChannelHttp } from "@tgseek/sdk";
 import { errorMessage } from "../../../lib/common.ts";
 import { randomUin } from "./crypto.ts";
 
-export const CHANNEL_VERSION = "2.1.0";
+export const CHANNEL_VERSION = "2.1.1";
 
 /** `0x00MMNNPP` of a `major.minor.patch` version, the value of `iLink-App-ClientVersion`. */
 export function encodeClientVersion(version: string): number {

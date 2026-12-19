@@ -7,6 +7,7 @@
  * src/util/time.ts); keep them in step when the SDK changes.
  */
 import { plugin } from "bun";
+import type { PluginTtsProvider, PluginTtsRequest, PluginWebSocket } from "@tgseek/sdk";
 import { z } from "zod";
 
 export class ChannelFormatError extends Error {
@@ -139,6 +140,28 @@ export const sdk = {
 plugin({
   name: "tgseek host modules (test)",
   setup(build) {
+    // Standalone catalog CI has no core checkout. Prefer the real SDK test host in the submodule.
+    try {
+      require.resolve("@tgseek/sdk/testing");
+    } catch {
+      build.module("@tgseek/sdk/testing", () => ({ loader: "object", exports: {
+        async createTestHost(plugin: any, options: { config: unknown; wsConnect: PluginWebSocket["connect"] }) {
+          const lifetime = new AbortController();
+          let ttsProvider!: PluginTtsProvider;
+          await plugin.setup({
+            config: plugin.configSchema.parse(options.config),
+            ttsProvider(provider: PluginTtsProvider) { ttsProvider = provider; },
+          });
+          return {
+            ttsProvider,
+            synthesize: (request: PluginTtsRequest) => ttsProvider.synthesize(request, {
+              ws: { connect: options.wsConnect }, signal: lifetime.signal, http: {} as never,
+            }),
+            stop: async () => lifetime.abort(),
+          };
+        },
+      } }));
+    }
     build.module("@tgseek/sdk", () => ({ exports: sdk, loader: "object" }));
     build.module("zod", () => ({ exports: { z, default: z }, loader: "object" }));
     build.module("cordis", () => ({ exports: { Context: class Context {}, Service: class Service {} }, loader: "object" }));

@@ -282,7 +282,7 @@
       "id": "channel-weixin",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.1.0",
+      "version": "2.1.1",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.9",
@@ -312,9 +312,45 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
-      "sha256": "cd421e7c370ffa154436e3eb71ea8497dd85a5defb3aba335637ce6d4db1f57c",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/9e17cf1d29b6e92f019cc22dbfe4817533d989c320b350303bec7e259afb9d6f.mjs",
-      "bundleSha256": "9e17cf1d29b6e92f019cc22dbfe4817533d989c320b350303bec7e259afb9d6f"
+      "sha256": "50cc9dcff8dd70e813a767e35dabd61c170f926c0713aac44ca58b491966c7e4",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/4db4abf6c5fe217e2fe3e9c589bcfd31eaf4513a6d0f9123196e2ad3ea5812eb.mjs",
+      "bundleSha256": "4db4abf6c5fe217e2fe3e9c589bcfd31eaf4513a6d0f9123196e2ad3ea5812eb"
+    },
+    {
+      "id": "edge-tts",
+      "kind": "plugin",
+      "schemaVersion": 2,
+      "version": "1.0.0",
+      "risk": "standard",
+      "category": "utility",
+      "minCoreVersion": "0.6.23",
+      "name": "Edge Neural TTS",
+      "description": "Microsoft Edge Neural TTS voice synthesis without an API key.",
+      "author": "DejavuMoe",
+      "names": {
+        "en": "Edge Neural TTS",
+        "zh-CN": "Edge 语音合成"
+      },
+      "descriptions": {
+        "en": "Microsoft Edge Neural TTS voice synthesis without an API key.",
+        "zh-CN": "使用 Microsoft Edge 神经网络语音合成朗读文本，无需 API 密钥。"
+      },
+      "permissions": {
+        "channel": [],
+        "tools": [],
+        "storage": [],
+        "network": [
+          "speech.platform.bing.com"
+        ],
+        "secrets": [],
+        "automation": [
+          "provider:tts"
+        ]
+      },
+      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/edge-tts/plugin.json",
+      "sha256": "9fc0aaa1d7af848dc33e5c317e32bc1dcffc13700e4bdea3574cf2569937192b",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/edge-tts/8b86529c15983f365b398f19af725c1fa224b4f04540477f6fc23d7dfd92f930.mjs",
+      "bundleSha256": "8b86529c15983f365b398f19af725c1fa224b4f04540477f6fc23d7dfd92f930"
     },
     {
       "id": "feed-watch",

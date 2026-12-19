@@ -51,11 +51,16 @@ const TOP_KEYS = new Set<string>([
 ]);
 
 // ---------------------------------------------------------------- permission entries
-// Mirrors `src/sdk/contract/manifest.ts` of the tgseek core (SDK 2.2): a manifest that builds here also installs there.
+// SDK 2.7 permissions, with additional core tool namespaces reserved by the marketplace.
 
 /** The core's plugin id rule (`PLUGIN_ID_RE`); a skill id follows `ID_RE`. */
 export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,47}$/;
+export const RESERVED_TOOL_PREFIXES = [
+  "sys_", "acl_", "mod_", "self_", "sandbox_", "memory_", "kb_", "chat_", "session_", "skill_",
+  "job_", "goal_", "web_", "media_", "tool_", "mcp_", "context_", "access_", "user_", "digest_",
+  "channel_", "plugin_", "spawn_", "manage_", "schedule_",
+] as const;
 export const PLAYBOOK_ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
 export const PLATFORM_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 /** A slash command: what follows `/`, as every platform accepts it. */
@@ -77,11 +82,12 @@ export const RESERVED_COMMANDS: readonly string[] = [
   "learned", "new", "retry", "skill", "model", "think", "usage",
 ];
 export const STORAGE_SCOPES = ["plugin", "chat", "chat-history", "memory"] as const;
+const MEDIA_PROVIDERS: readonly string[] = ["provider:tts", "provider:stt", "provider:image"];
 /** `automation` entries that are a fixed word; `playbook:<id>` and `command:<name>` carry a name. */
 export const AUTOMATION_ENTRIES = [
   "interval", "webhook", "notify",
   "observe:message", "event:member", "event:reaction",
-  "llm", "provider:search", "provider:kb-import", "skills", "learning-signal",
+  "llm", "provider:search", "provider:kb-import", ...MEDIA_PROVIDERS, "skills", "learning-signal",
 ] as const;
 export const MAX_PERMISSION_ENTRIES = 100;
 
@@ -90,7 +96,7 @@ export const isValidPluginId = (id: string): boolean => PLUGIN_ID_RE.test(id) &&
 /** Whether `entry` is a valid permission of `domain`. */
 export const PERMISSION_ENTRY_RULES: Record<PermissionDomain, (entry: string) => boolean> = {
   channel: (entry) => PLATFORM_ID_RE.test(entry),
-  tools: (entry) => TOOL_NAME_RE.test(entry) && !entry.startsWith("sys_"),
+  tools: (entry) => TOOL_NAME_RE.test(entry) && !RESERVED_TOOL_PREFIXES.some((prefix) => entry.startsWith(prefix)),
   storage: (entry) => (STORAGE_SCOPES as readonly string[]).includes(entry),
   network: (entry) => entry === "*" || (entry.length <= 253 && HOST_RE.test(entry)),
   secrets: (entry) => entry === "*" || SECRET_KIND_RE.test(entry),
@@ -101,7 +107,7 @@ export const PERMISSION_ENTRY_RULES: Record<PermissionDomain, (entry: string) =>
 };
 
 /** `automation` and `storage` entries that reach into conversations or the agent: at least `standard`. */
-const STANDARD_AUTOMATION = new Set<string>(["webhook", "notify", "event:member", "event:reaction", "llm", "provider:search", "provider:kb-import", "skills", "learning-signal"]);
+const STANDARD_AUTOMATION = new Set<string>(["webhook", "notify", "event:member", "event:reaction", "llm", "provider:search", "provider:kb-import", ...MEDIA_PROVIDERS, "skills", "learning-signal"]);
 const STANDARD_STORAGE = new Set<string>(["chat-history", "memory"]);
 
 /** The lowest tier that honestly describes a permission set (the core raises an understated tier to it). */
@@ -179,6 +185,11 @@ export function validateManifestV2(manifest: unknown): string[] {
         continue;
       }
       if (value.length > MAX_PERMISSION_ENTRIES) errors.push(`permissions.${domain} has more than ${MAX_PERMISSION_ENTRIES} entries`);
+      if (domain === "automation" && value.some((entry) => MEDIA_PROVIDERS.includes(entry))
+        && typeof manifest.minCoreVersion === "string" && SEMVER_RE.test(manifest.minCoreVersion)
+        && Bun.semver.order(manifest.minCoreVersion, "0.6.21") < 0) {
+        errors.push("media providers require minCoreVersion >= 0.6.21");
+      }
       for (const entry of value as string[]) {
         if (!PERMISSION_ENTRY_RULES[domain](entry)) errors.push(`permissions.${domain}: invalid entry "${entry}"`);
       }

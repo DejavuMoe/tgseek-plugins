@@ -17,7 +17,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "paths": {
-      "@tgseek/sdk": ["../src/sdk/index.ts"]
+      "@tgseek/sdk": ["../src/sdk/index.ts"],
+      "@tgseek/sdk/testing": ["../src/sdk/testing/index.ts"]
     }
   },
   "include": ["plugins", "lib", "test", "scripts"]
