@@ -199,7 +199,7 @@ export class IlinkClient {
   }
 
   async post<T>(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return this.request<T>("POST", path, { ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: "tgseek" } }, signal);
+    return this.request<T>("POST", path, { ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: `tgseek/${CHANNEL_VERSION}` } }, signal);
   }
 
   private async request<T>(method: "GET" | "POST", path: string, body: unknown, signal?: AbortSignal, base?: string): Promise<T> {

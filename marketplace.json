@@ -313,8 +313,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
       "sha256": "cd421e7c370ffa154436e3eb71ea8497dd85a5defb3aba335637ce6d4db1f57c",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/d27c9820ddae7f063b714d22af536062344d134b2c15f323b7c239fcc92e4688.mjs",
-      "bundleSha256": "d27c9820ddae7f063b714d22af536062344d134b2c15f323b7c239fcc92e4688"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/9e17cf1d29b6e92f019cc22dbfe4817533d989c320b350303bec7e259afb9d6f.mjs",
+      "bundleSha256": "9e17cf1d29b6e92f019cc22dbfe4817533d989c320b350303bec7e259afb9d6f"
     },
     {
       "id": "feed-watch",

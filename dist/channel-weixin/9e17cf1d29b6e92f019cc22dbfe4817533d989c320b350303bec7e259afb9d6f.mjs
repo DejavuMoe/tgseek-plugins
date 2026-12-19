@@ -282,7 +282,7 @@ class IlinkClient {
     return this.request("GET", path, undefined, signal, base);
   }
   async post(path, body, signal) {
-    return this.request("POST", path, { ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: "tgseek" } }, signal);
+    return this.request("POST", path, { ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: `tgseek/${CHANNEL_VERSION}` } }, signal);
   }
   async request(method, path, body, signal, base) {
     const endpoint = path.split("?")[0].replace(/^\/ilink\/bot\//, "");
@@ -628,12 +628,21 @@ function createWeixinInstance(ctx, deps = {}) {
     return isRawId(assigned) && assigned !== "0" ? assigned : clientId;
   }
   function replyToOf(msg) {
-    const ref = msg.item_list?.find((item) => item.ref_msg)?.ref_msg;
-    if (!ref)
+    try {
+      const items = msg.item_list;
+      const ref = Array.isArray(items) ? items.find((item) => item && typeof item === "object" && item.ref_msg && typeof item.ref_msg === "object")?.ref_msg : undefined;
+      if (!ref)
+        return;
+      const quoted = ref.message_item?.text_item?.text;
+      const spoken = ref.message_item?.voice_item?.text;
+      const title = ref.title;
+      const text = (typeof quoted === "string" ? quoted.trim() : "") || (typeof spoken === "string" ? spoken.trim() : "") || (typeof title === "string" ? title.trim() : "");
+      const raw = ref.svr_id;
+      const id = typeof raw === "string" || typeof raw === "number" ? String(raw) : "";
+      return { messageId: isRawId(id) && id !== "0" ? id : "quoted", ...text ? { text } : {} };
+    } catch {
       return;
-    const text = (ref.message_item ? textOf({ item_list: [ref.message_item] }) : "") || ref.title?.trim() || "";
-    const id = ref.svr_id === undefined ? "" : String(ref.svr_id);
-    return { messageId: isRawId(id) && id !== "0" ? id : "quoted", ...text ? { text } : {} };
+    }
   }
   async function handleMessage(msg) {
     if (msg.message_type === 2)

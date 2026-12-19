@@ -360,11 +360,23 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 
   /** The message a user quoted, as the reply target of the new one. */
   function replyToOf(msg: WeixinMessage): InboundMessage["replyTo"] {
-    const ref = msg.item_list?.find((item) => item.ref_msg)?.ref_msg;
-    if (!ref) return undefined;
-    const text = (ref.message_item ? textOf({ item_list: [ref.message_item] }) : "") || ref.title?.trim() || "";
-    const id = ref.svr_id === undefined ? "" : String(ref.svr_id);
-    return { messageId: isRawId(id) && id !== "0" ? id : "quoted", ...(text ? { text } : {}) };
+    // The payload comes from the network: whatever its shape, a quote must never stop the message it came with.
+    try {
+      const items: unknown = msg.item_list;
+      const ref = Array.isArray(items) ? (items as MessageItem[]).find((item) => item && typeof item === "object" && item.ref_msg && typeof item.ref_msg === "object")?.ref_msg : undefined;
+      if (!ref) return undefined;
+      const quoted = ref.message_item?.text_item?.text;
+      const spoken = ref.message_item?.voice_item?.text;
+      const title = ref.title;
+      const text = (typeof quoted === "string" ? quoted.trim() : "")
+        || (typeof spoken === "string" ? spoken.trim() : "")
+        || (typeof title === "string" ? title.trim() : "");
+      const raw = ref.svr_id;
+      const id = typeof raw === "string" || typeof raw === "number" ? String(raw) : "";
+      return { messageId: isRawId(id) && id !== "0" ? id : "quoted", ...(text ? { text } : {}) };
+    } catch {
+      return undefined;
+    }
   }
 
   async function handleMessage(msg: WeixinMessage): Promise<void> {

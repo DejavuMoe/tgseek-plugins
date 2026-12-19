@@ -658,7 +658,7 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     await adapter.start(async () => undefined);
     const poll = await until(() => h.callsTo("/getupdates")[0]);
     expectIlinkHeaders(poll);
-    expect(poll.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek" });
+    expect(poll.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek/2.1.0" });
   });
 
   test("sendmessage returns the server-assigned 64-bit message_id exactly, or the client id", async () => {
@@ -715,6 +715,37 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     expect(plain.replyTo).toBeUndefined();
   });
 
+  test("a malformed ref_msg never stops the batch: both messages arrive and the cursor advances", async () => {
+    let delivered = false;
+    const text = (n: number, extra: Record<string, unknown> = {}) => ({ message_id: n, from_user_id: USER, message_type: 1, item_list: [{ type: 1, text_item: { text: `m${n}` }, ...extra }] });
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {
+      getupdates: async () => {
+        await Bun.sleep(5);
+        if (delivered) return {};
+        delivered = true;
+        return {
+          msgs: [
+            text(1, { ref_msg: { title: 7 } }),
+            text(2),
+            text(3, { ref_msg: { title: {}, svr_id: {}, message_item: { text_item: { text: 5 }, voice_item: { text: [] } } } }),
+            text(4, { ref_msg: "nope" }),
+            { message_id: 5, from_user_id: USER, message_type: 1, item_list: [{ type: 1, text_item: { text: "m5" } }, { ref_msg: { message_item: 7 } }] },
+          ],
+          get_updates_buf: "advanced",
+        };
+      },
+    }, { wx: TOKEN });
+    await adapter.start((e) => void h.events.push(e));
+    await until(() => h.events.length >= 5 && h.storage.get("cursor") === "advanced");
+    expect(h.events.map((e) => e.message.text)).toEqual(["m1", "m2", "m3", "m4", "m5"]);
+    for (const e of h.events) expect(e.message.replyTo === undefined || typeof e.message.replyTo.messageId === "string").toBe(true);
+    expect(h.events[0].message.replyTo).toEqual({ messageId: "quoted" });
+    expect(h.events[1].message.replyTo).toBeUndefined();
+    expect(h.statuses.filter((s) => s.state === "reconnecting")).toEqual([]);
+    expect(h.logs.filter((l) => l.level === "warn")).toEqual([]);
+    expect((await until(() => h.callsTo("/getupdates")[1])).body.get_updates_buf).toBe("advanced");
+  });
+
   test("notifystart when polling starts and notifystop on stop; their failures never block", async () => {
     const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
     await adapter.start(async () => undefined);
@@ -722,7 +753,7 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     expect(start.method).toBe("POST");
     expect(start.url.pathname).toBe("/ilink/bot/msg/notifystart");
     expectIlinkHeaders(start);
-    expect(start.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek" });
+    expect(start.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek/2.1.0" });
     await adapter.stop();
     expect(h.callsTo("/notifystop")).toHaveLength(1);
     expect(h.callsTo("/notifystop")[0]!.url.pathname).toBe("/ilink/bot/msg/notifystop");
