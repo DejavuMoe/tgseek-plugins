@@ -135,3 +135,34 @@ test("OP-08 an already cancelled or early-exiting loop rejects startup", async (
   await expect(common.waitReady(pending, pending, AbortSignal.abort(new Error("cancelled")))).rejects.toThrow("cancelled");
   await expect(common.waitReady(pending, Promise.resolve(), new AbortController().signal)).rejects.toThrow(/stopped/);
 });
+
+test("OP-49 an exact draftId adopts the preview whatever the final text says", async () => {
+  const previews = new DraftPreviews(0, async () => {});
+  previews.put("c", "t", { messageId: "m1", draftId: 7, lastEditAt: 0, lastText: "Thinking… ▌" });
+  expect(common.adoptsPreview({ draftId: 7, lastText: "Thinking… ▌" }, "Done: result", 7)).toBe(true);
+  expect((await previews.take("c", "t", "Done: result", 7))?.messageId).toBe("m1");
+  expect(previews.get("c", "t")).toBeUndefined();
+});
+
+test("OP-49 a different draftId neither adopts nor disturbs the active preview", async () => {
+  const previews = new DraftPreviews(0, async () => {});
+  previews.put("c", undefined, { messageId: "m1", draftId: 7, lastEditAt: 0, lastText: "draft ▌" });
+  // The text would pass the prefix guess; the id decides.
+  expect(await previews.take("c", undefined, "draft final", 8)).toBeUndefined();
+  expect(previews.get("c")?.messageId).toBe("m1");
+  expect(await previews.take("c", "other-thread", "draft final", 7)).toBeUndefined();
+  expect((await previews.take("c", undefined, "unrelated", 7))?.messageId).toBe("m1");
+});
+
+test("OP-49 an unknown draftId finds nothing to adopt", async () => {
+  const previews = new DraftPreviews(0, async () => {});
+  expect(await previews.take("c", undefined, "answer", 3)).toBeUndefined();
+});
+
+test("OP-49 without a draftId an older core keeps the text-prefix guard", async () => {
+  const previews = new DraftPreviews(0, async () => {});
+  previews.put("c", undefined, { messageId: "m1", draftId: 7, lastEditAt: 0, lastText: "Hello docs ▌" });
+  expect(await previews.take("c", undefined, "Scheduled alert: meeting", undefined)).toBeUndefined();
+  expect(common.adoptsPreview({ draftId: 7, lastText: "Hello docs ▌" }, "Hello [docs](https://example.com)")).toBe(true);
+  expect((await previews.take("c", undefined, "Hello [docs](https://example.com)"))?.messageId).toBe("m1");
+});

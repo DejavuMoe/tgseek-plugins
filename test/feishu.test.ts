@@ -689,3 +689,35 @@ test("OP-11 only a rejected target permits a new top-level send", async () => {
   expect(await adapter.port.send("oc_group", { text: "hi", format: "plain" }, { replyTo: "om_old" })).toBe("om_1");
   expect(h.callsTo("/messages")).toHaveLength(1);
 });
+
+test("OP-49 an exact draftId adopts the DM preview even when the final text shares no prefix", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft("oc_p2p", 7, { text: "Thinking…", format: "markdown" });
+  expect(await adapter.port.send("oc_p2p", { text: "Done: result", format: "markdown" }, { replyTo: "m1", draftId: 7 })).toBe("om_1");
+  expect(h.callsTo("/messages")).toHaveLength(1);
+  expect(h.callsTo("/reply")).toHaveLength(0);
+  expect(h.callsTo("/cards/card_1")[0]!.method).toBe("PUT");
+  expect(h.calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+  await adapter.stop();
+});
+
+test("OP-49 another draftId leaves the active DM preview alone and sends a new message", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft("oc_p2p", 7, { text: "draft", format: "markdown" });
+  const other = await adapter.port.send("oc_p2p", { text: "draft final", format: "markdown" }, { replyTo: "m1", draftId: 8 });
+  expect(other).not.toBe("om_1");
+  expect(h.callsTo("/cards/card_1")).toHaveLength(0);
+  expect(h.calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+  expect(await adapter.port.send("oc_p2p", { text: "Real answer", format: "markdown" }, { replyTo: "m1", draftId: 7 })).toBe("om_1");
+  expect(h.callsTo("/cards/card_1")[0]!.method).toBe("PUT");
+  await adapter.stop();
+});
+
+test("OP-49 a draftId that never had a preview sends a normal message", async () => {
+  const { h, adapter } = setup();
+  const id = await adapter.port.send("oc_p2p", { text: "answer", format: "markdown" }, { replyTo: "m1", draftId: 9 });
+  expect(id).toBeTruthy();
+  expect(h.callsTo("/cards/")).toHaveLength(0);
+  expect(h.calls.filter((c) => c.method === "DELETE" || c.method === "PUT")).toHaveLength(0);
+  await adapter.stop();
+});

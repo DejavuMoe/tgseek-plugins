@@ -435,6 +435,18 @@ export function matchesPreview(partial: string, finalText: string): boolean {
   return prefix.length > 0 && comparableText(finalText).startsWith(prefix);
 }
 
+/**
+ * Whether a final send finalizes `preview`. Cores from 0.6.21 pass the draft's
+ * id on the first message of the final answer (`OutboundOptions.draftId`):
+ * that is an exact match, whatever the final text looks like, and a different
+ * id is never adopted. Older cores and unrelated sends (a notification) carry
+ * no id, so the text-prefix guess stays for them.
+ */
+export function adoptsPreview(preview: { draftId: number; lastText: string }, finalText: string | undefined, draftId?: number): boolean {
+  if (draftId !== undefined) return preview.draftId === draftId;
+  return finalText === undefined || matchesPreview(preview.lastText, finalText);
+}
+
 export class DraftPreviews {
   private readonly previews = new Map<string, DraftPreview>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -509,12 +521,10 @@ export class DraftPreviews {
   }
 
   /** Removes and returns the preview a final message should replace. */
-  async take(chatId: string, threadId?: string, finalText?: string): Promise<DraftPreview | undefined> {
+  async take(chatId: string, threadId?: string, finalText?: string, draftId?: number): Promise<DraftPreview | undefined> {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview) return undefined;
-    // shortcut: final sends lack a draft ID, prefer an exact ID when the SDK supplies one.
-    if (finalText !== undefined && !matchesPreview(preview.lastText, finalText)) return undefined;
+    if (!preview || !adoptsPreview(preview, finalText, draftId)) return undefined;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);

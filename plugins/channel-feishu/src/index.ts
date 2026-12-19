@@ -30,7 +30,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  abortable, ReconnectBackoff, waitReady, errorMessage, Inbound, inboundLinks, matchesPreview, json, openSocket, reactionList, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8,
+  abortable, ReconnectBackoff, waitReady, errorMessage, Inbound, inboundLinks, adoptsPreview, json, openSocket, reactionList, readCapped, safeEqual, sleep, socketClosed, socketOpened, text, toBase64, TtlMap, utf8,
   type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { toFeishuMarkdown } from "../../../lib/markdown.ts";
@@ -595,7 +595,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const draft = drafts.get(draftKey(chatId, opts.threadId));
-      if (draft && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
+      if (draft && adoptsPreview(draft, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text, opts.draftId)) {
         drafts.delete(draftKey(chatId, opts.threadId));
         try {
           await editMessage(draft.messageId, message, opts.buttons ?? []);
@@ -1099,7 +1099,7 @@ export default definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "飞书通道" },
   descriptions: { "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。" },
-  version: "2.2.0",
+  version: "2.2.1",
   risk: "elevated",
   category: "channel",
   permissions: {

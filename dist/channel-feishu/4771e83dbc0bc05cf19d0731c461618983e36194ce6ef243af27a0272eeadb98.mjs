@@ -322,6 +322,11 @@ function matchesPreview(partial, finalText) {
   const prefix = comparableText(frame).replace(/(?:\u2026|\.\.\.)$/, "").trimEnd();
   return prefix.length > 0 && comparableText(finalText).startsWith(prefix);
 }
+function adoptsPreview(preview, finalText, draftId) {
+  if (draftId !== undefined)
+    return preview.draftId === draftId;
+  return finalText === undefined || matchesPreview(preview.lastText, finalText);
+}
 
 // lib/markdown.ts
 function splitCode(md) {
@@ -1310,7 +1315,7 @@ function createFeishuInstance(ctx, deps = {}) {
     },
     async send(chatId, message, opts = {}) {
       const draft = drafts.get(draftKey(chatId, opts.threadId));
-      if (draft && matchesPreview(draft.lastText, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text)) {
+      if (draft && adoptsPreview(draft, message.format === "markdown" ? toFeishuMarkdown(message.text) : message.text, opts.draftId)) {
         drafts.delete(draftKey(chatId, opts.threadId));
         try {
           await editMessage(draft.messageId, message, opts.buttons ?? []);
@@ -1854,7 +1859,7 @@ var src_default = definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "\u98DE\u4E66\u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u6216 Webhook \u63A5\u5165\u98DE\u4E66\u6216 Lark \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u5361\u7247\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u8BDD\u9898\u3002" },
-  version: "2.2.0",
+  version: "2.2.1",
   risk: "elevated",
   category: "channel",
   permissions: {

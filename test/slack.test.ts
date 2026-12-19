@@ -453,3 +453,35 @@ test("OP-08 cancellation during initial auth settles startup", async () => {
   await tick();
   expect(await Promise.race([started, Promise.resolve("pending")])).toBe("rejected");
 });
+
+test("OP-49 an exact draftId adopts the DM preview even when the final text shares no prefix", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft("U1", 7, { text: "Thinking…", format: "markdown" });
+  expect(await adapter.port.send("U1", { text: "Done: result", format: "markdown" }, { replyTo: "m1", draftId: 7 })).toBe("1001.0001");
+  expect(h.callsTo("chat.postMessage")).toHaveLength(1);
+  expect(h.callsTo("chat.update")[0]!.body).toMatchObject({ ts: "1001.0001", text: "Done: result" });
+  expect(h.callsTo("chat.delete")).toHaveLength(0);
+  await adapter.stop();
+});
+
+test("OP-49 another draftId leaves the active DM preview alone and posts a new message", async () => {
+  const { h, adapter } = setup();
+  await adapter.streamPort!.sendDraft("U1", 7, { text: "draft", format: "markdown" });
+  const other = await adapter.port.send("U1", { text: "draft final", format: "markdown" }, { replyTo: "m1", draftId: 8 });
+  expect(other).not.toBe("1001.0001");
+  expect(h.callsTo("chat.update")).toHaveLength(0);
+  expect(h.callsTo("chat.delete")).toHaveLength(0);
+  expect(await adapter.port.send("U1", { text: "Real answer", format: "markdown" }, { replyTo: "m1", draftId: 7 })).toBe("1001.0001");
+  expect(h.callsTo("chat.update")[0]!.body).toMatchObject({ ts: "1001.0001", text: "Real answer" });
+  await adapter.stop();
+});
+
+test("OP-49 a draftId that never had a preview sends a normal message", async () => {
+  const { h, adapter } = setup();
+  const id = await adapter.port.send("U1", { text: "answer", format: "markdown" }, { replyTo: "m1", draftId: 9 });
+  expect(id).toBeTruthy();
+  expect(h.callsTo("chat.postMessage")).toHaveLength(1);
+  expect(h.callsTo("chat.update")).toHaveLength(0);
+  expect(h.callsTo("chat.delete")).toHaveLength(0);
+  await adapter.stop();
+});

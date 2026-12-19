@@ -323,6 +323,11 @@ function matchesPreview(partial, finalText) {
   const prefix = comparableText(frame).replace(/(?:\u2026|\.\.\.)$/, "").trimEnd();
   return prefix.length > 0 && comparableText(finalText).startsWith(prefix);
 }
+function adoptsPreview(preview, finalText, draftId) {
+  if (draftId !== undefined)
+    return preview.draftId === draftId;
+  return finalText === undefined || matchesPreview(preview.lastText, finalText);
+}
 
 class DraftPreviews {
   minIntervalMs;
@@ -397,12 +402,10 @@ class DraftPreviews {
     if (this.previews.has(key))
       this.arm(key, chatId);
   }
-  async take(chatId, threadId, finalText) {
+  async take(chatId, threadId, finalText, draftId) {
     const key = DraftPreviews.key(chatId, threadId);
     const preview = this.previews.get(key);
-    if (!preview)
-      return;
-    if (finalText !== undefined && !matchesPreview(preview.lastText, finalText))
+    if (!preview || !adoptsPreview(preview, finalText, draftId))
       return;
     this.previews.delete(key);
     clearTimeout(this.timers.get(key));
@@ -1039,7 +1042,7 @@ function createSlackInstance(ctx, deps = {}) {
       const channel = await channelFor(chatId);
       const textValue = render(message);
       const blockList = blocks(textValue, opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId, textValue);
+      const preview = await previews.take(chatId, opts.threadId, textValue, opts.draftId);
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
@@ -1392,7 +1395,7 @@ var src_default = definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u8BDD\u9898\u3002" },
-  version: "2.2.1",
+  version: "2.2.2",
   risk: "elevated",
   category: "channel",
   permissions: {

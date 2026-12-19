@@ -462,7 +462,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       const channel = await channelFor(chatId);
       const textValue = render(message);
       const blockList = blocks(textValue, opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId, textValue);
+      const preview = await previews.take(chatId, opts.threadId, textValue, opts.draftId);
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
@@ -784,7 +784,7 @@ export default definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack 通道" },
   descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和话题。" },
-  version: "2.2.1",
+  version: "2.2.2",
   risk: "elevated",
   category: "channel",
   permissions: {

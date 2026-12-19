@@ -430,7 +430,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     async send(chatId: string, message: OutboundMessage, opts: OutboundOptions = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
       const rows = components(opts.buttons);
-      const preview = await previews.take(chatId, opts.threadId, message.text);
+      const preview = await previews.take(chatId, opts.threadId, message.text, opts.draftId);
       if (preview) {
         try {
           await rest.patch(`/channels/${channelId}/messages/${preview.messageId}`, { content: content(message), components: rows ?? [], flags: SUPPRESS_EMBEDS });
@@ -821,7 +821,7 @@ export default definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord 通道" },
   descriptions: { "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。" },
-  version: "2.2.1",
+  version: "2.2.2",
   risk: "elevated",
   category: "channel",
   permissions: {
