@@ -34,7 +34,7 @@ async function setup(config = {}) {
 }
 
 function frame(payload: Uint8Array, path = "audio") {
-  const header = Buffer.from(`X-RequestId:${"a".repeat(250)}\r\nContent-Type:audio/mpeg\r\nPath:${path}\r\n`);
+  const header = Buffer.from(`X-RequestId:${"a".repeat(250)}\r\nPath:${path}\r\nContent-Type:audio/mpeg\r\n`);
   const result = new Uint8Array(2 + header.length + payload.length);
   new DataView(result.buffer).setUint16(0, header.length);
   result.set(header, 2);
@@ -58,6 +58,16 @@ test("Sec-MS-GEC uses Windows ticks at the previous five-minute UTC boundary", (
   expect(secMsGec(now)).toBe("B0EDD22C7C09868E2F24C10264A8A3EB877773A7B6040B68AFA4FBCBABEA0238");
   expect(secMsGec(now + 299_999)).toBe(secMsGec(now));
   expect(secMsGec(now + 300_000)).not.toBe(secMsGec(now));
+});
+
+test("CRLF audio and turn.end paths may precede Content-Type", async () => {
+  const { host, socket } = await setup();
+  const result = host.synthesize({ text: "test" });
+  socket.onopen!();
+  socket.receive(frame(Buffer.from("ID3test")));
+  socket.receive("Path:turn.end\r\nContent-Type:application/json\r\n\r\n{}");
+  expect((await result).bytes).toEqual(Buffer.from("ID3test"));
+  expect(socket.closed).toBe(true);
 });
 
 test("config precedes escaped SSML, and only audio payloads reach the MP3 result", async () => {

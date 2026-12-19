@@ -313,8 +313,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
       "sha256": "50cc9dcff8dd70e813a767e35dabd61c170f926c0713aac44ca58b491966c7e4",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/4db4abf6c5fe217e2fe3e9c589bcfd31eaf4513a6d0f9123196e2ad3ea5812eb.mjs",
-      "bundleSha256": "4db4abf6c5fe217e2fe3e9c589bcfd31eaf4513a6d0f9123196e2ad3ea5812eb"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/2ae1a69a406d14c0bb487acdde26cbd5b28c4267e9bb5f205fdaf2c5f9eefe44.mjs",
+      "bundleSha256": "2ae1a69a406d14c0bb487acdde26cbd5b28c4267e9bb5f205fdaf2c5f9eefe44"
     },
     {
       "id": "edge-tts",
@@ -349,8 +349,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/edge-tts/plugin.json",
       "sha256": "9fc0aaa1d7af848dc33e5c317e32bc1dcffc13700e4bdea3574cf2569937192b",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/edge-tts/8b86529c15983f365b398f19af725c1fa224b4f04540477f6fc23d7dfd92f930.mjs",
-      "bundleSha256": "8b86529c15983f365b398f19af725c1fa224b4f04540477f6fc23d7dfd92f930"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/edge-tts/86085e8280ddbb9b05e174373e6e8aef327a852ace96b5be7a68546f796420fa.mjs",
+      "bundleSha256": "86085e8280ddbb9b05e174373e6e8aef327a852ace96b5be7a68546f796420fa"
     },
     {
       "id": "feed-watch",

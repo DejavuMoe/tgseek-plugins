@@ -513,7 +513,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
         signal.throwIfAborted();
         // Commit first to prevent replay on restart. A crash can lose the rest of this batch.
         const nextCursor = res.get_updates_buf;
-        const advanced = typeof nextCursor === "string" && nextCursor !== cursor;
+        const advanced = typeof nextCursor === "string" && nextCursor.length > 0 && nextCursor !== cursor;
         if (advanced) {
           ctx.storage.set("cursor", nextCursor);
           cursor = nextCursor;

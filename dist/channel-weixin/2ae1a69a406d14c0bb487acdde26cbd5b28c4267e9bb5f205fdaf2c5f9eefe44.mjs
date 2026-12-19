@@ -785,7 +785,7 @@ function createWeixinInstance(ctx, deps = {}) {
         const res = await client.post("/ilink/bot/getupdates", { get_updates_buf: cursor }, AbortSignal.any([signal, timeout]));
         signal.throwIfAborted();
         const nextCursor = res.get_updates_buf;
-        const advanced = typeof nextCursor === "string" && nextCursor !== cursor;
+        const advanced = typeof nextCursor === "string" && nextCursor.length > 0 && nextCursor !== cursor;
         if (advanced) {
           ctx.storage.set("cursor", nextCursor);
           cursor = nextCursor;

@@ -241,6 +241,22 @@ describe("messages", () => {
     return { ...s, sent };
   }
 
+  test("missing and empty poll cursors preserve the last saved cursor and the next request", async () => {
+    const replies = [{ get_updates_buf: "buf-1" }, {}, { get_updates_buf: "" }];
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {
+      async getupdates() {
+        if (replies.length) return replies.shift();
+        await Bun.sleep(10);
+        return {};
+      },
+    }, { wx: TOKEN });
+    await adapter.start(() => {});
+    await until(() => h.callsTo("/getupdates").length >= 4);
+    expect(h.storage.get("cursor")).toBe("buf-1");
+    expect(h.callsTo("/getupdates").slice(0, 4).map((call) => call.body.get_updates_buf))
+      .toEqual(["", "buf-1", "buf-1", "buf-1"]);
+  });
+
   test("the cursor is durable before the first dispatch of a batch", async () => {
     const { h, adapter } = pollingSetup();
     const cursors: unknown[] = [];

@@ -34,7 +34,7 @@ function audioFrame(data) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2)
     return;
   const offset = 2 + bytes[0] * 256 + bytes[1];
-  if (offset > bytes.length || !/^Path:audio$/m.test(new TextDecoder().decode(bytes.subarray(2, offset))))
+  if (offset > bytes.length || !/^Path:audio\r?$/m.test(new TextDecoder().decode(bytes.subarray(2, offset))))
     return;
   return bytes.subarray(offset);
 }
@@ -70,6 +70,7 @@ async function synthesize(request, ctx, config) {
     close();
   };
   const timer = setTimeout(() => fail("Edge TTS timed out."), 30000);
+  timer.unref?.();
   try {
     const chunks = [];
     let size = 0;
@@ -102,7 +103,7 @@ ${body}`);
     socket.onmessage = ({ data }) => {
       try {
         if (typeof data === "string") {
-          if (!/^Path:turn\.end$/m.test(data.split(`\r
+          if (!/^Path:turn\.end\r?$/m.test(data.split(`\r
 \r
 `, 1)[0]))
             return;

@@ -35,7 +35,7 @@ function audioFrame(data: unknown): Uint8Array | undefined {
   const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) return;
   const offset = 2 + bytes[0]! * 256 + bytes[1]!;
-  if (offset > bytes.length || !/^Path:audio$/m.test(new TextDecoder().decode(bytes.subarray(2, offset)))) return;
+  if (offset > bytes.length || !/^Path:audio\r?$/m.test(new TextDecoder().decode(bytes.subarray(2, offset)))) return;
   return bytes.subarray(offset);
 }
 
@@ -64,6 +64,7 @@ export async function synthesize(request: PluginTtsRequest, ctx: { ws: PluginWeb
   };
   const cancel = () => { fail("Edge TTS cancelled."); close(); };
   const timer = setTimeout(() => fail("Edge TTS timed out."), 30_000);
+  timer.unref?.();
   try {
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -87,7 +88,7 @@ export async function synthesize(request: PluginTtsRequest, ctx: { ws: PluginWeb
     socket.onmessage = ({ data }) => {
       try {
         if (typeof data === "string") {
-          if (!/^Path:turn\.end$/m.test(data.split("\r\n\r\n", 1)[0]!)) return;
+          if (!/^Path:turn\.end\r?$/m.test(data.split("\r\n\r\n", 1)[0]!)) return;
           if (!size) return fail("Edge TTS returned empty audio.");
           const bytes = Buffer.concat(chunks, size);
           // An ID3 tag or MPEG Layer III sync word, including MPEG-2 at 24 kHz.

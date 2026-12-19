@@ -51,16 +51,14 @@ const TOP_KEYS = new Set<string>([
 ]);
 
 // ---------------------------------------------------------------- permission entries
-// SDK 2.7 permissions, with additional core tool namespaces reserved by the marketplace.
+// Mirrors the SDK 2.7 permissions in src/sdk/contract/manifest.ts.
 
 /** The core's plugin id rule (`PLUGIN_ID_RE`); a skill id follows `ID_RE`. */
 export const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,47}$/;
-export const RESERVED_TOOL_PREFIXES = [
-  "sys_", "acl_", "mod_", "self_", "sandbox_", "memory_", "kb_", "chat_", "session_", "skill_",
-  "job_", "goal_", "web_", "media_", "tool_", "mcp_", "context_", "access_", "user_", "digest_",
-  "channel_", "plugin_", "spawn_", "manage_", "schedule_",
-] as const;
+export const RESERVED_TOOL_PREFIXES: readonly string[] = [
+  "sys_", "mod_", "acl_", "sandbox_", "self_", "memory_", "kb_", "skill_", "job_", "goal_", "session_", "chat_", "context_", "media_",
+];
 export const PLAYBOOK_ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
 export const PLATFORM_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 /** A slash command: what follows `/`, as every platform accepts it. */

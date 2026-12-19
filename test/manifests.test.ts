@@ -138,6 +138,7 @@ describe("manifest schema (SDK 2.7 permission entries)", () => {
 
   test("tools cannot claim reserved prefixes", () => {
     for (const prefix of RESERVED_TOOL_PREFIXES) expect(PERMISSION_ENTRY_RULES.tools(prefix + "test")).toBe(false);
+    expect(PERMISSION_ENTRY_RULES.tools("web_test")).toBe(true);
     expect(PERMISSION_ENTRY_RULES.tools("webhook_test")).toBe(true);
   });
 
