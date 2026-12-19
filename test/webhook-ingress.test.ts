@@ -67,6 +67,10 @@ function createHarness(config: Record<string, unknown> = {}) {
     on() {},
     skill() {},
     provide() {},
+    // SDK 2.6 surface the plugin does not use.
+    ttsProvider() {},
+    sttProvider() {},
+    imageProvider() {},
   });
 
   const ownerCtx = {
