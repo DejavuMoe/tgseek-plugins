@@ -614,6 +614,8 @@ var THREAD_STATUS = {
   upload_video: "is uploading a video\u2026",
   upload_document: "is uploading a file\u2026"
 };
+var STATUS_BACKOFF_MS = 10 * 60000;
+var STATUS_THREAD_CACHE_SIZE = 256;
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var DRAFT_INTERVAL_MS = 1200;
@@ -742,6 +744,9 @@ function createSlackInstance(ctx, deps = {}) {
   const users = new TtlMap(3600000, 5000);
   const conversations = new TtlMap(3600000, 5000);
   const dmChannels = new Map;
+  const unavailableStatusThreads = new TtlMap(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
+  const activeStatuses = new TtlMap(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
+  let statusUnavailableUntil = 0;
   const actions = new TtlMap(15 * 60000);
   const seenEvents = new TtlMap(30 * 60000, 20000);
   const softMuted = new Map;
@@ -1050,11 +1055,44 @@ function createSlackInstance(ctx, deps = {}) {
       throw new ChannelFormatError(err.error);
     throw err;
   }
+  const statusKey = (channel, threadId) => `${channel}\x00${threadId}`;
+  const statusError = (err) => err instanceof SlackApiError ? err.error : undefined;
+  const instanceStatusErrors = new Set(["missing_scope", "not_allowed_token_type", "account_inactive"]);
+  const threadStatusErrors = new Set(["method_not_supported_for_channel_type", "not_allowed", "thread_not_found", "channel_not_found", "invalid_arguments"]);
+  function rememberStatusFailure(channel, threadId, err) {
+    const error = statusError(err);
+    if (error && instanceStatusErrors.has(error))
+      statusUnavailableUntil = Date.now() + STATUS_BACKOFF_MS;
+    else if (error && threadStatusErrors.has(error))
+      unavailableStatusThreads.set(statusKey(channel, threadId), true);
+  }
+  async function clearThreadStatus(channel, threadId) {
+    const key = statusKey(channel, threadId);
+    if (!activeStatuses.has(key))
+      return;
+    activeStatuses.delete(key);
+    if (statusUnavailableUntil > Date.now())
+      return;
+    try {
+      await api.call("assistant.threads.setStatus", { channel_id: channel, thread_ts: threadId, status: "" }, AbortSignal.timeout(3000));
+    } catch (err) {
+      rememberStatusFailure(channel, threadId, err);
+    }
+  }
+  async function clearChannelStatuses(channel) {
+    for (const [key] of activeStatuses.entries()) {
+      if (key.startsWith(`${channel}\x00`))
+        await clearThreadStatus(channel, key.slice(channel.length + 1));
+    }
+  }
   async function sendChatAction(chatId, action, threadId) {
     if (!threadId || typeof action !== "string" || !Object.hasOwn(THREAD_STATUS, action))
       return;
     const channel = isUserId(chatId) ? dmChannels.get(chatId) : chatId;
     if (!channel)
+      return;
+    const key = statusKey(channel, threadId);
+    if (statusUnavailableUntil > Date.now() || unavailableStatusThreads.has(key))
       return;
     try {
       await api.call("assistant.threads.setStatus", {
@@ -1062,7 +1100,10 @@ function createSlackInstance(ctx, deps = {}) {
         thread_ts: threadId,
         status: THREAD_STATUS[action]
       }, AbortSignal.timeout(3000));
-    } catch {}
+      activeStatuses.set(key, true);
+    } catch (err) {
+      rememberStatusFailure(channel, threadId, err);
+    }
   }
   const port = {
     sendChatAction,
@@ -1078,6 +1119,8 @@ function createSlackInstance(ctx, deps = {}) {
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
+          if (opts.threadId)
+            await clearThreadStatus(channel, opts.threadId);
           return preview.messageId;
         } catch (err) {
           ctx.log.debug("slack preview adoption failed", { err: errorMessage(err) });
@@ -1095,6 +1138,8 @@ function createSlackInstance(ctx, deps = {}) {
           unfurl_links: false,
           unfurl_media: false
         });
+        if (opts.threadId)
+          await clearThreadStatus(channel, opts.threadId);
         return res.ts;
       } catch (err) {
         rethrow(err, message);
@@ -1110,6 +1155,7 @@ function createSlackInstance(ctx, deps = {}) {
           text: textValue,
           ...opts.buttons !== undefined ? { blocks: blocks(textValue, opts.buttons) ?? [] } : {}
         });
+        await clearChannelStatuses(channel);
       } catch (err) {
         rethrow(err, message);
       }
@@ -1124,16 +1170,22 @@ function createSlackInstance(ctx, deps = {}) {
       }
     },
     async sendDocument(chatId, file, caption, opts = {}) {
-      return uploadFile(chatId, file, caption, opts.threadId);
+      const id = await uploadFile(chatId, file, caption, opts.threadId);
+      if (opts.threadId)
+        await clearThreadStatus(await channelFor(chatId), opts.threadId);
+      return id;
     },
     async sendMedia(chatId, media, opts = {}) {
       const caption = media.caption?.trim();
-      return uploadFile(chatId, {
+      const id = await uploadFile(chatId, {
         name: media.filename,
         title: mediaLabel(media),
         bytes: media.bytes,
         ...media.kind === "photo" && caption ? { altText: caption.slice(0, 1000).toWellFormed() } : {}
       }, caption && slackPlain(caption).slice(0, MAX_MESSAGE).toWellFormed(), opts.threadId);
+      if (opts.threadId)
+        await clearThreadStatus(await channelFor(chatId), opts.threadId);
+      return id;
     },
     async react(chatId, messageId, emoji) {
       const channel = await channelFor(chatId);
@@ -1426,10 +1478,10 @@ var slackDriver = defineChannelDriver({
 var src_default = definePlugin({
   id: "channel-slack",
   name: "Slack",
-  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, optional Slack AI assistant thread status, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack \u901A\u9053" },
-  descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u8BDD\u9898\u3002" },
-  version: "2.2.3",
+  descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001\u53EF\u9009\u7684 Slack AI \u52A9\u624B\u7EBF\u7A0B\u72B6\u6001\u3001Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u8BDD\u9898\u3002" },
+  version: "2.2.4",
   risk: "elevated",
   category: "channel",
   permissions: {

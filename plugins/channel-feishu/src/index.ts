@@ -1112,8 +1112,8 @@ export default definePlugin({
   name: "Feishu / Lark",
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "飞书通道" },
-  descriptions: { "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。" },
-  version: "2.2.2",
+  descriptions: { "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。回复的音视频消息会显示标题、作者和封面。" },
+  version: "2.2.3",
   risk: "elevated",
   category: "channel",
   permissions: {

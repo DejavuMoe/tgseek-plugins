@@ -51,7 +51,7 @@
       "id": "channel-feishu",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.2.2",
+      "version": "2.2.3",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.26",
@@ -62,7 +62,7 @@
         "zh-CN": "飞书通道"
       },
       "descriptions": {
-        "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。"
+        "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。回复的音视频消息会显示标题、作者和封面。"
       },
       "permissions": {
         "channel": [
@@ -91,9 +91,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
-      "sha256": "c2b77932cbd6f16166314acbf57084a08657743aea76dbaab52deee20926f65f",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/0e8160a966800828890c411b3b62d212578378f62d2cab9a0d5f37f373f76337.mjs",
-      "bundleSha256": "0e8160a966800828890c411b3b62d212578378f62d2cab9a0d5f37f373f76337"
+      "sha256": "3f5a147cb99ffbef7caf60417109229605e91faf3cc2097f7ad33585b48d723b",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/bd85fc02e7fcf84c164405c21ad8912a7e1898ab94a542dc28bab7e92212d690.mjs",
+      "bundleSha256": "bd85fc02e7fcf84c164405c21ad8912a7e1898ab94a542dc28bab7e92212d690"
     },
     {
       "id": "channel-onebot",
@@ -142,18 +142,18 @@
       "id": "channel-slack",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.2.3",
+      "version": "2.2.4",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.26",
       "name": "Slack",
-      "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+      "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, optional Slack AI assistant thread status, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
       "author": "DejavuMoe",
       "names": {
         "zh-CN": "Slack 通道"
       },
       "descriptions": {
-        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和话题。"
+        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、可选的 Slack AI 助手线程状态、Block Kit 按钮、入群验证、文件和话题。"
       },
       "permissions": {
         "channel": [
@@ -177,9 +177,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "1ba840171ad119d141c0d39a333277751fa0681c7bf6048afc94bc860e1b7741",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/eaca9efdc4411da11ac615036f94a42a6124387120de2883e4c5fa67124572e9.mjs",
-      "bundleSha256": "eaca9efdc4411da11ac615036f94a42a6124387120de2883e4c5fa67124572e9"
+      "sha256": "d65468cd81b7b1f4b912cf371f1cfa23d02973488d93f1c668ab8f181454d024",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/88fd2b2cdd04a56ce3554de4c9a8ca0dc31ebd5702472868b7086a7bc2e1417f.mjs",
+      "bundleSha256": "88fd2b2cdd04a56ce3554de4c9a8ca0dc31ebd5702472868b7086a7bc2e1417f"
     },
     {
       "id": "channel-telegram",

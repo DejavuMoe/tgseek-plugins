@@ -341,8 +341,8 @@ describe("SDK v2.1: files, uploads, reactions", () => {
     expect(share).toMatchObject({ channel_id: "C1", initial_comment: "&lt;!channel&gt; &amp; &lt;@U1&gt;" });
   });
 
-  test("only known actions in a thread set Slack status, even when Slack refuses it", async () => {
-    const { h, adapter } = setup({}, { "assistant.threads.setStatus": () => ({ ok: false, error: "missing_scope" }) });
+  test("only known actions in a thread set Slack status", async () => {
+    const { h, adapter } = setup();
     await adapter.port.sendChatAction!("C1", "toString" as never, "1.2");
     await adapter.port.sendChatAction!("C1", "typing");
     await adapter.port.sendChatAction!("U77", "typing", "1.2");
@@ -357,6 +357,47 @@ describe("SDK v2.1: files, uploads, reactions", () => {
     expect(calls.map((c) => c.body.status)).toEqual([
       "is typing…", "is recording…", "is uploading a file…", "is uploading a photo…", "is uploading audio…", "is uploading a video…",
     ]);
+  });
+
+  test("missing_scope backs off the whole instance", async () => {
+    const { h, adapter } = setup({}, { "assistant.threads.setStatus": () => ({ ok: false, error: "missing_scope" }) });
+    await adapter.port.sendChatAction!("C1", "typing", "1.2");
+    await adapter.port.sendChatAction!("C1", "typing", "1.2");
+    expect(h.callsTo("assistant.threads.setStatus")).toHaveLength(1);
+  });
+
+  test("unsupported thread status is suppressed per thread", async () => {
+    const { h, adapter } = setup({}, { "assistant.threads.setStatus": () => ({ ok: false, error: "method_not_supported_for_channel_type" }) });
+    await adapter.port.sendChatAction!("C1", "typing", "1.2");
+    await adapter.port.sendChatAction!("C1", "typing", "1.2");
+    await adapter.port.sendChatAction!("C1", "typing", "1.3");
+    expect(h.callsTo("assistant.threads.setStatus")).toHaveLength(2);
+  });
+
+  test("unsupported thread cache is bounded", async () => {
+    const { h, adapter } = setup({}, { "assistant.threads.setStatus": () => ({ ok: false, error: "not_allowed" }) });
+    for (let i = 0; i < 257; i++) await adapter.port.sendChatAction!("C1", "typing", `1.${i}`);
+    await adapter.port.sendChatAction!("C1", "typing", "1.0");
+    expect(h.callsTo("assistant.threads.setStatus")).toHaveLength(258);
+  });
+
+  test("successful status is cleared after a threaded reply, and clear failure is best effort", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.sendChatAction!("C1", "typing", "1.2");
+    await adapter.port.send("C1", { text: "done", format: "plain" }, { threadId: "1.2" });
+    expect(h.callsTo("assistant.threads.setStatus").map((call) => call.body.status)).toEqual(["is typing…", ""]);
+
+    const { h: edited, adapter: editedAdapter } = setup();
+    await editedAdapter.port.sendChatAction!("C1", "typing", "1.25");
+    await editedAdapter.port.edit!("C1", "1001.0001", { text: "edited", format: "plain" });
+    expect(edited.callsTo("assistant.threads.setStatus").map((call) => call.body.status)).toEqual(["is typing…", ""]);
+
+    const { h: failed, adapter: failedAdapter } = setup({}, {
+      "assistant.threads.setStatus": (body) => body.status === "" ? { ok: false, error: "internal_error" } : { ok: true },
+    });
+    await failedAdapter.port.sendChatAction!("C1", "typing", "1.3");
+    await expect(failedAdapter.port.send("C1", { text: "done", format: "plain" }, { threadId: "1.3" })).resolves.toBeTruthy();
+    expect(failed.callsTo("assistant.threads.setStatus").map((call) => call.body.status)).toEqual(["is typing…", ""]);
   });
 
   test("react maps emoji to names, replaces and removes the bot's reaction", async () => {

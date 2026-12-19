@@ -55,6 +55,8 @@ const THREAD_STATUS: Record<ChatAction, string> = {
   upload_video: "is uploading a video…",
   upload_document: "is uploading a file…",
 };
+const STATUS_BACKOFF_MS = 10 * 60_000;
+const STATUS_THREAD_CACHE_SIZE = 256;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Cap of one inbound file download. */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -168,6 +170,9 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
   const users = new TtlMap<string, SlackUser>(3_600_000, 5000);
   const conversations = new TtlMap<string, SlackConversation>(3_600_000, 5000);
   const dmChannels = new Map<string, string>();
+  const unavailableStatusThreads = new TtlMap<string, true>(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
+  const activeStatuses = new TtlMap<string, true>(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
+  let statusUnavailableUntil = 0;
 
   const actions = new TtlMap<string, { channel: string; user: string; threadTs?: string }>(15 * 60_000);
   const seenEvents = new TtlMap<string, true>(30 * 60_000, 20_000);
@@ -463,17 +468,50 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     throw err;
   }
 
-  // Thread status clears on reply or timeout. Session status would require an explicit end event.
+  const statusKey = (channel: string, threadId: string) => `${channel}\0${threadId}`;
+  const statusError = (err: unknown) => err instanceof SlackApiError ? err.error : undefined;
+  const instanceStatusErrors = new Set(["missing_scope", "not_allowed_token_type", "account_inactive"]);
+  const threadStatusErrors = new Set(["method_not_supported_for_channel_type", "not_allowed", "thread_not_found", "channel_not_found", "invalid_arguments"]);
+
+  function rememberStatusFailure(channel: string, threadId: string, err: unknown): void {
+    const error = statusError(err);
+    if (error && instanceStatusErrors.has(error)) statusUnavailableUntil = Date.now() + STATUS_BACKOFF_MS;
+    else if (error && threadStatusErrors.has(error)) unavailableStatusThreads.set(statusKey(channel, threadId), true);
+  }
+
+  async function clearThreadStatus(channel: string, threadId: string): Promise<void> {
+    const key = statusKey(channel, threadId);
+    if (!activeStatuses.has(key)) return;
+    activeStatuses.delete(key);
+    if (statusUnavailableUntil > Date.now()) return;
+    try {
+      await api.call("assistant.threads.setStatus", { channel_id: channel, thread_ts: threadId, status: "" }, AbortSignal.timeout(3000));
+    } catch (err) {
+      rememberStatusFailure(channel, threadId, err);
+    }
+  }
+
+  async function clearChannelStatuses(channel: string): Promise<void> {
+    for (const [key] of activeStatuses.entries()) {
+      if (key.startsWith(`${channel}\0`)) await clearThreadStatus(channel, key.slice(channel.length + 1));
+    }
+  }
+
   async function sendChatAction(chatId: string, action: ChatAction, threadId?: string) {
     if (!threadId || typeof action !== "string" || !Object.hasOwn(THREAD_STATUS, action)) return;
     // Never open a DM just to show an activity indicator.
     const channel = isUserId(chatId) ? dmChannels.get(chatId) : chatId;
     if (!channel) return;
+    const key = statusKey(channel, threadId);
+    if (statusUnavailableUntil > Date.now() || unavailableStatusThreads.has(key)) return;
     try {
       await api.call("assistant.threads.setStatus", {
         channel_id: channel, thread_ts: threadId, status: THREAD_STATUS[action],
       }, AbortSignal.timeout(3000));
-    } catch { /* best effort */ }
+      activeStatuses.set(key, true);
+    } catch (err) {
+      rememberStatusFailure(channel, threadId, err);
+    }
   }
 
   const port: ChannelMessagePort = {
@@ -491,6 +529,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       if (preview) {
         try {
           await api.call("chat.update", { channel, ts: preview.messageId, text: textValue, blocks: blockList ?? [] });
+          if (opts.threadId) await clearThreadStatus(channel, opts.threadId);
           return preview.messageId;
         } catch (err) {
           ctx.log.debug("slack preview adoption failed", { err: errorMessage(err) });
@@ -506,6 +545,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
           unfurl_links: false,
           unfurl_media: false,
         });
+        if (opts.threadId) await clearThreadStatus(channel, opts.threadId);
         return res.ts;
       } catch (err) {
         rethrow(err, message);
@@ -520,6 +560,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
           channel, ts: messageId, text: textValue,
           ...(opts.buttons !== undefined ? { blocks: blocks(textValue, opts.buttons) ?? [] } : {}),
         });
+        await clearChannelStatuses(channel);
       } catch (err) {
         rethrow(err, message);
       }
@@ -537,18 +578,22 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     },
 
     async sendDocument(chatId, file, caption, opts = {}) {
-      return uploadFile(chatId, file, caption, opts.threadId);
+      const id = await uploadFile(chatId, file, caption, opts.threadId);
+      if (opts.threadId) await clearThreadStatus(await channelFor(chatId), opts.threadId);
+      return id;
     },
 
     /** Slack shows every upload as a file (images, audio and video preview inline); the caption is the initial comment. */
     async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
       const caption = media.caption?.trim();
-      return uploadFile(chatId, {
+      const id = await uploadFile(chatId, {
         name: media.filename,
         title: mediaLabel(media),
         bytes: media.bytes,
         ...(media.kind === "photo" && caption ? { altText: caption.slice(0, 1000).toWellFormed() } : {}),
       }, caption && slackPlain(caption).slice(0, MAX_MESSAGE).toWellFormed(), opts.threadId);
+      if (opts.threadId) await clearThreadStatus(await channelFor(chatId), opts.threadId);
+      return id;
     },
 
     async react(chatId: string, messageId: string, emoji: string | null): Promise<void> {
@@ -808,10 +853,10 @@ export const slackDriver = defineChannelDriver<SlackConfig>({
 export default definePlugin({
   id: "channel-slack",
   name: "Slack",
-  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+  description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, optional Slack AI assistant thread status, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack 通道" },
-  descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和话题。" },
-  version: "2.2.3",
+  descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、可选的 Slack AI 助手线程状态、Block Kit 按钮、入群验证、文件和话题。" },
+  version: "2.2.4",
   risk: "elevated",
   category: "channel",
   permissions: {
