@@ -185,10 +185,10 @@
       "id": "channel-telegram",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.8.1",
+      "version": "2.9.0",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.13",
+      "minCoreVersion": "0.6.26",
       "name": "Telegram",
       "description": "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
       "author": "DejavuMoe",
@@ -228,9 +228,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-telegram/plugin.json",
-      "sha256": "45dcbdfe4c895c45a4d0b856931fcea43c40b35e7977cc818e4c588d8360af88",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/bd45483db52d9a5bd0dec5eb43827fdec9e97023aa92c3889673dd75ab1c7d40.mjs",
-      "bundleSha256": "bd45483db52d9a5bd0dec5eb43827fdec9e97023aa92c3889673dd75ab1c7d40"
+      "sha256": "a69d450135a0adbe9b28c3e1e2b49cdd6c56770c192c6cfdf16c638ecc487b29",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-telegram/84289266619ef44468a7c03e9539a3304307f04426753f1f27413cf31b95d2ac.mjs",
+      "bundleSha256": "84289266619ef44468a7c03e9539a3304307f04426753f1f27413cf31b95d2ac"
     },
     {
       "id": "channel-wecom",

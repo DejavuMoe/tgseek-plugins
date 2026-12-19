@@ -1138,6 +1138,15 @@ function createTelegramTools(api, instanceId) {
 
 // plugins/channel-telegram/src/index.ts
 var PLATFORM = "telegram";
+var CHANNEL_VERSION = "2.9.0";
+var TELEGRAM_ACTIONS = {
+  typing: "typing",
+  upload_photo: "upload_photo",
+  upload_audio: "upload_voice",
+  upload_video: "upload_video",
+  record_voice: "record_voice",
+  upload_document: "upload_document"
+};
 var MAX_MESSAGE = 4096;
 var MAX_CALLBACK_BYTES = 64;
 var MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -1318,6 +1327,20 @@ function createTelegramInstance(ctx) {
     const form = new FormData;
     form.set("chat_id", String(tgChatId(chatId)));
     form.set(field, new Blob([media.bytes], media.mime ? { type: media.mime } : {}), media.filename || field);
+    if (kind === "audio") {
+      if (media.title)
+        form.set("title", media.title);
+      if (media.performer)
+        form.set("performer", media.performer);
+    }
+    const { thumbnail } = media;
+    if (thumbnail && (kind === "audio" || kind === "video" || kind === "animation" || kind === "document")) {
+      const magic = Buffer.from(thumbnail.subarray(0, 8)).toString("hex");
+      if (magic.startsWith("ffd8ff"))
+        form.set("thumbnail", new Blob([thumbnail], { type: "image/jpeg" }), "thumb.jpg");
+      else if (magic === "89504e470d0a1a0a")
+        form.set("thumbnail", new Blob([thumbnail], { type: "image/png" }), "thumb.png");
+    }
     const caption = kind === "sticker" ? "" : (media.caption ?? "").slice(0, MAX_CAPTION);
     if (caption) {
       form.set("caption", escapeHtml(caption));
@@ -1517,6 +1540,17 @@ function createTelegramInstance(ctx) {
       };
     }
   };
+  async function sendChatAction(chatId, action, threadId) {
+    if (!Object.hasOwn(TELEGRAM_ACTIONS, action))
+      return;
+    await api.call("sendChatAction", {
+      chat_id: tgChatId(chatId),
+      action: TELEGRAM_ACTIONS[action],
+      ...threadId ? { message_thread_id: Number(threadId) } : {}
+    }, { maxRetryAfterSec: 0 }).catch(() => {
+      return;
+    });
+  }
   const port = {
     get identity() {
       return me ? { platform: PLATFORM, id: String(me.id), name: userName(me), ...me.username ? { username: me.username } : {} } : { platform: PLATFORM, id: botIdFromToken ?? ctx.instanceId, name: ctx.name };
@@ -1652,15 +1686,8 @@ function createTelegramInstance(ctx) {
       else
         await api.call("deleteMyCommands", {});
     },
-    async sendTyping(chatId, threadId) {
-      await api.call("sendChatAction", {
-        chat_id: tgChatId(chatId),
-        action: "typing",
-        ...threadId ? { message_thread_id: Number(threadId) } : {}
-      }, { maxRetryAfterSec: 0 }).catch(() => {
-        return;
-      });
-    },
+    sendChatAction,
+    sendTyping: (chatId, threadId) => sendChatAction(chatId, "typing", threadId),
     messageLink(chat, messageId) {
       if (chat.chatType === "private")
         return null;
@@ -1903,7 +1930,7 @@ var src_default = definePlugin({
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   names: { "zh-CN": "Telegram \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8F6E\u8BE2\u6216 Webhook \u63A5\u5165 Telegram \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u79C1\u804A\u6D41\u5F0F\u8349\u7A3F\u3001\u6309\u94AE\u3001\u5A92\u4F53\u3001\u6295\u7968\u3001\u5165\u7FA4\u9A8C\u8BC1\u548C\u7FA4\u7BA1\u7406\u3002" },
-  version: "2.8.1",
+  version: CHANNEL_VERSION,
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -21,6 +21,7 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type ChatAction,
   type InboundAttachment,
   type InboundImage,
   type OutboundMedia,
@@ -49,6 +50,15 @@ import { createTelegramTools, TELEGRAM_TOOL_NAMES } from "./tools.ts";
 export { TELEGRAM_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "telegram";
+const CHANNEL_VERSION = "2.9.0";
+const TELEGRAM_ACTIONS: Record<ChatAction, string> = {
+  typing: "typing",
+  upload_photo: "upload_photo",
+  upload_audio: "upload_voice",
+  upload_video: "upload_video",
+  record_voice: "record_voice",
+  upload_document: "upload_document",
+};
 /** Telegram's limit is 4096 UTF-16 units of text after entity parsing. */
 export const MAX_MESSAGE = 4096;
 const MAX_CALLBACK_BYTES = 64;
@@ -300,6 +310,16 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     const form = new FormData();
     form.set("chat_id", String(tgChatId(chatId)));
     form.set(field, new Blob([media.bytes as BlobPart], media.mime ? { type: media.mime } : {}), media.filename || field);
+    if (kind === "audio") {
+      if (media.title) form.set("title", media.title);
+      if (media.performer) form.set("performer", media.performer);
+    }
+    const { thumbnail } = media;
+    if (thumbnail && (kind === "audio" || kind === "video" || kind === "animation" || kind === "document")) {
+      const magic = Buffer.from(thumbnail.subarray(0, 8)).toString("hex");
+      if (magic.startsWith("ffd8ff")) form.set("thumbnail", new Blob([thumbnail as BlobPart], { type: "image/jpeg" }), "thumb.jpg");
+      else if (magic === "89504e470d0a1a0a") form.set("thumbnail", new Blob([thumbnail as BlobPart], { type: "image/png" }), "thumb.png");
+    }
     // Captions are plain text; escaped so the HTML parse mode shows them verbatim. Stickers have none.
     const caption = kind === "sticker" ? "" : (media.caption ?? "").slice(0, MAX_CAPTION);
     if (caption) {
@@ -496,6 +516,15 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     },
   };
 
+  async function sendChatAction(chatId: string, action: ChatAction, threadId?: string): Promise<void> {
+    if (!Object.hasOwn(TELEGRAM_ACTIONS, action)) return;
+    await api.call("sendChatAction", {
+      chat_id: tgChatId(chatId),
+      action: TELEGRAM_ACTIONS[action],
+      ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+    }, { maxRetryAfterSec: 0 }).catch(() => undefined);
+  }
+
   const port: ChannelMessagePort = {
     get identity() {
       return me
@@ -641,13 +670,8 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
       else await api.call("deleteMyCommands", {});
     },
 
-    async sendTyping(chatId, threadId) {
-      await api.call("sendChatAction", {
-        chat_id: tgChatId(chatId),
-        action: "typing",
-        ...(threadId ? { message_thread_id: Number(threadId) } : {}),
-      }, { maxRetryAfterSec: 0 }).catch(() => undefined);
-    },
+    sendChatAction,
+    sendTyping: (chatId, threadId) => sendChatAction(chatId, "typing", threadId),
 
     messageLink(chat: ChannelChatInfo, messageId: string) {
       if (chat.chatType === "private") return null;
@@ -902,7 +926,7 @@ export default definePlugin({
   description: "Connect Telegram bots to tgseek: polling or webhook, streaming drafts, buttons, rich media, reactions, polls, join verification, moderation and Telegram-native tools.",
   names: { "zh-CN": "Telegram 通道" },
   descriptions: { "zh-CN": "通过长轮询或 Webhook 接入 Telegram 机器人，支持私聊流式草稿、按钮、媒体、投票、入群验证和群管理。" },
-  version: "2.8.1",
+  version: CHANNEL_VERSION,
   risk: "elevated",
   category: "channel",
   permissions: {

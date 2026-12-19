@@ -762,6 +762,59 @@ describe("outbound media, reactions and polls", () => {
     expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([1, 2, 3, 4]);
   });
 
+  for (const [name, mime, signature] of [
+    ["thumb.jpg", "image/jpeg", [0xff, 0xd8, 0xff, 0xe0]],
+    ["thumb.png", "image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+  ] as const) {
+    test(`sendAudio includes plain track metadata and an ${mime} thumbnail`, async () => {
+      const { h, adapter } = setup();
+      await adapter.port.sendMedia!("5", {
+        kind: "audio", bytes, filename: "song.mp3", title: "A & B", performer: "演唱者", thumbnail: new Uint8Array(signature),
+      });
+      const call = h.callsTo("/sendAudio")[0]!;
+      expect(call.body).toEqual({
+        chat_id: "5", audio: "<file song.mp3>", title: "A & B", performer: "演唱者", thumbnail: `<file ${name}>`,
+      });
+      const thumb = (call.raw as FormData).get("thumbnail") as File;
+      expect(thumb.type).toBe(mime);
+      expect([...new Uint8Array(await thumb.arrayBuffer())]).toEqual([...signature]);
+    });
+  }
+
+  test("only supported uploads carry thumbnails and only audio carries track metadata", async () => {
+    const { h, adapter } = setup();
+    const thumbnail = new Uint8Array([0xff, 0xd8, 0xff]);
+    for (const kind of ["video", "animation", "document", "photo", "voice", "sticker"] as const) {
+      await adapter.port.sendMedia!("5", { kind, bytes, filename: "file", title: "Song", performer: "Artist", thumbnail });
+      const { body } = h.calls.at(-1)!;
+      expect(body.thumbnail).toBe(["video", "animation", "document"].includes(kind) ? "<file thumb.jpg>" : undefined);
+      expect(body.title).toBeUndefined();
+      expect(body.performer).toBeUndefined();
+    }
+  });
+
+  test("sendChatAction maps all six activities and preserves forum topics", async () => {
+    const { h, adapter } = setup();
+    for (const action of ["typing", "upload_photo", "upload_audio", "upload_video", "record_voice", "upload_document"] as const) {
+      await adapter.port.sendChatAction!("-1001", action, "42");
+    }
+    await adapter.port.sendTyping!("5");
+    expect(h.callsTo("/sendChatAction").map((c) => c.body)).toEqual([
+      ...["typing", "upload_photo", "upload_voice", "upload_video", "record_voice", "upload_document"]
+        .map((action) => ({ chat_id: -1001, action, message_thread_id: 42 })),
+      { chat_id: 5, action: "typing" },
+    ]);
+  });
+
+  test("sendChatAction ignores unknown activities and swallows rate limits without retrying", async () => {
+    const { h, adapter } = setup({}, {
+      sendChatAction: () => ({ ok: false, error_code: 429, parameters: { retry_after: 1 } }),
+    });
+    await adapter.port.sendChatAction!("5", "toString" as never);
+    await adapter.port.sendChatAction!("5", "upload_audio");
+    expect(h.calls.map((c) => c.body)).toEqual([{ chat_id: 5, action: "upload_voice" }]);
+  });
+
   test("each kind uses its own method; durations and sizes travel; stickers have no caption", async () => {
     const { h, adapter } = setup();
     await adapter.port.sendMedia!("5", { kind: "voice", bytes, filename: "note.ogg", mime: "audio/ogg", durationSec: 6.6, caption: "hi" });
@@ -984,14 +1037,15 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.8.1");
+    expect(manifest.version).toBe("2.9.0");
+    expect(manifest.minCoreVersion).toBe("0.6.26");
   });
 
   test("the built bundle's instances declare the same tools", async () => {
     const index = JSON.parse(readFileSync(join(import.meta.dir, "../marketplace.json"), "utf8")) as { items: Array<Record<string, any>> };
     const item = index.items.find((i) => i.id === "channel-telegram")!;
-    expect(item.version).toBe("2.8.1");
-    expect(item.minCoreVersion).toBe("0.6.13");
+    expect(item.version).toBe(manifest.version);
+    expect(item.minCoreVersion).toBe(manifest.minCoreVersion);
     const mod = await import(pathToFileURL(join(import.meta.dir, "..", "dist", "channel-telegram", `${item.bundleSha256}.mjs`)).href);
     const drivers: any[] = [];
     mod.default.setup({ channel: (d: unknown) => drivers.push(d) });
@@ -1000,6 +1054,7 @@ describe("channel tools", () => {
     const adapter = drivers[0].createInstance(h.ctx);
     expect(adapter.tools.map((t: { name: string }) => t.name).sort()).toEqual(manifest.permissions.tools);
     expect(typeof adapter.port.sendMedia).toBe("function");
+    expect(typeof adapter.port.sendChatAction).toBe("function");
     expect(typeof adapter.port.react).toBe("function");
     expect(typeof adapter.port.sendPoll).toBe("function");
     expect(typeof adapter.port.stopPoll).toBe("function");
