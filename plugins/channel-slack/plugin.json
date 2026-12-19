@@ -7,9 +7,9 @@
   "risk": "elevated",
   "category": "channel",
   "name": "Slack",
-  "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, optional Slack AI assistant thread status, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+  "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Slack AI assistant thread status via assistant.threads.setStatus when the bot has the optional assistant:write scope, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   "names": { "zh-CN": "Slack 通道" },
-  "descriptions": { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、可选的 Slack AI 助手线程状态、Block Kit 按钮、入群验证、文件和话题。" },
+  "descriptions": { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复；机器人拥有可选的 assistant:write 权限范围时，通过 assistant.threads.setStatus 显示 Slack AI 助手线程状态；支持 Block Kit 按钮、入群验证、文件和话题。" },
   "author": "DejavuMoe",
   "entry": "src/index.ts",
   "permissions": {

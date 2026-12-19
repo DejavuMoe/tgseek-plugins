@@ -147,13 +147,13 @@
       "category": "channel",
       "minCoreVersion": "0.6.26",
       "name": "Slack",
-      "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, optional Slack AI assistant thread status, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
+      "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Slack AI assistant thread status via assistant.threads.setStatus when the bot has the optional assistant:write scope, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
       "author": "DejavuMoe",
       "names": {
         "zh-CN": "Slack 通道"
       },
       "descriptions": {
-        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、可选的 Slack AI 助手线程状态、Block Kit 按钮、入群验证、文件和话题。"
+        "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复；机器人拥有可选的 assistant:write 权限范围时，通过 assistant.threads.setStatus 显示 Slack AI 助手线程状态；支持 Block Kit 按钮、入群验证、文件和话题。"
       },
       "permissions": {
         "channel": [
@@ -177,9 +177,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "d65468cd81b7b1f4b912cf371f1cfa23d02973488d93f1c668ab8f181454d024",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/88fd2b2cdd04a56ce3554de4c9a8ca0dc31ebd5702472868b7086a7bc2e1417f.mjs",
-      "bundleSha256": "88fd2b2cdd04a56ce3554de4c9a8ca0dc31ebd5702472868b7086a7bc2e1417f"
+      "sha256": "36fd14453f500c25590b004d3487ea2a468c3b2991f46a38753203270b5486b6",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/38fb15299b6d0d35bf965f6483646b4111369d0657612bc49506c3c13a034564.mjs",
+      "bundleSha256": "38fb15299b6d0d35bf965f6483646b4111369d0657612bc49506c3c13a034564"
     },
     {
       "id": "channel-telegram",
