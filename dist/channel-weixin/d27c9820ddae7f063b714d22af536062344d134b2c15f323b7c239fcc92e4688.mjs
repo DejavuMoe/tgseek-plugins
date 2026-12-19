@@ -188,7 +188,51 @@ function randomUin() {
 }
 
 // plugins/channel-weixin/src/ilink.ts
-var CHANNEL_VERSION = "1.0.0";
+var CHANNEL_VERSION = "2.1.0";
+function encodeClientVersion(version) {
+  const [major = 0, minor = 0, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  return (major & 255) << 16 | (minor & 255) << 8 | patch & 255;
+}
+var CLIENT_VERSION_NUM = encodeClientVersion(CHANNEL_VERSION);
+var UINT64_KEYS = new Set(["message_id", "msg_id", "svr_id"]);
+var INTEGER_AT = /-?\d+(?![\d.eE+-])/y;
+function parseWeixinApiJson(rawText) {
+  const n = rawText.length;
+  let out = "";
+  let copied = 0;
+  let i = 0;
+  while (i < n) {
+    if (rawText[i] !== '"') {
+      i++;
+      continue;
+    }
+    const start = i + 1;
+    let j = start;
+    while (j < n && rawText[j] !== '"')
+      j += rawText[j] === "\\" ? 2 : 1;
+    if (j >= n)
+      break;
+    i = j + 1;
+    if (!UINT64_KEYS.has(rawText.slice(start, j)))
+      continue;
+    let k = i;
+    while (k < n && /\s/.test(rawText[k]))
+      k++;
+    if (rawText[k] !== ":")
+      continue;
+    k++;
+    while (k < n && /\s/.test(rawText[k]))
+      k++;
+    INTEGER_AT.lastIndex = k;
+    const match = INTEGER_AT.exec(rawText);
+    if (!match)
+      continue;
+    out += `${rawText.slice(copied, k)}"${match[0]}"`;
+    copied = i = k + match[0].length;
+  }
+  return JSON.parse(copied ? out + rawText.slice(copied) : rawText);
+}
+var isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var SESSION_EXPIRED = -14;
 
 class IlinkError extends Error {
@@ -229,21 +273,24 @@ class IlinkClient {
       "Content-Type": "application/json",
       AuthorizationType: "ilink_bot_token",
       "X-WECHAT-UIN": randomUin(),
+      "iLink-App-Id": "bot",
+      "iLink-App-ClientVersion": String(CLIENT_VERSION_NUM),
       ...token ? { Authorization: `Bearer ${token}` } : {}
     };
   }
-  async get(path, signal) {
-    return this.request("GET", path, undefined, signal);
+  async get(path, signal, base) {
+    return this.request("GET", path, undefined, signal, base);
   }
   async post(path, body, signal) {
-    return this.request("POST", path, { ...body, base_info: { channel_version: CHANNEL_VERSION } }, signal);
+    return this.request("POST", path, { ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: "tgseek" } }, signal);
   }
-  async request(method, path, body, signal) {
+  async request(method, path, body, signal, base) {
     const endpoint = path.split("?")[0].replace(/^\/ilink\/bot\//, "");
     const token = this.token();
+    const origin = base ?? (typeof this.base === "function" ? this.base() : this.base);
     let res;
     try {
-      res = await this.http.fetch(`${this.base}${path}`, {
+      res = await this.http.fetch(`${origin}${path}`, {
         method,
         headers: this.headers(),
         ...body !== undefined ? { body: JSON.stringify(body) } : {},
@@ -262,17 +309,28 @@ class IlinkClient {
     }
     if (!res.ok)
       throw new IlinkError(endpoint, res.status, scrub(raw || `HTTP ${res.status}`, token));
+    if (raw.trim() === "")
+      throw new IlinkError(endpoint, res.status, "empty response body");
     let parsed;
     try {
-      parsed = raw ? JSON.parse(raw) : {};
+      parsed = parseWeixinApiJson(raw);
     } catch {
       throw new IlinkError(endpoint, res.status, `invalid response (HTTP ${res.status})`);
+    }
+    if (!isPlainObject(parsed))
+      throw new IlinkError(endpoint, res.status, "invalid response object");
+    for (const field of ["errcode", "ret"]) {
+      if (parsed[field] !== undefined && typeof parsed[field] !== "number")
+        throw new IlinkError(endpoint, res.status, `invalid ${field}`);
     }
     const code = typeof parsed.errcode === "number" && parsed.errcode !== 0 ? parsed.errcode : typeof parsed.ret === "number" && parsed.ret !== 0 ? parsed.ret : 0;
     if (code !== 0)
       throw new IlinkError(endpoint, code, scrub(String(parsed.errmsg ?? "error"), token));
-    if ((endpoint === "sendmessage" || endpoint === "getupdates") && parsed.ret !== 0 && parsed.errcode !== 0) {
-      throw new IlinkError(endpoint, res.status, "missing iLink success receipt");
+    if (endpoint === "getupdates") {
+      if (parsed.msgs !== undefined && !Array.isArray(parsed.msgs))
+        throw new IlinkError(endpoint, res.status, "invalid msgs");
+      if (parsed.get_updates_buf !== undefined && typeof parsed.get_updates_buf !== "string")
+        throw new IlinkError(endpoint, res.status, "invalid get_updates_buf");
     }
     return parsed;
   }
@@ -287,6 +345,11 @@ var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 var MAX_QR_REFRESHES = 5;
+var MIN_POLL_MS = 5000;
+var MAX_POLL_MS = 120000;
+var POLL_SLACK_MS = 1e4;
+var NOTIFY_TIMEOUT_MS = 5000;
+var WEIXIN_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.weixin\.qq\.com$/i;
 var WeixinConfig = z.object({
   tokenSecret: z.string().min(1).max(64).optional().describe("Optional Vault secret (kind weixin_bot_token); leave empty to bind via QR code in the console"),
   apiBase: z.string().regex(/^https:\/\/[^\s/?#]+$/).default("https://ilinkai.weixin.qq.com").describe("WeChat iLink Bot API origin"),
@@ -354,12 +417,45 @@ function createWeixinInstance(ctx, deps = {}) {
   const stored = config.tokenSecret ? undefined : ctx.storage.get("auth");
   let token = config.tokenSecret ? ctx.secrets.resolve(config.tokenSecret) : stored?.token;
   let botId = stored?.botId;
-  const client = new IlinkClient(ctx.http, config.apiBase, () => token);
+  const apiUrl = new URL(config.apiBase);
+  const cdnUrl = new URL(config.cdnBase);
+  function trustedOrigin(value) {
+    if (typeof value !== "string" || !value)
+      return;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/")
+      return;
+    const configured = url.hostname === apiUrl.hostname && url.port === apiUrl.port;
+    return configured || WEIXIN_HOST.test(url.hostname) && !url.port ? url.origin : undefined;
+  }
+  function trustedFullUrl(value) {
+    if (typeof value !== "string" || !value)
+      return;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "https:" || url.username || url.password || url.hash)
+      return;
+    const configured = url.hostname === cdnUrl.hostname && url.port === cdnUrl.port;
+    return configured || WEIXIN_HOST.test(url.hostname) && !url.port ? url.href : undefined;
+  }
+  let activeBaseUrl = (config.tokenSecret ? undefined : trustedOrigin(stored?.baseUrl)) ?? config.apiBase;
+  const client = new IlinkClient(ctx.http, () => activeBaseUrl, () => token);
   const inbound = new Inbound(ctx);
   const seen = new TtlMap(10 * 60000, 1e4);
   const contexts = new TtlMap(CONTEXT_TTL_MS, 20000);
   const typingTickets = new TtlMap(10 * 60000, 5000);
   let running = false;
+  let connected = false;
+  let notifyStarted = false;
   let loop;
   let stopper;
   const contextKey = (chatId) => `context:${chatId}`;
@@ -379,7 +475,7 @@ function createWeixinInstance(ctx, deps = {}) {
   function restoreBinding() {
     if (initialized || !token)
       return;
-    const binding = createHash("sha256").update(JSON.stringify([config.apiBase, token])).digest("hex");
+    const binding = createHash("sha256").update(JSON.stringify([activeBaseUrl, token])).digest("hex");
     const previous = ctx.storage.get("binding");
     if (previous !== undefined && previous !== binding)
       clearBinding();
@@ -435,9 +531,15 @@ function createWeixinInstance(ctx, deps = {}) {
       throw new Error(`file is larger than ${maxBytes} bytes`);
     return plain;
   }
+  function downloadUrlOf(media) {
+    const full = trustedFullUrl(media?.full_url);
+    if (full)
+      return full;
+    const param = media?.encrypt_query_param;
+    return param ? `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}` : undefined;
+  }
   function imageOf(item) {
-    const param = item.media?.encrypt_query_param;
-    const url = param ? `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}` : item.url && /^https:\/\//.test(item.url) ? item.url : undefined;
+    const url = downloadUrlOf(item.media) ?? trustedFullUrl(item.url);
     if (!url)
       return;
     const key = item.aeskey || item.media?.aes_key;
@@ -449,10 +551,9 @@ function createWeixinInstance(ctx, deps = {}) {
     };
   }
   function attachmentOf(kind, media, meta) {
-    const param = media?.encrypt_query_param;
-    if (!param)
+    const url = downloadUrlOf(media);
+    if (!media || !url)
       return;
-    const url = `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}`;
     return {
       kind,
       ...meta,
@@ -500,9 +601,10 @@ function createWeixinInstance(ctx, deps = {}) {
       no_need_thumb: true,
       aeskey: keyHex
     });
-    if (!target.upload_param)
+    const uploadUrl = trustedFullUrl(target.upload_full_url) ?? (target.upload_param ? `${cdn()}/upload?encrypted_query_param=${encodeURIComponent(target.upload_param)}&filekey=${encodeURIComponent(filekey)}` : undefined);
+    if (!uploadUrl)
       throw new Error("WeChat did not return an upload URL");
-    const res = await ctx.http.fetch(`${cdn()}/upload?encrypted_query_param=${encodeURIComponent(target.upload_param)}&filekey=${encodeURIComponent(filekey)}`, {
+    const res = await ctx.http.fetch(uploadUrl, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: cipher
@@ -519,10 +621,19 @@ function createWeixinInstance(ctx, deps = {}) {
   }
   async function sendItems(chatId, contextToken, items) {
     const clientId = crypto.randomUUID();
-    await client.post("/ilink/bot/sendmessage", {
+    const resp = await client.post("/ilink/bot/sendmessage", {
       msg: { from_user_id: "", to_user_id: chatId, client_id: clientId, message_type: 2, message_state: 2, context_token: contextToken, item_list: items }
     });
-    return clientId;
+    const assigned = resp.message_id === undefined ? "" : String(resp.message_id);
+    return isRawId(assigned) && assigned !== "0" ? assigned : clientId;
+  }
+  function replyToOf(msg) {
+    const ref = msg.item_list?.find((item) => item.ref_msg)?.ref_msg;
+    if (!ref)
+      return;
+    const text = (ref.message_item ? textOf({ item_list: [ref.message_item] }) : "") || ref.title?.trim() || "";
+    const id = ref.svr_id === undefined ? "" : String(ref.svr_id);
+    return { messageId: isRawId(id) && id !== "0" ? id : "quoted", ...text ? { text } : {} };
   }
   async function handleMessage(msg) {
     if (msg.message_type === 2)
@@ -563,6 +674,7 @@ function createWeixinInstance(ctx, deps = {}) {
     const textValue = body || placeholder;
     if (!textValue)
       return;
+    const replyTo = replyToOf(msg);
     const message = {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
@@ -576,6 +688,7 @@ function createWeixinInstance(ctx, deps = {}) {
       text: textValue,
       ...images.length ? { images } : {},
       ...attachments.length ? { attachments } : {},
+      ...replyTo ? { replyTo } : {},
       timestampMs: msg.create_time_ms ?? Date.now(),
       raw: msg
     };
@@ -587,8 +700,10 @@ function createWeixinInstance(ctx, deps = {}) {
       const qr = await client.get(`/ilink/bot/get_bot_qrcode?bot_type=${encodeURIComponent(config.botType)}`, signal);
       if (!qr.qrcode || !qr.qrcode_img_content)
         throw new Error("WeChat did not return a QR code");
+      connected = false;
       ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "wait", message: "Scan with WeChat to bind ClawBot" });
       let scanned = false;
+      let pollBase;
       let failures = 0;
       const deadline = Date.now() + 180000;
       while (Date.now() < deadline) {
@@ -597,7 +712,7 @@ function createWeixinInstance(ctx, deps = {}) {
           break;
         let status;
         try {
-          status = await client.get(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qr.qrcode)}`, AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]));
+          status = await client.get(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qr.qrcode)}`, AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]), pollBase);
           failures = 0;
         } catch (err) {
           if (signal.aborted)
@@ -609,7 +724,18 @@ function createWeixinInstance(ctx, deps = {}) {
           ctx.log.debug("weixin QR status poll failed", { err: errorMessage(err) });
           continue;
         }
-        if (status.status === "scaned") {
+        if (status.status === "scaned_but_redirect") {
+          const origin = trustedOrigin(status.redirect_host ? `https://${status.redirect_host}` : undefined);
+          if (origin) {
+            pollBase = origin;
+            ctx.log.info("weixin QR status moved to a regional endpoint", { host: new URL(origin).hostname });
+          } else {
+            ctx.log.warn("weixin ignored an untrusted QR redirect host");
+          }
+          if (!scanned)
+            ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "scaned", message: "Scanned \u2014 confirm in WeChat" });
+          scanned = true;
+        } else if (status.status === "scaned") {
           if (!scanned)
             ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "scaned", message: "Scanned \u2014 confirm in WeChat" });
           scanned = true;
@@ -624,7 +750,9 @@ function createWeixinInstance(ctx, deps = {}) {
           token = newToken;
           botId = status.ilink_bot_id ?? status.bot_id;
           const userId = status.ilink_user_id ?? status.user_id;
-          const auth = { token: newToken, ...botId ? { botId } : {}, ...userId ? { userId } : {} };
+          const baseUrl = trustedOrigin(status.baseurl);
+          activeBaseUrl = baseUrl ?? config.apiBase;
+          const auth = { token: newToken, ...botId ? { botId } : {}, ...userId ? { userId } : {}, ...baseUrl ? { baseUrl } : {} };
           ctx.storage.set("auth", auth);
           ctx.log.info("weixin ClawBot bound", { account: botId });
           return true;
@@ -637,8 +765,9 @@ function createWeixinInstance(ctx, deps = {}) {
   async function pollLoop(signal) {
     let cursor = ctx.storage.get("cursor") ?? "";
     let failures = 0;
+    let nextTimeoutMs = config.pollTimeoutSec * 1000;
     while (!signal.aborted) {
-      const timeout = AbortSignal.timeout((config.pollTimeoutSec + 10) * 1000);
+      const timeout = AbortSignal.timeout(nextTimeoutMs + POLL_SLACK_MS);
       try {
         const res = await client.post("/ilink/bot/getupdates", { get_updates_buf: cursor }, AbortSignal.any([signal, timeout]));
         for (const msg of res.msgs ?? []) {
@@ -649,6 +778,10 @@ function createWeixinInstance(ctx, deps = {}) {
           ctx.storage.set("cursor", res.get_updates_buf);
           cursor = res.get_updates_buf;
         }
+        const asked = res.longpolling_timeout_ms;
+        if (typeof asked === "number" && Number.isFinite(asked) && asked > 0)
+          nextTimeoutMs = Math.min(Math.max(asked, MIN_POLL_MS), MAX_POLL_MS);
+        connected = true;
         if (failures)
           ctx.reportStatus(runningStatus());
         failures = 0;
@@ -660,6 +793,7 @@ function createWeixinInstance(ctx, deps = {}) {
         if (timeout.aborted)
           continue;
         failures++;
+        connected = false;
         ctx.log.warn("weixin polling failed", { err: errorMessage(err), failures });
         ctx.reportStatus({ state: "reconnecting", error: errorMessage(err).slice(0, 200) });
         await sleep(backoffMs(failures, maxRetryMs), signal).catch(() => {
@@ -671,23 +805,39 @@ function createWeixinInstance(ctx, deps = {}) {
   function runningStatus() {
     return { state: "running", ...config.tokenSecret ? { mode: "token" } : {}, ...botId ? { account: botId } : {} };
   }
+  async function notify(kind) {
+    if (!token)
+      return;
+    try {
+      await client.post(`/ilink/bot/msg/${kind}`, {}, AbortSignal.timeout(NOTIFY_TIMEOUT_MS));
+    } catch (err) {
+      ctx.log.debug(`weixin ${kind} failed`, { err: errorMessage(err) });
+    }
+  }
   async function run(signal) {
     let failures = 0;
     while (!signal.aborted) {
       try {
         if (!token && !await login(signal)) {
           running = false;
+          connected = false;
           return;
         }
         failures = 0;
         restoreBinding();
+        connected = true;
         ctx.reportStatus(runningStatus());
+        if (!notifyStarted) {
+          notifyStarted = true;
+          notify("notifystart");
+        }
         await pollLoop(signal);
       } catch (err) {
         if (signal.aborted)
           return;
         if (err instanceof IlinkError && err.isSessionExpired) {
           ctx.log.warn("weixin session expired");
+          connected = false;
           if (config.tokenSecret) {
             ctx.reportStatus({ state: "error", error: "the WeChat session expired; replace the bot token secret" });
             running = false;
@@ -695,11 +845,14 @@ function createWeixinInstance(ctx, deps = {}) {
           }
           token = undefined;
           botId = undefined;
+          activeBaseUrl = config.apiBase;
+          notifyStarted = false;
           ctx.storage.delete("auth");
           clearBinding();
           continue;
         }
         failures++;
+        connected = false;
         ctx.log.warn("weixin connection failed", { err: errorMessage(err), failures });
         ctx.reportStatus({ state: "reconnecting", error: errorMessage(err).slice(0, 200) });
         await sleep(backoffMs(failures, maxRetryMs), signal).catch(() => {
@@ -768,26 +921,33 @@ function createWeixinInstance(ctx, deps = {}) {
   };
   return {
     port,
-    isRunning: () => running,
+    isRunning: () => running && connected,
     async start(sink) {
       inbound.attach(sink);
       restoreBinding();
       stopper = new AbortController;
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       running = true;
+      connected = false;
       loop = run(signal).catch((err) => {
         running = false;
+        connected = false;
         ctx.log.error("weixin channel stopped", { err: errorMessage(err) });
         ctx.reportStatus({ state: "error", error: errorMessage(err).slice(0, 200) });
       });
     },
     async stop() {
       running = false;
+      connected = false;
       stopper?.abort(new Error("instance stopped"));
       await loop?.catch(() => {
         return;
       });
       loop = undefined;
+      if (notifyStarted) {
+        notifyStarted = false;
+        await notify("notifystop");
+      }
       inbound.detach();
     }
   };
@@ -806,12 +966,12 @@ var src_default = definePlugin({
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
   names: { "zh-CN": "\u4E2A\u4EBA\u5FAE\u4FE1\u901A\u9053" },
   descriptions: { "zh-CN": "\u5728\u63A7\u5236\u53F0\u626B\u7801\u7ED1\u5B9A\u4E2A\u4EBA\u5FAE\u4FE1\uFF0C\u901A\u8FC7\u817E\u8BAF iLink Bot API \u6536\u53D1\u6D88\u606F\uFF0C\u652F\u6301\u8F93\u5165\u72B6\u6001\u63D0\u793A\u548C\u52A0\u5BC6\u5A92\u4F53\u4F20\u8F93\u3002" },
-  version: "2.0.2",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
-    network: ["ilinkai.weixin.qq.com", "novac2c.cdn.weixin.qq.com"],
+    network: ["*.weixin.qq.com"],
     secrets: ["weixin_bot_token"],
     storage: ["plugin"],
     tools: [],
@@ -835,6 +995,7 @@ export {
   encryptAes128Ecb,
   itemTypeOf,
   parseAesKey,
+  parseWeixinApiJson,
   randomUin,
   splitText,
   textOf,

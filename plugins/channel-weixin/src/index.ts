@@ -36,11 +36,11 @@ import { backoffMs, errorMessage, Inbound, isRawId, readCapped, sleep, toHex, Tt
 import { decryptAes128Ecb, encryptAes128Ecb } from "./crypto.ts";
 import {
   IlinkClient, IlinkError, UPLOAD_MEDIA_TYPE,
-  type CdnMedia, type GetUpdatesResponse, type MessageItem, type QrCode, type QrStatus, type UploadUrlResponse, type WeixinMessage,
+  type CdnMedia, type GetUpdatesResponse, type MessageItem, type QrCode, type QrStatus, type SendMessageResponse, type UploadUrlResponse, type WeixinMessage,
 } from "./ilink.ts";
 
 export { decryptAes128Ecb, encryptAes128Ecb, parseAesKey, randomUin } from "./crypto.ts";
-export { IlinkClient, IlinkError } from "./ilink.ts";
+export { IlinkClient, IlinkError, parseWeixinApiJson } from "./ilink.ts";
 
 export const PLATFORM = "weixin";
 export const MAX_MESSAGE = 4000;
@@ -54,6 +54,14 @@ export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** iLink refuses uploads above this size. */
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_QR_REFRESHES = 5;
+/** Bounds of the long-poll timeout the server may ask for, and the slack added on top of it. */
+const MIN_POLL_MS = 5_000;
+const MAX_POLL_MS = 120_000;
+const POLL_SLACK_MS = 10_000;
+/** Best-effort lifecycle calls never wait longer than this. */
+const NOTIFY_TIMEOUT_MS = 5_000;
+/** Every Tencent host: the regional iLink endpoints and the CDN. */
+const WEIXIN_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.weixin\.qq\.com$/i;
 
 export const WeixinConfig = z.object({
   tokenSecret: z.string().min(1).max(64).optional()
@@ -83,6 +91,8 @@ export interface StoredAuth {
   token: string;
   botId?: string;
   userId?: string;
+  /** The regional API origin the server named at binding, when it is not the configured one. */
+  baseUrl?: string;
 }
 
 /** Test seams: shorter waits. */
@@ -139,12 +149,39 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
   const stored = config.tokenSecret ? undefined : ctx.storage.get<StoredAuth>("auth");
   let token: string | undefined = config.tokenSecret ? ctx.secrets.resolve(config.tokenSecret) : stored?.token;
   let botId: string | undefined = stored?.botId;
-  const client = new IlinkClient(ctx.http, config.apiBase, () => token);
+  const apiUrl = new URL(config.apiBase);
+  const cdnUrl = new URL(config.cdnBase);
+
+  /** A server-named origin (`redirect_host`, `baseurl`): https, a Tencent host or the configured one, nothing else. */
+  function trustedOrigin(value: unknown): string | undefined {
+    if (typeof value !== "string" || !value) return undefined;
+    let url: URL;
+    try { url = new URL(value); } catch { return undefined; }
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/") return undefined;
+    const configured = url.hostname === apiUrl.hostname && url.port === apiUrl.port;
+    return configured || (WEIXIN_HOST.test(url.hostname) && !url.port) ? url.origin : undefined;
+  }
+
+  /** A complete CDN URL the server returned: https, a Tencent host or the configured CDN host, no credentials. */
+  function trustedFullUrl(value: unknown): string | undefined {
+    if (typeof value !== "string" || !value) return undefined;
+    let url: URL;
+    try { url = new URL(value); } catch { return undefined; }
+    if (url.protocol !== "https:" || url.username || url.password || url.hash) return undefined;
+    const configured = url.hostname === cdnUrl.hostname && url.port === cdnUrl.port;
+    return configured || (WEIXIN_HOST.test(url.hostname) && !url.port) ? url.href : undefined;
+  }
+
+  let activeBaseUrl: string = (config.tokenSecret ? undefined : trustedOrigin(stored?.baseUrl)) ?? config.apiBase;
+  const client = new IlinkClient(ctx.http, () => activeBaseUrl, () => token);
   const inbound = new Inbound(ctx);
   const seen = new TtlMap<string, true>(10 * 60_000, 10_000);
   const contexts = new TtlMap<string, string>(CONTEXT_TTL_MS, 20_000);
   const typingTickets = new TtlMap<string, string>(10 * 60_000, 5_000);
   let running = false;
+  /** Whether the account is bound and the last call to WeChat worked; `isRunning` needs both. */
+  let connected = false;
+  let notifyStarted = false;
   let loop: Promise<void> | undefined;
   let stopper: AbortController | undefined;
 
@@ -165,7 +202,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 
   function restoreBinding() {
     if (initialized || !token) return;
-    const binding = createHash("sha256").update(JSON.stringify([config.apiBase, token])).digest("hex");
+    const binding = createHash("sha256").update(JSON.stringify([activeBaseUrl, token])).digest("hex");
     const previous = ctx.storage.get("binding");
     if (previous !== undefined && previous !== binding) clearBinding();
     const now = Date.now();
@@ -219,11 +256,16 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
     return plain;
   }
 
+  /** Where to fetch a media object: the server's complete URL when it is trusted, else built from the parameter. */
+  function downloadUrlOf(media: CdnMedia | undefined): string | undefined {
+    const full = trustedFullUrl(media?.full_url);
+    if (full) return full;
+    const param = media?.encrypt_query_param;
+    return param ? `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}` : undefined;
+  }
+
   function imageOf(item: NonNullable<MessageItem["image_item"]>): InboundImage | undefined {
-    const param = item.media?.encrypt_query_param;
-    const url = param
-      ? `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}`
-      : item.url && /^https:\/\//.test(item.url) ? item.url : undefined;
+    const url = downloadUrlOf(item.media) ?? trustedFullUrl(item.url);
     if (!url) return undefined;
     const key = item.aeskey || item.media?.aes_key;
     const size = item.mid_size ?? item.hd_size;
@@ -236,9 +278,8 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 
   /** A voice note, file or video on the CDN as a lazy, decrypting loader. */
   function attachmentOf(kind: InboundAttachment["kind"], media: CdnMedia | undefined, meta: Omit<InboundAttachment, "kind" | "load">): InboundAttachment | undefined {
-    const param = media?.encrypt_query_param;
-    if (!param) return undefined;
-    const url = `${cdn()}/download?encrypted_query_param=${encodeURIComponent(param)}`;
+    const url = downloadUrlOf(media);
+    if (!media || !url) return undefined;
     return {
       kind,
       ...meta,
@@ -290,8 +331,10 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       no_need_thumb: true,
       aeskey: keyHex,
     });
-    if (!target.upload_param) throw new Error("WeChat did not return an upload URL");
-    const res = await ctx.http.fetch(`${cdn()}/upload?encrypted_query_param=${encodeURIComponent(target.upload_param)}&filekey=${encodeURIComponent(filekey)}`, {
+    const uploadUrl = trustedFullUrl(target.upload_full_url)
+      ?? (target.upload_param ? `${cdn()}/upload?encrypted_query_param=${encodeURIComponent(target.upload_param)}&filekey=${encodeURIComponent(filekey)}` : undefined);
+    if (!uploadUrl) throw new Error("WeChat did not return an upload URL");
+    const res = await ctx.http.fetch(uploadUrl, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: cipher as BodyInit,
@@ -307,10 +350,21 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 
   async function sendItems(chatId: string, contextToken: string, items: unknown[]): Promise<string> {
     const clientId = crypto.randomUUID();
-    await client.post("/ilink/bot/sendmessage", {
+    const resp = await client.post<SendMessageResponse>("/ilink/bot/sendmessage", {
       msg: { from_user_id: "", to_user_id: chatId, client_id: clientId, message_type: 2, message_state: 2, context_token: contextToken, item_list: items },
     });
-    return clientId;
+    // A zero id is the proto3 default of "none assigned".
+    const assigned = resp.message_id === undefined ? "" : String(resp.message_id);
+    return isRawId(assigned) && assigned !== "0" ? assigned : clientId;
+  }
+
+  /** The message a user quoted, as the reply target of the new one. */
+  function replyToOf(msg: WeixinMessage): InboundMessage["replyTo"] {
+    const ref = msg.item_list?.find((item) => item.ref_msg)?.ref_msg;
+    if (!ref) return undefined;
+    const text = (ref.message_item ? textOf({ item_list: [ref.message_item] }) : "") || ref.title?.trim() || "";
+    const id = ref.svr_id === undefined ? "" : String(ref.svr_id);
+    return { messageId: isRawId(id) && id !== "0" ? id : "quoted", ...(text ? { text } : {}) };
   }
 
   async function handleMessage(msg: WeixinMessage): Promise<void> {
@@ -347,6 +401,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
           : first ? `[文件${first.filename ? ` ${first.filename}` : ""}]` : "";
     const textValue = body || placeholder;
     if (!textValue) return;
+    const replyTo = replyToOf(msg);
     const message: InboundMessage = {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
@@ -360,6 +415,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       text: textValue,
       ...(images.length ? { images } : {}),
       ...(attachments.length ? { attachments } : {}),
+      ...(replyTo ? { replyTo } : {}),
       timestampMs: msg.create_time_ms ?? Date.now(),
       raw: msg,
     };
@@ -372,8 +428,11 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
     for (let refresh = 0; refresh <= MAX_QR_REFRESHES; refresh++) {
       const qr = await client.get<QrCode>(`/ilink/bot/get_bot_qrcode?bot_type=${encodeURIComponent(config.botType)}`, signal);
       if (!qr.qrcode || !qr.qrcode_img_content) throw new Error("WeChat did not return a QR code");
+      connected = false;
       ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "wait", message: "Scan with WeChat to bind ClawBot" });
       let scanned = false;
+      /** The regional endpoint a `scaned_but_redirect` answer names; the status poll follows it. */
+      let pollBase: string | undefined;
       let failures = 0;
       const deadline = Date.now() + 180_000;
       while (Date.now() < deadline) {
@@ -381,7 +440,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
         if (Date.now() >= deadline) break;
         let status: QrStatus;
         try {
-          status = await client.get<QrStatus>(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qr.qrcode)}`, AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]));
+          status = await client.get<QrStatus>(`/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qr.qrcode)}`, AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]), pollBase);
           failures = 0;
         } catch (err) {
           if (signal.aborted) throw err;
@@ -392,7 +451,17 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
           ctx.log.debug("weixin QR status poll failed", { err: errorMessage(err) });
           continue;
         }
-        if (status.status === "scaned") {
+        if (status.status === "scaned_but_redirect") {
+          const origin = trustedOrigin(status.redirect_host ? `https://${status.redirect_host}` : undefined);
+          if (origin) {
+            pollBase = origin;
+            ctx.log.info("weixin QR status moved to a regional endpoint", { host: new URL(origin).hostname });
+          } else {
+            ctx.log.warn("weixin ignored an untrusted QR redirect host");
+          }
+          if (!scanned) ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "scaned", message: "Scanned — confirm in WeChat" });
+          scanned = true;
+        } else if (status.status === "scaned") {
           if (!scanned) ctx.reportStatus({ state: "awaiting_qr", qr: qr.qrcode_img_content, qrStatus: "scaned", message: "Scanned — confirm in WeChat" });
           scanned = true;
         } else if (status.status === "expired") {
@@ -405,7 +474,9 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
           token = newToken;
           botId = status.ilink_bot_id ?? status.bot_id;
           const userId = status.ilink_user_id ?? status.user_id;
-          const auth: StoredAuth = { token: newToken, ...(botId ? { botId } : {}), ...(userId ? { userId } : {}) };
+          const baseUrl = trustedOrigin(status.baseurl);
+          activeBaseUrl = baseUrl ?? config.apiBase;
+          const auth: StoredAuth = { token: newToken, ...(botId ? { botId } : {}), ...(userId ? { userId } : {}), ...(baseUrl ? { baseUrl } : {}) };
           ctx.storage.set("auth", auth);
           ctx.log.info("weixin ClawBot bound", { account: botId });
           return true;
@@ -420,8 +491,9 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
   async function pollLoop(signal: AbortSignal): Promise<void> {
     let cursor = ctx.storage.get<string>("cursor") ?? "";
     let failures = 0;
+    let nextTimeoutMs = config.pollTimeoutSec * 1000;
     while (!signal.aborted) {
-      const timeout = AbortSignal.timeout((config.pollTimeoutSec + 10) * 1000);
+      const timeout = AbortSignal.timeout(nextTimeoutMs + POLL_SLACK_MS);
       try {
         const res = await client.post<GetUpdatesResponse>("/ilink/bot/getupdates", { get_updates_buf: cursor }, AbortSignal.any([signal, timeout]));
         for (const msg of res.msgs ?? []) {
@@ -432,6 +504,9 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
           ctx.storage.set("cursor", res.get_updates_buf);
           cursor = res.get_updates_buf;
         }
+        const asked = res.longpolling_timeout_ms;
+        if (typeof asked === "number" && Number.isFinite(asked) && asked > 0) nextTimeoutMs = Math.min(Math.max(asked, MIN_POLL_MS), MAX_POLL_MS);
+        connected = true;
         if (failures) ctx.reportStatus(runningStatus());
         failures = 0;
       } catch (err) {
@@ -439,6 +514,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
         if (err instanceof IlinkError && err.isSessionExpired) throw err;
         if (timeout.aborted) continue; // an idle long poll
         failures++;
+        connected = false;
         ctx.log.warn("weixin polling failed", { err: errorMessage(err), failures });
         ctx.reportStatus({ state: "reconnecting", error: errorMessage(err).slice(0, 200) });
         await sleep(backoffMs(failures, maxRetryMs), signal).catch(() => undefined);
@@ -450,22 +526,39 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
     return { state: "running", ...(config.tokenSecret ? { mode: "token" } : {}), ...(botId ? { account: botId } : {}) };
   }
 
+  /** Tells WeChat that polling starts or stops; best effort, never waits long and never fails the caller. */
+  async function notify(kind: "notifystart" | "notifystop"): Promise<void> {
+    if (!token) return;
+    try {
+      await client.post(`/ilink/bot/msg/${kind}`, {}, AbortSignal.timeout(NOTIFY_TIMEOUT_MS));
+    } catch (err) {
+      ctx.log.debug(`weixin ${kind} failed`, { err: errorMessage(err) });
+    }
+  }
+
   async function run(signal: AbortSignal): Promise<void> {
     let failures = 0;
     while (!signal.aborted) {
       try {
         if (!token && !(await login(signal))) {
           running = false;
+          connected = false;
           return;
         }
         failures = 0;
         restoreBinding();
+        connected = true;
         ctx.reportStatus(runningStatus());
+        if (!notifyStarted) {
+          notifyStarted = true;
+          void notify("notifystart");
+        }
         await pollLoop(signal);
       } catch (err) {
         if (signal.aborted) return;
         if (err instanceof IlinkError && err.isSessionExpired) {
           ctx.log.warn("weixin session expired");
+          connected = false;
           if (config.tokenSecret) {
             ctx.reportStatus({ state: "error", error: "the WeChat session expired; replace the bot token secret" });
             running = false;
@@ -473,11 +566,14 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
           }
           token = undefined;
           botId = undefined;
+          activeBaseUrl = config.apiBase;
+          notifyStarted = false;
           ctx.storage.delete("auth");
           clearBinding();
           continue;
         }
         failures++;
+        connected = false;
         ctx.log.warn("weixin connection failed", { err: errorMessage(err), failures });
         ctx.reportStatus({ state: "reconnecting", error: errorMessage(err).slice(0, 200) });
         await sleep(backoffMs(failures, maxRetryMs), signal).catch(() => undefined);
@@ -544,7 +640,7 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 
   return {
     port,
-    isRunning: () => running,
+    isRunning: () => running && connected,
 
     async start(sink) {
       inbound.attach(sink);
@@ -552,8 +648,10 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
       stopper = new AbortController();
       const signal = AbortSignal.any([stopper.signal, ctx.signal]);
       running = true;
+      connected = false;
       loop = run(signal).catch((err) => {
         running = false;
+        connected = false;
         ctx.log.error("weixin channel stopped", { err: errorMessage(err) });
         ctx.reportStatus({ state: "error", error: errorMessage(err).slice(0, 200) });
       });
@@ -561,9 +659,14 @@ export function createWeixinInstance(ctx: ChannelInstanceContext<WeixinConfig>, 
 
     async stop() {
       running = false;
+      connected = false;
       stopper?.abort(new Error("instance stopped"));
       await loop?.catch(() => undefined);
       loop = undefined;
+      if (notifyStarted) {
+        notifyStarted = false;
+        await notify("notifystop");
+      }
       inbound.detach();
     },
   };
@@ -584,12 +687,12 @@ export default definePlugin({
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
   names: { "zh-CN": "个人微信通道" },
   descriptions: { "zh-CN": "在控制台扫码绑定个人微信，通过腾讯 iLink Bot API 收发消息，支持输入状态提示和加密媒体传输。" },
-  version: "2.0.2",
+  version: "2.1.0",
   risk: "elevated",
   category: "channel",
   permissions: {
     channel: [PLATFORM],
-    network: ["ilinkai.weixin.qq.com", "novac2c.cdn.weixin.qq.com"],
+    network: ["*.weixin.qq.com"],
     secrets: ["weixin_bot_token"],
     storage: ["plugin"],
     tools: [],

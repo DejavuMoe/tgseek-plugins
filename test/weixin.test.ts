@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { IlinkClient } from "../plugins/channel-weixin/src/ilink.ts";
+import { CHANNEL_VERSION, CLIENT_VERSION_NUM, encodeClientVersion, IlinkClient, IlinkError, parseWeixinApiJson } from "../plugins/channel-weixin/src/ilink.ts";
 import { harness, until, type Harness, type RecordedCall } from "./harness.ts";
 import {
   createWeixinInstance,
@@ -63,6 +63,8 @@ function expectIlinkHeaders(call: RecordedCall, token = TOKEN) {
   expect(call.headers.get("authorization")).toBe(`Bearer ${token}`);
   const uin = call.headers.get("x-wechat-uin")!;
   expect(Buffer.from(uin, "base64").toString()).toMatch(/^\d{1,10}$/);
+  expect(call.headers.get("ilink-app-id")).toBe("bot");
+  expect(call.headers.get("ilink-app-clientversion")).toBe(String(0x00020100));
 }
 
 describe("helpers", () => {
@@ -506,11 +508,71 @@ test("OP-16 failed context writes keep delivery and replies usable", async () =>
   expect(h.callsTo("/sendmessage")[0]!.body.msg.context_token).toBe("new");
 });
 
-test("OP-17 missing or broken send receipts reject", async () => {
-  for (const response of [Response.json({}), new Response(new ReadableStream({ start(c) { c.error(new Error("broken")); } }))]) {
-    const client = new IlinkClient(harness({}, { route: () => response }).ctx.http, "https://x", () => TOKEN);
-    await expect(client.post("/ilink/bot/sendmessage", {})).rejects.toThrow();
+const brokenBody = () => new Response(new ReadableStream({ start(c) { c.error(new Error("broken")); } }));
+const ilink = (route: () => Response) => new IlinkClient(harness({}, { route }).ctx.http, "https://x", () => TOKEN);
+
+test("a proto3 success without ret or errcode is accepted (the 2.0.2 production failure)", async () => {
+  // Tencent omits zero-valued fields: an accepted sendmessage and an idle getupdates are both `{}`.
+  expect(await ilink(() => Response.json({})).post("/ilink/bot/sendmessage", {})).toEqual({});
+  expect(await ilink(() => Response.json({})).post("/ilink/bot/getupdates", {})).toEqual({});
+  expect(await ilink(() => Response.json({ msgs: [], get_updates_buf: "c", longpolling_timeout_ms: 35000 })).post("/ilink/bot/getupdates", {}))
+    .toEqual({ msgs: [], get_updates_buf: "c", longpolling_timeout_ms: 35000 });
+  expect(await ilink(() => Response.json({ ret: 0, errcode: 0 })).post("/ilink/bot/sendmessage", {})).toEqual({ ret: 0, errcode: 0 });
+});
+
+test("OP-17 empty, broken, malformed and failed responses reject", async () => {
+  const rejected = async (route: () => Response, endpoint: string, message: string | RegExp) => {
+    const err = await ilink(route).post(`/ilink/bot/${endpoint}`, {}).catch((e) => e as Error);
+    expect(err).toBeInstanceOf(IlinkError);
+    expect((err as IlinkError).message).toMatch(message);
+    return err as IlinkError;
+  };
+  for (const endpoint of ["sendmessage", "getupdates"]) {
+    await rejected(() => new Response(""), endpoint, "empty response body");
+    await rejected(() => new Response(" \n\t "), endpoint, "empty response body");
+    await rejected(brokenBody, endpoint, "response read failed");
+    await rejected(() => Response.json([]), endpoint, "invalid response object");
+    await rejected(() => new Response("null"), endpoint, "invalid response object");
+    await rejected(() => new Response("7"), endpoint, "invalid response object");
+    await rejected(() => new Response("{oops"), endpoint, "invalid response");
+    await rejected(() => Response.json({ ret: "0" }), endpoint, "invalid ret");
+    await rejected(() => Response.json({ errcode: null }), endpoint, "invalid errcode");
+    expect((await rejected(() => Response.json({ ret: -2, errmsg: "bad param" }), endpoint, "bad param")).code).toBe(-2);
+    const expired = await rejected(() => Response.json({ errcode: -14, errmsg: "session timeout" }), endpoint, "session timeout");
+    expect(expired.isSessionExpired).toBe(true);
   }
+  await rejected(() => Response.json({ msgs: {} }), "getupdates", "invalid msgs");
+  await rejected(() => Response.json({ get_updates_buf: 5 }), "getupdates", "invalid get_updates_buf");
+  await rejected(() => new Response("denied", { status: 401 }), "sendmessage", "denied");
+});
+
+describe("parseWeixinApiJson", () => {
+  test("64-bit ids stay exact as strings", () => {
+    const parsed = parseWeixinApiJson<any>(`{"message_id":9007199254740993123,"msgs":[{ "msg_id" : 18446744073709551615, "svr_id":\n42, "seq": 7 }]}`);
+    expect(parsed.message_id).toBe("9007199254740993123");
+    expect(parsed.msgs[0]).toEqual({ msg_id: "18446744073709551615", svr_id: "42", seq: 7 });
+    expect(JSON.parse("9007199254740993123")).not.toBe(9007199254740993123n); // what a plain parse would have lost
+  });
+
+  test("text inside JSON strings is never rewritten", () => {
+    const text = 'say "message_id": 9007199254740993123 and msg_id:1';
+    const raw = JSON.stringify({ text, message_id: 9007199254740993123n.toString(), note: "\\\"svr_id\":5" });
+    const parsed = parseWeixinApiJson<any>(raw.replace('"9007199254740993123"', "9007199254740993123"));
+    expect(parsed.text).toBe(text);
+    expect(parsed.message_id).toBe("9007199254740993123");
+    expect(parsed.note).toBe(JSON.parse(raw).note);
+    // a string value of a key, and non-integers, are left alone
+    expect(parseWeixinApiJson<any>('{"message_id":"abc","msg_id":1.5,"svr_id":1e3,"x":{"message_id":null}}'))
+      .toEqual({ message_id: "abc", msg_id: 1.5, svr_id: 1000, x: { message_id: null } });
+    expect(() => parseWeixinApiJson("{")).toThrow();
+  });
+
+  test("the client version is 0x00MMNNPP of the channel version", () => {
+    expect(CHANNEL_VERSION).toBe("2.1.0");
+    expect(encodeClientVersion("2.1.0")).toBe(0x00020100);
+    expect(encodeClientVersion("1.20.3")).toBe(0x00011403);
+    expect(CLIENT_VERSION_NUM).toBe(0x00020100);
+  });
 });
 
 test("OP-43 adopt the 2.0.1 cursor and string context on first binding", async () => {
@@ -543,7 +605,7 @@ test("OP-44 consecutive QR errors terminate with restart guidance", async () => 
     get_qrcode_status: () => new Response("", { status: 502 }),
   });
   await adapter.start(() => {});
-  await until(() => !adapter.isRunning!() || h.callsTo("/get_qrcode_status").length > 7);
+  await until(() => h.statuses.some((s) => s.state === "error"));
   expect(h.statuses.at(-1)).toMatchObject({ state: "error", error: expect.stringMatching(/restart/i) });
 });
 
@@ -571,4 +633,359 @@ test("OP-16 and OP-43 purge expired and excess contexts at startup", async () =>
   expect(h.storage.has("context:expired")).toBe(false);
   expect(h.storage.size).toBeLessThan(4800);
   await adapter.port.send(USER, { text: "hi", format: "plain" });
+});
+
+const SZ = "sz.ilinkai.weixin.qq.com";
+const SZ_URL = `https://${SZ}`;
+const SZ_CDN = "sz.novac2c.cdn.weixin.qq.com";
+const BIG_ID = "9007199254740993123";
+
+describe("production protocol parity (iLink 2.4.10)", () => {
+  test("an idle poll answering {} keeps the channel up, never reconnecting", async () => {
+    const { h, adapter } = setup({ tokenSecret: "wx" }, { getupdates: async () => { await Bun.sleep(5); return {}; }, sendmessage: () => ({}) }, { wx: TOKEN });
+    seedContext(h.storage, "ctx");
+    await adapter.start(async () => undefined);
+    await until(() => h.callsTo("/getupdates").length >= 3);
+    expect(h.statuses.map((s) => s.state)).toEqual(["running"]);
+    expect(adapter.isRunning!()).toBe(true);
+    expect(h.logs.filter((l) => l.level === "warn")).toEqual([]);
+    const id = await adapter.port.send(USER, { text: "hi", format: "plain" });
+    expect(id).toMatch(/^[0-9a-f-]{36}$/); // {} assigns no id: the client id stands
+  });
+
+  test("requests carry the app headers and base_info", async () => {
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
+    await adapter.start(async () => undefined);
+    const poll = await until(() => h.callsTo("/getupdates")[0]);
+    expectIlinkHeaders(poll);
+    expect(poll.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek" });
+  });
+
+  test("sendmessage returns the server-assigned 64-bit message_id exactly, or the client id", async () => {
+    let reply = `{"message_id":${BIG_ID}}`;
+    const { h, adapter } = setup({ tokenSecret: "wx" }, { sendmessage: () => new Response(reply) }, { wx: TOKEN });
+    seedContext(h.storage, "ctx");
+    expect(await adapter.port.send(USER, { text: "a", format: "plain" })).toBe(BIG_ID);
+    reply = "{}";
+    const fallback = await adapter.port.send(USER, { text: "b", format: "plain" });
+    expect(fallback).toBe(h.callsTo("/sendmessage")[1]!.body.msg.client_id);
+    reply = '{"message_id":0}';
+    expect(await adapter.port.send(USER, { text: "c", format: "plain" })).toBe(h.callsTo("/sendmessage")[2]!.body.msg.client_id);
+  });
+
+  test("inbound 64-bit message ids are exact and de-duplicated", async () => {
+    let delivered = false;
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {
+      getupdates: async () => {
+        await Bun.sleep(5);
+        if (delivered) return {};
+        delivered = true;
+        const msg = (id: string) => `{"message_id":${id},"from_user_id":"${USER}","message_type":1,"item_list":[{"type":1,"text_item":{"text":"hi"}}]}`;
+        return new Response(`{"msgs":[${msg("9007199254740993123")},${msg("9007199254740993124")},${msg("9007199254740993123")}],"get_updates_buf":"c"}`);
+      },
+    }, { wx: TOKEN });
+    await adapter.start((e) => void h.events.push(e));
+    await until(() => h.events.length >= 2);
+    await Bun.sleep(30);
+    expect(h.events.map((e) => e.message.messageId)).toEqual(["9007199254740993123", "9007199254740993124"]);
+  });
+
+  test("ref_msg becomes the reply target", async () => {
+    let delivered = false;
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {
+      getupdates: async () => {
+        await Bun.sleep(5);
+        if (delivered) return {};
+        delivered = true;
+        return {
+          msgs: [
+            { message_id: 1, from_user_id: USER, message_type: 1, item_list: [{ type: 1, text_item: { text: "同意" }, ref_msg: { title: "Alice", svr_id: BIG_ID, message_item: { type: 1, text_item: { text: "周五开会？" } } } }] },
+            { message_id: 2, from_user_id: USER, message_type: 1, item_list: [{ type: 1, text_item: { text: "好" }, ref_msg: { title: "[图片]" } }] },
+            { message_id: 3, from_user_id: USER, message_type: 1, item_list: [{ type: 1, text_item: { text: "plain" } }] },
+          ],
+        };
+      },
+    }, { wx: TOKEN });
+    await adapter.start((e) => void h.events.push(e));
+    await until(() => h.events.length >= 3);
+    const [quoted, titleOnly, plain] = h.events.map((e) => e.message);
+    expect(quoted.text).toBe("同意");
+    expect(quoted.replyTo).toEqual({ messageId: BIG_ID, text: "周五开会？" });
+    expect(titleOnly.replyTo).toEqual({ messageId: "quoted", text: "[图片]" });
+    expect(plain.replyTo).toBeUndefined();
+  });
+
+  test("notifystart when polling starts and notifystop on stop; their failures never block", async () => {
+    const { h, adapter } = setup({ tokenSecret: "wx" }, {}, { wx: TOKEN });
+    await adapter.start(async () => undefined);
+    const start = await until(() => h.callsTo("/notifystart")[0]);
+    expect(start.method).toBe("POST");
+    expect(start.url.pathname).toBe("/ilink/bot/msg/notifystart");
+    expectIlinkHeaders(start);
+    expect(start.body.base_info).toEqual({ channel_version: "2.1.0", bot_agent: "tgseek" });
+    await adapter.stop();
+    expect(h.callsTo("/notifystop")).toHaveLength(1);
+    expect(h.callsTo("/notifystop")[0]!.url.pathname).toBe("/ilink/bot/msg/notifystop");
+
+    const failing = setup({ tokenSecret: "wx" }, { notifystart: () => new Response("no", { status: 500 }), notifystop: () => new Response("", { status: 200 }) }, { wx: TOKEN });
+    await failing.adapter.start(async () => undefined);
+    await until(() => failing.h.callsTo("/getupdates").length > 0);
+    expect(failing.adapter.isRunning!()).toBe(true);
+    await failing.adapter.stop();
+    expect(failing.h.callsTo("/notifystop")).toHaveLength(1);
+    expect(failing.h.logs.some((l) => l.level === "debug" && l.msg.includes("notifystart"))).toBe(true);
+
+    const unbound = setup({}, { get_bot_qrcode: () => ({ qrcode: "q", qrcode_img_content: "i" }), get_qrcode_status: () => ({ status: "wait" }) });
+    await unbound.adapter.start(async () => undefined);
+    await until(() => unbound.h.statuses.length > 0);
+    await unbound.adapter.stop();
+    expect(unbound.h.callsTo("/notifystart")).toHaveLength(0);
+    expect(unbound.h.callsTo("/notifystop")).toHaveLength(0);
+  });
+
+  test("longpolling_timeout_ms sets the next poll's timeout, clamped", async () => {
+    const spy = spyOn(AbortSignal, "timeout");
+    try {
+      const asked = [1000, 20_000, 900_000, 0];
+      const { h, adapter } = setup({ tokenSecret: "wx", pollTimeoutSec: 35 }, {
+        getupdates: async () => { await Bun.sleep(5); return asked.length ? { longpolling_timeout_ms: asked.shift() } : {}; },
+      }, { wx: TOKEN });
+      await adapter.start(async () => undefined);
+      await until(() => h.callsTo("/getupdates").length >= 6);
+      const polls = spy.mock.calls.map((c) => c[0]).filter((ms) => ms !== 5000); // 5000: the notify call
+      expect(polls.slice(0, 6)).toEqual([
+        45_000, // the configured 35 s + 10 s
+        15_000, // the server asked for 1 s: raised to 5 s
+        30_000, // 20 s
+        130_000, // 900 s: capped at 120 s
+        130_000, // a non-positive value keeps the last one
+        130_000,
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("isRunning is false while awaiting_qr and reconnecting, true once connected", async () => {
+    let confirmed = false;
+    const { h, adapter } = setup({}, {
+      get_bot_qrcode: () => ({ qrcode: "q", qrcode_img_content: "img" }),
+      get_qrcode_status: () => (confirmed ? { status: "confirmed", bot_token: TOKEN, ilink_bot_id: "b" } : { status: "wait" }),
+    });
+    expect(adapter.isRunning!()).toBe(false);
+    await adapter.start(async () => undefined);
+    await until(() => h.statuses.some((s) => s.state === "awaiting_qr"));
+    expect(adapter.isRunning!()).toBe(false);
+    confirmed = true;
+    await until(() => h.callsTo("/getupdates").length > 0);
+    expect(adapter.isRunning!()).toBe(true);
+    await adapter.stop();
+    expect(adapter.isRunning!()).toBe(false);
+
+    let n = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const down = setup({ tokenSecret: "wx" }, {
+      getupdates: async () => {
+        n++;
+        if (n === 1) return new Response("boom", { status: 502 });
+        if (n === 2) await gate;
+        await Bun.sleep(5);
+        return {};
+      },
+    }, { wx: TOKEN });
+    await down.adapter.start(async () => undefined);
+    expect(down.adapter.isRunning!()).toBe(true);
+    await until(() => down.h.statuses.some((s) => s.state === "reconnecting"));
+    expect(down.adapter.isRunning!()).toBe(false);
+    release();
+    await until(() => down.h.statuses.filter((s) => s.state === "running").length >= 2);
+    expect(down.adapter.isRunning!()).toBe(true);
+  });
+
+  test("an expired session is not running while the QR code is shown again", async () => {
+    const { h, adapter } = setup({}, {
+      get_bot_qrcode: () => ({ qrcode: "q", qrcode_img_content: "img" }),
+      get_qrcode_status: () => ({ status: "wait" }),
+      getupdates: () => ({ errcode: -14, errmsg: "session timeout" }),
+    });
+    h.storage.set("auth", { token: TOKEN, botId: "b", baseUrl: SZ_URL });
+    // the stored binding is read when an instance is created, so create one over the prepared storage
+    const again = createWeixinInstance(h.ctx, { qrPollMs: 5, maxRetryMs: 20 });
+    active.push({ h: h as Harness<unknown>, stop: () => again.stop() });
+    await again.start(async () => undefined);
+    await until(() => h.statuses.some((s) => s.state === "awaiting_qr"));
+    expect(again.isRunning!()).toBe(false);
+    expect(h.storage.has("auth")).toBe(false);
+    expect(h.callsTo("/get_bot_qrcode")[0]!.url.host).toBe(API); // the regional endpoint is forgotten with the session
+  });
+});
+
+describe("regional endpoints", () => {
+  function bindingSetup(status: Record<string, unknown>[], extra: Record<string, Answer> = {}) {
+    const queue = [...status];
+    return setup({}, {
+      get_bot_qrcode: () => ({ qrcode: "qr-1", qrcode_img_content: "img" }),
+      get_qrcode_status: () => queue.shift() ?? queue.at(-1) ?? { status: "wait" },
+      ...extra,
+    });
+  }
+
+  test("scaned_but_redirect moves the QR status poll to the validated regional host", async () => {
+    const { h, adapter } = bindingSetup([
+      { status: "wait" },
+      { status: "scaned_but_redirect", redirect_host: SZ },
+      { status: "scaned" },
+      { status: "confirmed", bot_token: TOKEN, ilink_bot_id: "b", baseurl: SZ_URL },
+    ]);
+    await adapter.start(async () => undefined);
+    await until(() => h.callsTo("/getupdates").length > 0);
+    expect(h.callsTo("/get_qrcode_status").map((c) => c.url.host)).toEqual([API, API, SZ, SZ]);
+    expect(h.callsTo("/get_qrcode_status")[2]!.url.searchParams.get("qrcode")).toBe("qr-1");
+    expect(h.statuses.filter((s) => s.qrStatus === "scaned")).toHaveLength(1);
+  });
+
+  test("an untrusted redirect_host or baseurl is ignored, never contacted", async () => {
+    for (const bad of ["evil.example.com", "evil.example.com/x", "sz.ilinkai.weixin.qq.com@evil.example.com", "ilinkai.weixin.qq.com.evil.example.com", "weixin.qq.com", "sz.ilinkai.weixin.qq.com:8443", "sz.ilinkai.weixin.qq.com?x=1"]) {
+      const { h, adapter } = bindingSetup([
+        { status: "scaned_but_redirect", redirect_host: bad },
+        { status: "confirmed", bot_token: TOKEN, ilink_bot_id: "b", baseurl: `https://${bad}` },
+      ]);
+      await adapter.start(async () => undefined);
+      await until(() => h.callsTo("/getupdates").length > 0);
+      expect(new Set(h.calls.map((c) => c.url.host))).toEqual(new Set([API]));
+      expect(h.storage.get("auth")).toEqual({ token: TOKEN, botId: "b" });
+      await adapter.stop();
+    }
+    const insecure = bindingSetup([{ status: "confirmed", bot_token: TOKEN, baseurl: "http://sz.ilinkai.weixin.qq.com" }]);
+    await insecure.adapter.start(async () => undefined);
+    await until(() => insecure.h.callsTo("/getupdates").length > 0);
+    expect(insecure.h.callsTo("/getupdates")[0]!.url.host).toBe(API);
+    expect(insecure.h.storage.get("auth")).toEqual({ token: TOKEN });
+  });
+
+  test("confirmed saves a validated baseurl, uses it for every call and restores it after a restart", async () => {
+    let delivered = false;
+    const { h, adapter } = bindingSetup([{ status: "confirmed", bot_token: TOKEN, ilink_bot_id: "b", baseurl: `${SZ_URL}/` }], {
+      getupdates: async () => {
+        await Bun.sleep(5);
+        if (delivered) return {};
+        delivered = true;
+        return { msgs: [{ message_id: 1, from_user_id: USER, message_type: 1, context_token: "ctx", item_list: [{ type: 1, text_item: { text: "hi" } }] }] };
+      },
+    });
+    await adapter.start((e) => void h.events.push(e));
+    await until(() => h.events.length > 0);
+    expect(h.storage.get("auth")).toEqual({ token: TOKEN, botId: "b", baseUrl: SZ_URL });
+    expect(h.callsTo("/get_bot_qrcode")[0]!.url.host).toBe(API);
+    expect(h.callsTo("/getupdates")[0]!.url.host).toBe(SZ);
+    await adapter.port.send(USER, { text: "yo", format: "plain" });
+    expect(h.callsTo("/sendmessage")[0]!.url.host).toBe(SZ);
+    expect(h.storage.get("binding")).toBe(createHash("sha256").update(JSON.stringify([SZ_URL, TOKEN])).digest("hex"));
+    await adapter.stop();
+
+    const callsBefore = h.calls.length;
+    const restarted = createWeixinInstance(h.ctx, { qrPollMs: 5, maxRetryMs: 20 });
+    active.push({ h: h as Harness<unknown>, stop: () => restarted.stop() });
+    await restarted.start(async () => undefined);
+    await until(() => h.calls.slice(callsBefore).some((c) => c.url.pathname.endsWith("/getupdates")));
+    expect(new Set(h.calls.slice(callsBefore).map((c) => c.url.host))).toEqual(new Set([SZ]));
+    expect(h.callsTo("/get_bot_qrcode")).toHaveLength(1);
+    await restarted.port.send(USER, { text: "again", format: "plain" }); // the context survived: same binding
+    expect(h.callsTo("/sendmessage").at(-1)!.url.host).toBe(SZ);
+  });
+
+  test("a stored baseUrl that is no longer trusted falls back to the configured origin", async () => {
+    const { h, adapter } = setup();
+    h.storage.set("auth", { token: TOKEN, botId: "b", baseUrl: "https://evil.example.com" });
+    const again = createWeixinInstance(h.ctx, { qrPollMs: 5, maxRetryMs: 20 });
+    active.push({ h: h as Harness<unknown>, stop: () => again.stop() });
+    await again.start(async () => undefined);
+    await until(() => h.callsTo("/getupdates").length > 0);
+    expect(h.callsTo("/getupdates")[0]!.url.host).toBe(API);
+    void adapter;
+  });
+});
+
+describe("direct CDN URLs", () => {
+  const KEY_HEX = "00112233445566778899aabbccddeeff";
+  const aes = Buffer.from(KEY_HEX).toString("base64");
+  const PLAIN = new TextEncoder().encode("%PDF-1.7 direct");
+
+  function inboundSetup(media: Record<string, unknown>) {
+    let delivered = false;
+    const s = setup({ tokenSecret: "wx" }, {
+      getupdates: async () => {
+        await Bun.sleep(5);
+        if (delivered) return {};
+        delivered = true;
+        return { msgs: [{ message_id: 1, from_user_id: USER, message_type: 1, item_list: [{ type: 4, file_item: { media: { aes_key: aes, ...media }, file_name: "a.pdf", len: String(PLAIN.byteLength) } }] }] };
+      },
+      cdn: () => new Response(encryptAes128Ecb(PLAIN, KEY_HEX) as BlobPart),
+      download: () => new Response(encryptAes128Ecb(PLAIN, KEY_HEX) as BlobPart),
+    }, { wx: TOKEN });
+    return s;
+  }
+
+  test("media.full_url is fetched when it is a Tencent host", async () => {
+    const { h, adapter } = inboundSetup({ full_url: `https://${SZ_CDN}/c2c/download?encrypted_query_param=zzz&taskid=1` });
+    await adapter.start((e) => void h.events.push(e));
+    await until(() => h.events.length > 0);
+    expect(h.events[0].message.attachments).toHaveLength(1); // no encrypt_query_param needed
+    expect(new TextDecoder().decode(await h.events[0].message.attachments[0].load())).toBe("%PDF-1.7 direct");
+    expect(h.callsTo("/download")[0]!.url.href).toBe(`https://${SZ_CDN}/c2c/download?encrypted_query_param=zzz&taskid=1`);
+  });
+
+  test("an untrusted media.full_url is never fetched: the parameter's CDN URL is used, or nothing", async () => {
+    for (const full_url of ["https://evil.example.com/download?x=1", `http://${SZ_CDN}/c2c/download`, `https://user:pw@${SZ_CDN}/c2c/download`, "https://notweixin.qq.com/x", "ftp://a.weixin.qq.com/x"]) {
+      const { h, adapter } = inboundSetup({ full_url, encrypt_query_param: "enc=1" });
+      await adapter.start((e) => void h.events.push(e));
+      await until(() => h.events.length > 0);
+      await h.events[0].message.attachments[0].load();
+      expect(h.callsTo("/download").map((c) => c.url.host)).toEqual([CDN]);
+      expect(h.callsTo("/download")[0]!.url.searchParams.get("encrypted_query_param")).toBe("enc=1");
+      await adapter.stop();
+    }
+    const { h, adapter } = inboundSetup({ full_url: "https://evil.example.com/download?x=1" });
+    await adapter.start((e) => void h.events.push(e));
+    await until(() => h.callsTo("/getupdates").length >= 3);
+    expect(h.events).toEqual([]); // nothing downloadable and no text: nothing to deliver
+    expect(h.calls.some((c) => c.url.host === "evil.example.com")).toBe(false);
+  });
+
+  function uploadSetup(target: Record<string, unknown>) {
+    const sent: RecordedCall[] = [];
+    const s = setup({ tokenSecret: "wx" }, {
+      getuploadurl: () => ({ ...target }),
+      cdn: () => new Response("", { status: 200, headers: { "x-encrypted-param": "down=1" } }),
+      upload: () => new Response("", { status: 200, headers: { "x-encrypted-param": "down=2" } }),
+      sendmessage: (call) => (sent.push(call), {}),
+    }, { wx: TOKEN });
+    seedContext(s.h.storage, "ctx-U");
+    return { ...s, sent };
+  }
+  const photo = { kind: "photo" as const, bytes: new Uint8Array([1, 2, 3]), filename: "a.png", mime: "image/png" };
+
+  test("upload_full_url is used when trusted, even without upload_param", async () => {
+    const { h, adapter, sent } = uploadSetup({ upload_full_url: `https://${SZ_CDN}/c2c/upload?encrypted_query_param=aaa&filekey=fk` });
+    await adapter.port.sendMedia!(USER, photo);
+    const upload = h.callsTo("/upload")[0]!;
+    expect(upload.url.href).toBe(`https://${SZ_CDN}/c2c/upload?encrypted_query_param=aaa&filekey=fk`);
+    expect(upload.method).toBe("POST");
+    expect(upload.headers.get("authorization")).toBeNull();
+    expect(sent[0]!.body.msg.item_list[0].image_item.media.encrypt_query_param).toBe("down=2");
+  });
+
+  test("an untrusted upload_full_url is never contacted: the parameter's CDN URL is used, or the upload fails", async () => {
+    const withParam = uploadSetup({ upload_param: "up=1", upload_full_url: "https://evil.example.com/upload?encrypted_query_param=aaa" });
+    await withParam.adapter.port.sendMedia!(USER, photo);
+    expect(withParam.h.calls.some((c) => c.url.host === "evil.example.com")).toBe(false);
+    expect(withParam.h.callsTo("/upload")[0]!.url.host).toBe(CDN);
+    expect(withParam.h.callsTo("/upload")[0]!.url.searchParams.get("encrypted_query_param")).toBe("up=1");
+
+    const without = uploadSetup({ upload_full_url: "https://evil.example.com/upload?encrypted_query_param=aaa" });
+    await expect(without.adapter.port.sendMedia!(USER, photo)).rejects.toThrow("upload URL");
+    expect(without.h.calls.some((c) => c.url.host === "evil.example.com")).toBe(false);
+    expect(without.sent).toHaveLength(0);
+  });
 });

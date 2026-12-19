@@ -282,7 +282,7 @@
       "id": "channel-weixin",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.0.2",
+      "version": "2.1.0",
       "risk": "elevated",
       "category": "channel",
       "minCoreVersion": "0.6.9",
@@ -304,8 +304,7 @@
           "plugin"
         ],
         "network": [
-          "ilinkai.weixin.qq.com",
-          "novac2c.cdn.weixin.qq.com"
+          "*.weixin.qq.com"
         ],
         "secrets": [
           "weixin_bot_token"
@@ -313,9 +312,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-weixin/plugin.json",
-      "sha256": "12edbe1add0e7bbf8ec73f49a956df2048036b745776eafaafd73f7c4e8bec73",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/69d3f068ccfacdcf6d46c1dd7d000580cd0aed916bfc452a8f4fb0b51e93f1f3.mjs",
-      "bundleSha256": "69d3f068ccfacdcf6d46c1dd7d000580cd0aed916bfc452a8f4fb0b51e93f1f3"
+      "sha256": "cd421e7c370ffa154436e3eb71ea8497dd85a5defb3aba335637ce6d4db1f57c",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-weixin/d27c9820ddae7f063b714d22af536062344d134b2c15f323b7c239fcc92e4688.mjs",
+      "bundleSha256": "d27c9820ddae7f063b714d22af536062344d134b2c15f323b7c239fcc92e4688"
     },
     {
       "id": "feed-watch",

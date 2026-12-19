@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "channel-weixin",
   "kind": "plugin",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "minCoreVersion": "0.6.9",
   "risk": "elevated",
   "category": "channel",
@@ -21,8 +21,7 @@
       "plugin"
     ],
     "network": [
-      "ilinkai.weixin.qq.com",
-      "novac2c.cdn.weixin.qq.com"
+      "*.weixin.qq.com"
     ],
     "secrets": [
       "weixin_bot_token"
