@@ -1105,7 +1105,7 @@ function createFeishuInstance(ctx, deps = {}) {
       timestampMs: Number(msg.create_time) || Date.now(),
       raw: event
     };
-    await inbound.emit({ type: "message", message });
+    await inbound.dispatch({ type: "message", message });
   }
   async function onMembers(kind, event) {
     const chat = await chatInfo(event.chat_id);
@@ -1118,7 +1118,7 @@ function createFeishuInstance(ctx, deps = {}) {
         await removeMember(event.chat_id, userId).catch((err) => ctx.log.warn("feishu: banned member could not be removed", { err: errorMessage(err) }));
         continue;
       }
-      await inbound.emit({ type: "member", event: {
+      await inbound.dispatch({ type: "member", event: {
         instanceId: ctx.instanceId,
         platform: PLATFORM,
         chatId: event.chat_id,
@@ -1135,7 +1135,7 @@ function createFeishuInstance(ctx, deps = {}) {
   async function onBotMembership(kind, event) {
     if (kind === "self_removed")
       chats.delete(event.chat_id);
-    await inbound.emit({ type: "member", event: {
+    await inbound.dispatch({ type: "member", event: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: event.chat_id,
@@ -1166,7 +1166,7 @@ function createFeishuInstance(ctx, deps = {}) {
       answers.set(eventId, resolve);
       setTimeout(() => resolve(undefined), ANSWER_WAIT_MS);
     });
-    inbound.emit({ type: "action", action: {
+    await inbound.dispatch({ type: "action", action: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: p2p ? userId : chatId,
@@ -1192,7 +1192,7 @@ function createFeishuInstance(ctx, deps = {}) {
     const emoji = reactionList([feishuReactionEmoji(type)]);
     if (!emoji.length)
       return;
-    await inbound.emit({ type: "reaction", reaction: {
+    await inbound.dispatch({ type: "reaction", reaction: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: target.chatId,
@@ -1850,19 +1850,17 @@ function createFeishuInstance(ctx, deps = {}) {
         return text("invalid JSON", 400);
       }
       let authentic = false;
+      let replayKey;
       const signature = req.headers.get("x-lark-signature");
       if (encryptKey && signature) {
         const timestamp = req.headers.get("x-lark-request-timestamp") ?? "";
         const nonce = req.headers.get("x-lark-request-nonce") ?? "";
         if (!/^\d{1,13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) > 5 * 60000)
           return text("stale signature", 401);
-        const replayKey = `${timestamp}:${nonce}:${signature}`;
-        if (webhookReplay.has(replayKey))
-          return text("duplicate request", 409);
-        webhookReplay.set(replayKey, true);
         const ok = await verifyLarkSignature(encryptKey, timestamp, nonce, raw, signature);
         if (!ok)
           return text("invalid signature", 401);
+        replayKey = `${timestamp}:${nonce}:${signature}`;
         authentic = true;
       }
       if (body.encrypt !== undefined) {
@@ -1889,9 +1887,25 @@ function createFeishuInstance(ctx, deps = {}) {
         return json({ challenge: body.challenge });
       if (!running)
         return text("not ready", 503);
-      if (body.header?.event_type === "card.action.trigger")
-        return json(await onEnvelope(body));
-      onEnvelope(body).catch((err) => ctx.log.warn("feishu event failed", { err: errorMessage(err) }));
+      if (replayKey) {
+        if (webhookReplay.has(replayKey))
+          return text("duplicate request", 409);
+        webhookReplay.set(replayKey, true);
+      }
+      if (body.header?.event_type === "card.action.trigger") {
+        try {
+          return json(await onEnvelope(body));
+        } catch (err) {
+          if (replayKey)
+            webhookReplay.delete(replayKey);
+          throw err;
+        }
+      }
+      onEnvelope(body).catch((err) => {
+        if (replayKey)
+          webhookReplay.delete(replayKey);
+        ctx.log.warn("feishu event failed", { err: errorMessage(err) });
+      });
       return json({});
     }
   };

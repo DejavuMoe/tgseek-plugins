@@ -179,6 +179,22 @@ describe("reverse WebSocket: events and outbound", () => {
     expect(await sender({ anonymous: null })).toMatchObject({ kind: "user", id: "42" });
   });
 
+  test("distinct member notices dispatch while exact notice replays are deduplicated", async () => {
+    const { h, adapter } = setup({ segmentDelayMs: 0 });
+    await adapter.start(async (e) => void h.events.push(e));
+    const impl = reverse(adapter)!;
+    await until(() => impl.actions().includes("get_group_list"));
+    const notice = (userId: number) => ({ post_type: "notice", notice_type: "group_increase", sub_type: "approve", group_id: GROUP, user_id: userId, operator_id: 0, time: 1_700_000_000 });
+    const first = notice(42);
+    impl.event(first);
+    impl.event(notice(43));
+    await until(() => h.events.length === 2);
+    impl.event(first);
+    await Bun.sleep(10);
+    expect(h.events).toHaveLength(2);
+    await adapter.stop();
+  });
+
   test("group message with CQ codes: mention, reply context and images", async () => {
     const { h, adapter } = setup();
     await adapter.start(async (e) => void h.events.push(e));
@@ -396,6 +412,21 @@ describe("HTTP POST + HTTP API", () => {
     expect(h.events).toHaveLength(1);
     await adapter.port.send(String(GROUP), { text: "reply", format: "plain" });
     expect(h.callsTo("/send_group_msg")[0]!.body).toEqual({ group_id: GROUP, message: [{ type: "text", data: { text: "reply" } }] });
+  });
+
+  test("failed webhook dispatch returns 500 and retry succeeds", async () => {
+    const { h, adapter } = setup({ mode: "http", httpApiUrl: "http://127.0.0.1:5700", signatureSecret: "sig", segmentDelayMs: 0 });
+    let calls = 0;
+    await adapter.start(async (e) => { calls++; if (calls === 1) throw new Error("temporary"); h.events.push(e); });
+    const body = JSON.stringify({ self_id: Number(SELF), time: 1, ...groupMessage(42, "retry", 13) });
+    const signature = `sha1=${await hmacHex("SHA-1", SECRET, body)}`;
+    const req = () => new Request("http://x/webhooks/channel/inst1", { method: "POST", body, headers: { "x-signature": signature } });
+    expect((await adapter.handleWebhook!(req())).status).toBe(500);
+    expect((await adapter.handleWebhook!(req())).status).toBe(204);
+    await until(() => h.events[0]);
+    expect(calls).toBe(2);
+    expect(h.events).toHaveLength(1);
+    await adapter.stop();
   });
 
   test("http mode needs a signature secret", () => {

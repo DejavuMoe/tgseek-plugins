@@ -114,14 +114,31 @@ describe("events webhook", () => {
   });
 
   test("a failed event dispatch is retryable and a signed request cannot replay", async () => {
-    const { adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
-    let fail = true;
-    await adapter.start(async () => { if (fail) throw new Error("temporary"); });
+    const { h, adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    let calls = 0;
+    await adapter.start(async (e) => { calls++; if (calls === 1) throw new Error("temporary"); h.events.push(e); });
     const event = receive({}, "retry-1");
     expect((await post(adapter, event)).status).toBe(200);
     await Bun.sleep(10);
-    fail = false;
     expect((await post(adapter, event)).status).toBe(200);
+    await until(() => h.events[0]);
+    expect(calls).toBe(2);
+    expect(h.events).toHaveLength(1);
+  });
+
+  test("invalid signatures and not-ready callbacks do not poison signed replay keys", async () => {
+    const { h, adapter } = setup({ mode: "webhook", encryptKeySecret: "key" });
+    const body = JSON.stringify({ encrypt: await encrypt(ENCRYPT_KEY, JSON.stringify(receive({}, "replay-order"))) });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = "replay-order-nonce";
+    const signature = await sha256Hex(`${ts}${nonce}${ENCRYPT_KEY}${body}`);
+    const headers = { "x-lark-request-timestamp": ts, "x-lark-request-nonce": nonce, "x-lark-signature": signature };
+    expect((await post(adapter, body, { ...headers, "x-lark-signature": "0".repeat(64) })).status).toBe(401);
+    expect((await post(adapter, body, headers)).status).toBe(503);
+    await adapter.start(async (e) => void h.events.push(e));
+    expect((await post(adapter, body, headers)).status).toBe(200);
+    await until(() => h.events[0]);
+    expect(h.events).toHaveLength(1);
   });
 
   test("reply ownership requires a bot message in the same chat", async () => {

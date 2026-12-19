@@ -44,8 +44,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
       "sha256": "1d855e9637165798379801a9bae583d6652cf4a99a27360763be522ff6bf9e4c",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/424da185daba649b33b6698c6585c84503f448c0765dcb02c0cac47e72bd25d3.mjs",
-      "bundleSha256": "424da185daba649b33b6698c6585c84503f448c0765dcb02c0cac47e72bd25d3"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/813fcc1275e574e53577179449adeab7cdfa932ba26b20d49e3c8ae069d2fe34.mjs",
+      "bundleSha256": "813fcc1275e574e53577179449adeab7cdfa932ba26b20d49e3c8ae069d2fe34"
     },
     {
       "id": "channel-feishu",
@@ -92,8 +92,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
       "sha256": "96855f6455f920a66c76a5a3287ab2911df1a8fe7550c12044e4a16f779db4c2",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/057480a10a23e2d83a48d45f421db64317bf3879e46820da054cd2b896642341.mjs",
-      "bundleSha256": "057480a10a23e2d83a48d45f421db64317bf3879e46820da054cd2b896642341"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/bc64e178fd03b132b19268559fcb5e23044ea0ef8900b7099a459791d8cbf740.mjs",
+      "bundleSha256": "bc64e178fd03b132b19268559fcb5e23044ea0ef8900b7099a459791d8cbf740"
     },
     {
       "id": "channel-onebot",
@@ -135,8 +135,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-onebot/plugin.json",
       "sha256": "bcc2c3eefec4f2b4775630db701c9495cdfc4969f108549a6d196408bd9240f4",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/5881f1c9001b10c0c897afe9f6fc5b0517e2d4fe964cc50b514cbff684ea80c6.mjs",
-      "bundleSha256": "5881f1c9001b10c0c897afe9f6fc5b0517e2d4fe964cc50b514cbff684ea80c6"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-onebot/5ded5e0b0d9a8e325b58ea3169ca1af65d1039a9c36d0a7c49bbd1945dd39748.mjs",
+      "bundleSha256": "5ded5e0b0d9a8e325b58ea3169ca1af65d1039a9c36d0a7c49bbd1945dd39748"
     },
     {
       "id": "channel-slack",
@@ -178,8 +178,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
       "sha256": "c99b68067cfd5b309b2df069646b1011a938236cea96b81f7644c4e28f1b0de8",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/c94735af1aeca24ddcb090c6e8621957e5bce6e639aa6ada8b0504f0c96247a9.mjs",
-      "bundleSha256": "c94735af1aeca24ddcb090c6e8621957e5bce6e639aa6ada8b0504f0c96247a9"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/b71663b36ed29cd879df5336151c587f0ae3650f5338952827aefe10f5fffca9.mjs",
+      "bundleSha256": "b71663b36ed29cd879df5336151c587f0ae3650f5338952827aefe10f5fffca9"
     },
     {
       "id": "channel-telegram",
@@ -275,8 +275,8 @@
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-wecom/plugin.json",
       "sha256": "6196a1ad4b1b82bd83e42eb47c951e1086f2f8efbea272dbbc599fe0548fa94e",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/5e63bdd87f5e6499174794a33d99d19a4e7bbc475da9fc0151e23dc9b60bbf94.mjs",
-      "bundleSha256": "5e63bdd87f5e6499174794a33d99d19a4e7bbc475da9fc0151e23dc9b60bbf94"
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-wecom/f35f12363d01a7a377e82966f992a19023ede50ca947e65f8c137a3788f4a67d.mjs",
+      "bundleSha256": "f35f12363d01a7a377e82966f992a19023ede50ca947e65f8c137a3788f4a67d"
     },
     {
       "id": "channel-weixin",

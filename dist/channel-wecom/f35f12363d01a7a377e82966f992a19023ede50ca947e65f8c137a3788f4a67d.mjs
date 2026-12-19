@@ -1333,7 +1333,7 @@ function createAppInstance(ctx) {
       raw: msg
     };
     try {
-      await inbound.emit({ type: "message", message });
+      await inbound.dispatch({ type: "message", message });
     } catch (err) {
       seen.delete(dedupKey);
       throw err;
@@ -1435,9 +1435,6 @@ function createAppInstance(ctx) {
       if (!freshCallback(timestamp) || !verifyWeComSignature(token, timestamp, nonce, encrypted, signature))
         return text("invalid signature", 401);
       const replayKey = `${timestamp}:${nonce}:${signature}`;
-      if (replay.has(replayKey))
-        return text("duplicate callback", 409);
-      replay.set(replayKey, true);
       let xml;
       try {
         xml = decryptWeComCallback(aesKey, encrypted, corpId);
@@ -1446,6 +1443,9 @@ function createAppInstance(ctx) {
       }
       if (!running)
         return text("not ready", 503);
+      if (replay.has(replayKey))
+        return text("duplicate callback", 409);
+      replay.set(replayKey, true);
       try {
         await onMessage(xml);
         return text("success");

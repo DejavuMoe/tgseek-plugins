@@ -128,6 +128,46 @@ describe("Interactions endpoint (Ed25519)", () => {
     expect(follow.headers.get("authorization")).toBeNull();
   });
 
+  test("failed interaction dispatch is retryable after the deferred acknowledgement", async () => {
+    const { publicKey, sign } = await keyPair();
+    const { h, adapter, sockets } = setup({ publicKey });
+    let calls = 0;
+    const started = adapter.start(async (e) => { calls++; if (calls === 1) throw new Error("temporary"); h.events.push(e); });
+    await connect(sockets);
+    await started;
+    const body = JSON.stringify({
+      id: "retry-interaction", type: 3, token: "itok", application_id: "app1", guild_id: GUILD, channel_id: CHANNEL,
+      member: { user: ANN, roles: [] }, data: { custom_id: "retry:data" }, message: { id: "m-retry", channel_id: CHANNEL },
+    });
+    const post = async () => {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      return adapter.handleWebhook!(new Request("https://x/webhooks/channel/inst1", {
+        method: "POST", body, headers: { "x-signature-ed25519": await sign(timestamp, body), "x-signature-timestamp": timestamp, "content-type": "application/json" },
+      }));
+    };
+    expect(await (await post()).json()).toEqual({ type: 6 });
+    await Bun.sleep(10);
+    expect(await (await post()).json()).toEqual({ type: 6 });
+    await Bun.sleep(25);
+    expect(calls).toBe(2);
+    expect(h.events[0]).toBeDefined();
+    expect(h.events).toHaveLength(1);
+    await adapter.stop();
+  });
+
+  test("member join resolves the system channel through REST after a guild cache miss", async () => {
+    const { h, adapter, sockets } = setup({}, { [`GET /guilds/${GUILD}`]: () => ({ id: GUILD, name: "Lab", owner_id: "1", system_channel_id: CHANNEL, roles: [] }) });
+    const started = adapter.start(async (e) => void h.events.push(e));
+    const ws = await connect(sockets);
+    await started;
+    ws.receive(JSON.stringify({ op: 0, s: 3, t: "GUILD_DELETE", d: { id: GUILD, unavailable: false } }));
+    ws.receive(JSON.stringify({ op: 0, s: 3, t: "GUILD_MEMBER_ADD", d: { guild_id: GUILD, user: ANN, roles: [] } }));
+    await until(() => h.events[0]);
+    expect(h.events[0]).toMatchObject({ type: "member", event: { kind: "joined", chatId: CHANNEL, user: { id: ANN.id } } });
+    expect(h.callsTo(`/guilds/${GUILD}`)).toHaveLength(1);
+    await adapter.stop();
+  });
+
   test("without a public key the endpoint is closed", async () => {
     const { adapter } = setup();
     expect((await adapter.handleWebhook!(new Request("https://x", { method: "POST", body: "{}" }))).status).toBe(404);

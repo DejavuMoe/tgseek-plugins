@@ -465,7 +465,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       if (prompt) {
         const actionId = `ob:${++actionSeq}:${Date.now().toString(36)}`;
         actionTargets.set(actionId, { chatId: prompt.chatId, chatType: prompt.chatType, userId });
-        await inbound.emit({ type: "action", action: {
+        await inbound.dispatch({ type: "action", action: {
           instanceId: ctx.instanceId, platform: PLATFORM, chatId: prompt.chatId, chatType: prompt.chatType, actionId,
           data: prompt.data[choice - 1]!, messageId: prompt.messageId,
           user: { id: userId, name, isBot: false }, timestampMs: (ev.time ?? Date.now() / 1000) * 1000,
@@ -506,7 +506,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       } catch { /* reply context is best effort */ }
     }
     if (!parsed.text && !parsed.images.length && !parsed.attachments.length) return;
-    await inbound.emit({ type: "message", message: {
+    await inbound.dispatch({ type: "message", message: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId,
@@ -538,7 +538,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         names.set(userId, name);
       } catch { /* the id is enough */ }
     }
-    await inbound.emit({ type: "member", event: {
+    await inbound.dispatch({ type: "member", event: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: groupId,
@@ -585,7 +585,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
           softMuted.delete(`${groupId}:${userId}`);
           await memberEvent("left", groupId, userId, operator);
         } else if (ev.notice_type === "group_admin") {
-          await inbound.emit({ type: "member", event: {
+          await inbound.dispatch({ type: "member", event: {
             instanceId: ctx.instanceId, platform: PLATFORM, chatId: groupId, chatType: "group", chatTitle: groups.get(groupId) ?? groupId, chatUsername: null,
             kind: "updated", user: { id: userId, name: names.get(userId) ?? userId, isBot: userId === selfId }, adminChanged: true, timestampMs: Date.now(),
           } });
@@ -616,7 +616,9 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     }
     if (acceptsResponses && onResponse(data)) return;
     if (data.post_type) {
-      const key = `${data.post_type}:${String((data as any).message_id ?? (data as any).notice_type ?? raw.slice(0, 200))}`;
+      const identity = ["notice_type", "sub_type", "group_id", "user_id", "operator_id", "message_id", "flag", "time"]
+        .map((field) => (data as Record<string, unknown>)[field]);
+      const key = `${data.post_type}:${identity.some((value) => value !== undefined) ? JSON.stringify(identity) : raw.slice(0, 200)}`;
       if (eventReplay.has(key)) return;
       eventReplay.set(key, true);
       try { await onEvent(data); }

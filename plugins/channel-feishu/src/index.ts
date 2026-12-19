@@ -356,7 +356,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       timestampMs: Number(msg.create_time) || Date.now(),
       raw: event,
     };
-    await inbound.emit({ type: "message", message });
+    await inbound.dispatch({ type: "message", message });
   }
 
   async function onMembers(kind: "joined" | "left", event: FeishuMembersEvent): Promise<void> {
@@ -369,7 +369,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         await removeMember(event.chat_id, userId).catch((err) => ctx.log.warn("feishu: banned member could not be removed", { err: errorMessage(err) }));
         continue;
       }
-      await inbound.emit({ type: "member", event: {
+      await inbound.dispatch({ type: "member", event: {
         instanceId: ctx.instanceId,
         platform: PLATFORM,
         chatId: event.chat_id,
@@ -386,7 +386,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
 
   async function onBotMembership(kind: "self_added" | "self_removed", event: FeishuMembersEvent): Promise<void> {
     if (kind === "self_removed") chats.delete(event.chat_id);
-    await inbound.emit({ type: "member", event: {
+    await inbound.dispatch({ type: "member", event: {
       instanceId: ctx.instanceId, platform: PLATFORM, chatId: event.chat_id, chatType: "group",
       chatTitle: event.name ?? event.chat_id, chatUsername: null, kind,
       user: { id: me?.openId ?? ctx.instanceId, name: me?.name ?? ctx.name, isBot: true },
@@ -412,7 +412,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       answers.set(eventId, resolve);
       setTimeout(() => resolve(undefined), ANSWER_WAIT_MS);
     });
-    void inbound.emit({ type: "action", action: {
+    await inbound.dispatch({ type: "action", action: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: p2p ? userId : chatId,
@@ -441,7 +441,7 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
     if (!target || !type) return;
     const emoji = reactionList([feishuReactionEmoji(type)]);
     if (!emoji.length) return;
-    await inbound.emit({ type: "reaction", reaction: {
+    await inbound.dispatch({ type: "reaction", reaction: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: target.chatId,
@@ -1077,16 +1077,15 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       // A request is authentic when its signature verifies, its body decrypts with the Encrypt Key,
       // or it carries the Verification Token (whichever the operator configured).
       let authentic = false;
+      let replayKey: string | undefined;
       const signature = req.headers.get("x-lark-signature");
       if (encryptKey && signature) {
         const timestamp = req.headers.get("x-lark-request-timestamp") ?? "";
         const nonce = req.headers.get("x-lark-request-nonce") ?? "";
         if (!/^\d{1,13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) > 5 * 60_000) return text("stale signature", 401);
-        const replayKey = `${timestamp}:${nonce}:${signature}`;
-        if (webhookReplay.has(replayKey)) return text("duplicate request", 409);
-        webhookReplay.set(replayKey, true);
         const ok = await verifyLarkSignature(encryptKey, timestamp, nonce, raw, signature);
         if (!ok) return text("invalid signature", 401);
+        replayKey = `${timestamp}:${nonce}:${signature}`;
         authentic = true;
       }
       if (body.encrypt !== undefined) {
@@ -1104,8 +1103,18 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       if (!authentic) return text("unauthenticated request", 401);
       if (body.type === "url_verification") return json({ challenge: body.challenge });
       if (!running) return text("not ready", 503);
-      if (body.header?.event_type === "card.action.trigger") return json(await onEnvelope(body));
-      void onEnvelope(body).catch((err) => ctx.log.warn("feishu event failed", { err: errorMessage(err) }));
+      if (replayKey) {
+        if (webhookReplay.has(replayKey)) return text("duplicate request", 409);
+        webhookReplay.set(replayKey, true);
+      }
+      if (body.header?.event_type === "card.action.trigger") {
+        try { return json(await onEnvelope(body)); }
+        catch (err) { if (replayKey) webhookReplay.delete(replayKey); throw err; }
+      }
+      void onEnvelope(body).catch((err) => {
+        if (replayKey) webhookReplay.delete(replayKey);
+        ctx.log.warn("feishu event failed", { err: errorMessage(err) });
+      });
       return json({});
     },
   };

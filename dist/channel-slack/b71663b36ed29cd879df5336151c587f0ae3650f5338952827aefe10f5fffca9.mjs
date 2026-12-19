@@ -898,7 +898,7 @@ function createSlackInstance(ctx, deps = {}) {
   async function onMember(event) {
     if (event.user === me?.userId) {
       const conv = await conversation(event.channel);
-      await inbound.emit({ type: "member", event: {
+      await inbound.dispatch({ type: "member", event: {
         instanceId: ctx.instanceId,
         platform: PLATFORM,
         chatId: event.channel,
@@ -916,7 +916,7 @@ function createSlackInstance(ctx, deps = {}) {
       return;
     }
     const [member, conv, inviter] = await Promise.all([user(event.user), conversation(event.channel), event.inviter ? user(event.inviter) : Promise.resolve(undefined)]);
-    await inbound.emit({ type: "member", event: {
+    await inbound.dispatch({ type: "member", event: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: event.channel,
@@ -941,7 +941,7 @@ function createSlackInstance(ctx, deps = {}) {
       dmChannels.set(event.user, item.channel);
     const author = await user(event.user);
     const added = event.type === "reaction_added";
-    await inbound.emit({ type: "reaction", reaction: {
+    await inbound.dispatch({ type: "reaction", reaction: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: im ? event.user : item.channel,
@@ -972,7 +972,7 @@ function createSlackInstance(ctx, deps = {}) {
         claimed.push(key);
         const message = await normalizeMessage(msg);
         if (message)
-          await inbound.emit({ type: "message", message });
+          await inbound.dispatch({ type: "message", message });
       } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
         await onMember(event);
       } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
@@ -996,7 +996,7 @@ function createSlackInstance(ctx, deps = {}) {
     const threadTs = payload.container?.thread_ts ?? payload.message?.thread_ts;
     actions.set(actionId, { channel, user: payload.user.id, ...threadTs ? { threadTs } : {} });
     const messageTs = payload.container?.message_ts ?? payload.message?.ts;
-    await inbound.emit({ type: "action", action: {
+    await inbound.dispatch({ type: "action", action: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: im ? payload.user.id : channel,

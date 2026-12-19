@@ -119,14 +119,16 @@ describe("events and interactivity webhook", () => {
   });
 
   test("a failed event dispatch does not poison the retry dedup key", async () => {
-    const { adapter } = setup({ mode: "events", signingSecret: "sign" });
-    let fail = true;
-    await adapter.start(async () => { if (fail) throw new Error("temporary"); });
+    const { h, adapter } = setup({ mode: "events", signingSecret: "sign" });
+    let calls = 0;
+    await adapter.start(async (e) => { calls++; if (calls === 1) throw new Error("temporary"); h.events.push(e); });
     const body = JSON.stringify(messageEvent({ channel: "C1", user: "U1", ts: "retry.1", text: "retry" }, "retry-event"));
     expect((await adapter.handleWebhook!(await signed(body))).status).toBe(200);
     await Bun.sleep(10);
-    fail = false;
     expect((await adapter.handleWebhook!(await signed(body))).status).toBe(200);
+    await until(() => h.events[0]);
+    expect(calls).toBe(2);
+    expect(h.events).toHaveLength(1);
   });
 
   test("Block Kit button press via the interactivity URL, answered ephemerally", async () => {

@@ -319,7 +319,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
   async function onMember(event: SlackMemberEvent): Promise<void> {
     if (event.user === me?.userId) {
       const conv = await conversation(event.channel);
-      await inbound.emit({ type: "member", event: {
+      await inbound.dispatch({ type: "member", event: {
         instanceId: ctx.instanceId, platform: PLATFORM, chatId: event.channel, chatType: "group", chatTitle: `#${conv?.name ?? event.channel}`, chatUsername: null,
         kind: event.type === "member_joined_channel" ? "self_added" : "self_removed",
         user: { id: event.user, name: me.name, isBot: true }, timestampMs: Date.now(),
@@ -331,7 +331,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       return;
     }
     const [member, conv, inviter] = await Promise.all([user(event.user), conversation(event.channel), event.inviter ? user(event.inviter) : Promise.resolve(undefined)]);
-    await inbound.emit({ type: "member", event: {
+    await inbound.dispatch({ type: "member", event: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: event.channel,
@@ -355,7 +355,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     if (im) dmChannels.set(event.user, item.channel);
     const author = await user(event.user);
     const added = event.type === "reaction_added";
-    await inbound.emit({ type: "reaction", reaction: {
+    await inbound.dispatch({ type: "reaction", reaction: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: im ? event.user : item.channel,
@@ -385,7 +385,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       seenEvents.set(key, true);
       claimed.push(key);
       const message = await normalizeMessage(msg);
-      if (message) await inbound.emit({ type: "message", message });
+      if (message) await inbound.dispatch({ type: "message", message });
     } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
       await onMember(event as SlackMemberEvent);
     } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
@@ -407,7 +407,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     const threadTs = payload.container?.thread_ts ?? payload.message?.thread_ts;
     actions.set(actionId, { channel, user: payload.user.id, ...(threadTs ? { threadTs } : {}) });
     const messageTs = payload.container?.message_ts ?? payload.message?.ts;
-    await inbound.emit({ type: "action", action: {
+    await inbound.dispatch({ type: "action", action: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: im ? payload.user.id : channel,

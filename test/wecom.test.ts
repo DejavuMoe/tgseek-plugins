@@ -329,6 +329,30 @@ describe("self-built app", () => {
     expect(h.callsTo("/cgi-bin/media/get")[0]!.url.searchParams.get("media_id")).toBe("media1");
   });
 
+  test("failed app dispatch returns non-2xx and retry succeeds", async () => {
+    const { h, adapter } = app();
+    let calls = 0;
+    await adapter.start(async (e) => { calls++; if (calls === 1) throw new Error("temporary"); h.events.push(e); });
+    const xml = `<xml><ToUserName><![CDATA[${CORP}]]></ToUserName><FromUserName><![CDATA[ann]]></FromUserName><CreateTime>1700000010</CreateTime><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[retry]]></Content><MsgId>1010</MsgId><AgentID>1000002</AgentID></xml>`;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    expect((await adapter.handleWebhook!(callbackRequest(xml, { timestamp }))).status).toBe(500);
+    expect((await adapter.handleWebhook!(callbackRequest(xml, { timestamp }))).status).toBe(200);
+    await until(() => h.events[0]);
+    expect(calls).toBe(2);
+    expect(h.events).toHaveLength(1);
+  });
+
+  test("invalid and not-ready callbacks do not poison the signed replay key", async () => {
+    const { h, adapter } = app();
+    const xml = `<xml><ToUserName><![CDATA[${CORP}]]></ToUserName><FromUserName><![CDATA[ann]]></FromUserName><CreateTime>1700000011</CreateTime><MsgType><![CDATA[text]]></MsgType><Content><![CDATA[order]]></Content><MsgId>1011</MsgId><AgentID>1000002</AgentID></xml>`;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    expect((await adapter.handleWebhook!(callbackRequest(xml, { timestamp, token: "wrong" }))).status).toBe(401);
+    expect((await adapter.handleWebhook!(callbackRequest(xml, { timestamp }))).status).toBe(503);
+    await adapter.start(async (e) => void h.events.push(e));
+    expect((await adapter.handleWebhook!(callbackRequest(xml, { timestamp }))).status).toBe(200);
+    await until(() => h.events[0]);
+  });
+
   test("access token is cached and Markdown is delivered through message/send", async () => {
     const { h, adapter } = app();
     await adapter.start(() => undefined);

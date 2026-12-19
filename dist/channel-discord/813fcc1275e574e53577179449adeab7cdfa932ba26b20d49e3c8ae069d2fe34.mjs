@@ -1370,7 +1370,17 @@ function createDiscordInstance(ctx, deps = {}) {
   async function welcomeChannel(guildId) {
     if (config.verifyChannelId)
       return config.verifyChannelId;
-    return guilds.get(guildId)?.system_channel_id ?? undefined;
+    const cached = guilds.get(guildId);
+    if (cached)
+      return cached.system_channel_id ?? undefined;
+    try {
+      const guild = await rest.get(`/guilds/${guildId}`);
+      cacheGuild(guild);
+      return guild.system_channel_id ?? undefined;
+    } catch (err) {
+      ctx.log.debug("discord guild lookup for member event failed", { guildId, err: errorMessage(err) });
+      return;
+    }
   }
   async function onMemberChange(kind, guildId, user) {
     const chatId = await welcomeChannel(guildId);
@@ -1380,7 +1390,7 @@ function createDiscordInstance(ctx, deps = {}) {
     }
     const guild = guilds.get(guildId);
     const channel = channels.get(chatId);
-    await inbound.emit({
+    await inbound.dispatch({
       type: "member",
       event: {
         instanceId: ctx.instanceId,
@@ -1419,7 +1429,7 @@ function createDiscordInstance(ctx, deps = {}) {
       interactions.set(interaction.id, { token: interaction.token, applicationId: interaction.application_id });
       if (viaGateway)
         await acknowledge(interaction).catch((err) => ctx.log.warn("discord interaction ack failed", { err: errorMessage(err) }));
-      await inbound.emit({ type: "action", action });
+      await inbound.dispatch({ type: "action", action });
     } catch (err) {
       interactionReplay.delete(interaction.id);
       throw err;
@@ -1483,7 +1493,7 @@ function createDiscordInstance(ctx, deps = {}) {
         messageChannel.set(msg.id, msg.channel_id);
         const message = normalizeMessage(msg, normalizeCtx(), type === "MESSAGE_UPDATE");
         if (message)
-          await inbound.emit({ type: "message", message });
+          await inbound.dispatch({ type: "message", message });
         return;
       }
       case "MESSAGE_REACTION_ADD":
@@ -1495,7 +1505,7 @@ function createDiscordInstance(ctx, deps = {}) {
           });
         const reaction = normalizeReaction(d, type === "MESSAGE_REACTION_ADD", normalizeCtx());
         if (reaction)
-          await inbound.emit({ type: "reaction", reaction });
+          await inbound.dispatch({ type: "reaction", reaction });
         return;
       }
       case "GUILD_MEMBER_ADD": {
@@ -1527,7 +1537,7 @@ function createDiscordInstance(ctx, deps = {}) {
         const chatId = await welcomeChannel(d.guild_id);
         if (!chatId)
           return;
-        await inbound.emit({
+        await inbound.dispatch({
           type: "member",
           event: {
             instanceId: ctx.instanceId,

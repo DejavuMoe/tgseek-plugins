@@ -968,7 +968,7 @@ function createOneBotInstance(ctx, deps = {}) {
       if (prompt) {
         const actionId = `ob:${++actionSeq}:${Date.now().toString(36)}`;
         actionTargets.set(actionId, { chatId: prompt.chatId, chatType: prompt.chatType, userId });
-        await inbound.emit({ type: "action", action: {
+        await inbound.dispatch({ type: "action", action: {
           instanceId: ctx.instanceId,
           platform: PLATFORM,
           chatId: prompt.chatId,
@@ -1018,7 +1018,7 @@ function createOneBotInstance(ctx, deps = {}) {
     }
     if (!parsed.text && !parsed.images.length && !parsed.attachments.length)
       return;
-    await inbound.emit({ type: "message", message: {
+    await inbound.dispatch({ type: "message", message: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId,
@@ -1048,7 +1048,7 @@ function createOneBotInstance(ctx, deps = {}) {
         names.set(userId, name);
       } catch {}
     }
-    await inbound.emit({ type: "member", event: {
+    await inbound.dispatch({ type: "member", event: {
       instanceId: ctx.instanceId,
       platform: PLATFORM,
       chatId: groupId,
@@ -1099,7 +1099,7 @@ function createOneBotInstance(ctx, deps = {}) {
           softMuted.delete(`${groupId}:${userId}`);
           await memberEvent("left", groupId, userId, operator);
         } else if (ev.notice_type === "group_admin") {
-          await inbound.emit({ type: "member", event: {
+          await inbound.dispatch({ type: "member", event: {
             instanceId: ctx.instanceId,
             platform: PLATFORM,
             chatId: groupId,
@@ -1138,7 +1138,8 @@ function createOneBotInstance(ctx, deps = {}) {
     if (acceptsResponses && onResponse(data))
       return;
     if (data.post_type) {
-      const key = `${data.post_type}:${String(data.message_id ?? data.notice_type ?? raw.slice(0, 200))}`;
+      const identity = ["notice_type", "sub_type", "group_id", "user_id", "operator_id", "message_id", "flag", "time"].map((field) => data[field]);
+      const key = `${data.post_type}:${identity.some((value) => value !== undefined) ? JSON.stringify(identity) : raw.slice(0, 200)}`;
       if (eventReplay.has(key))
         return;
       eventReplay.set(key, true);

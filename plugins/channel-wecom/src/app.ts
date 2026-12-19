@@ -251,7 +251,7 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       timestampMs: created ? created * 1000 : Date.now(),
       raw: msg,
     };
-    try { await inbound.emit({ type: "message", message }); }
+    try { await inbound.dispatch({ type: "message", message }); }
     catch (err) { seen.delete(dedupKey); throw err; }
   }
 
@@ -355,8 +355,6 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       const encrypted = parseWeComXml(new TextDecoder().decode(raw)).Encrypt ?? "";
       if (!freshCallback(timestamp) || !verifyWeComSignature(token, timestamp, nonce, encrypted, signature)) return text("invalid signature", 401);
       const replayKey = `${timestamp}:${nonce}:${signature}`;
-      if (replay.has(replayKey)) return text("duplicate callback", 409);
-      replay.set(replayKey, true);
       let xml: string;
       try {
         xml = decryptWeComCallback(aesKey, encrypted, corpId);
@@ -364,6 +362,8 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
         return text("invalid payload", 400);
       }
       if (!running) return text("not ready", 503);
+      if (replay.has(replayKey)) return text("duplicate callback", 409);
+      replay.set(replayKey, true);
        try { await onMessage(xml); return text("success"); }
        catch (err) { replay.delete(replayKey); ctx.log.warn("wecom message failed", { err: errorMessage(err) }); return text("retry", 500); }
     },
