@@ -1,12 +1,32 @@
 // @bun
 // plugins/channel-discord/src/index.ts
 import {
+  CHAT_ACTIONS,
   defineChannelDriver,
   definePlugin,
   z as z2
 } from "@tgseek/sdk";
 
 // lib/common.ts
+function uploadFilename(name) {
+  const leaf = name.split(/[\\/]/).pop().replace(/[\p{Cc}\p{Bidi_Control}"]/gu, "").trim();
+  return !leaf || /^\.+$/.test(leaf) ? "file" : leaf.slice(-200).toWellFormed();
+}
+function mediaLabel(media) {
+  return [media.kind === "audio" ? media.performer : undefined, media.title].map((part) => part?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()).filter(Boolean).join(" - ").slice(0, 255).toWellFormed();
+}
+function mediaCaption(media) {
+  if (media.kind !== "audio" && media.kind !== "video")
+    return media.caption;
+  const label = mediaLabel(media);
+  if (!label)
+    return media.caption;
+  const caption = media.caption?.trim();
+  if (!caption || caption === media.title?.trim())
+    return label;
+  return caption.includes(label) ? caption : `${label}
+${caption}`;
+}
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted)
@@ -1575,17 +1595,13 @@ function createDiscordInstance(ctx, deps = {}) {
     },
     async sendDocument(chatId, file, caption, opts = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
-      const form = new FormData;
-      form.set("payload_json", JSON.stringify({
-        ...caption ? { content: caption.slice(0, MAX_MESSAGE) } : {},
-        attachments: [{ id: 0, filename: file.name }],
+      const filename = uploadFilename(file.name);
+      return postFile(channelId, {
+        ...caption ? { content: caption.slice(0, MAX_MESSAGE).toWellFormed() } : {},
+        attachments: [{ id: 0, filename }],
         allowed_mentions: { parse: [] },
-        ...opts.replyTo ? { message_reference: { message_id: opts.replyTo, fail_if_not_exists: false } } : {}
-      }));
-      form.set("files[0]", new Blob([file.bytes]), file.name);
-      const sent = await rest.request("POST", `/channels/${channelId}/messages`, { form });
-      messageChannel.set(sent.id, channelId);
-      return sent.id;
+        ...replyRef(opts)
+      }, { name: filename, bytes: file.bytes });
     },
     async sendMedia(chatId, media, opts = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
@@ -1596,14 +1612,15 @@ function createDiscordInstance(ctx, deps = {}) {
         ...replyRef(opts),
         ...rows?.length ? { components: rows } : {}
       };
-      const file = { name: media.filename, bytes: media.bytes, ...media.mime ? { mime: media.mime } : {} };
-      const ogg = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:ogg|opus)$/i.test(media.filename);
+      const filename = uploadFilename(media.filename);
+      const file = { name: filename, bytes: media.bytes, ...media.mime ? { mime: media.mime } : {} };
+      const ogg = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:ogg|opus)$/i.test(filename);
       if (media.kind === "voice" && ogg && !media.caption) {
         try {
           return await postFile(channelId, {
             ...base,
             flags: base.flags | IS_VOICE_MESSAGE2,
-            attachments: [{ id: 0, filename: media.filename, duration_secs: media.durationSec ?? 1, waveform: VOICE_WAVEFORM }]
+            attachments: [{ id: 0, filename, duration_secs: media.durationSec ?? 1, waveform: VOICE_WAVEFORM }]
           }, file);
         } catch (err) {
           if (!(err instanceof DiscordApiError) || err.status !== 400)
@@ -1611,10 +1628,11 @@ function createDiscordInstance(ctx, deps = {}) {
           ctx.log.debug("discord voice message refused, sending as file", { err: errorMessage(err) });
         }
       }
+      const caption = mediaCaption(media);
       return postFile(channelId, {
         ...base,
-        ...media.caption ? { content: media.caption.slice(0, MAX_MESSAGE) } : {},
-        attachments: [{ id: 0, filename: media.filename }]
+        ...caption ? { content: caption.slice(0, MAX_MESSAGE).toWellFormed() } : {},
+        attachments: [{ id: 0, filename }]
       }, file);
     },
     async react(chatId, messageId, emoji) {
@@ -1670,6 +1688,10 @@ function createDiscordInstance(ctx, deps = {}) {
       try {
         await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`);
       } catch {}
+    },
+    async sendChatAction(chatId, action, threadId) {
+      if (CHAT_ACTIONS.includes(action))
+        await port.sendTyping?.(chatId, threadId);
     },
     messageLink(chat, messageId) {
       const channelId = messageChannel.get(messageId) ?? (chat.chatType === "private" ? dmChannels.get(chat.chatId) : chat.chatId);
@@ -1923,7 +1945,7 @@ var src_default = definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Gateway \u548C Interactions \u63A5\u5165 Discord \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u3001\u9644\u4EF6\u548C\u6295\u7968\u3002" },
-  version: "2.2.2",
+  version: "2.2.3",
   risk: "elevated",
   category: "channel",
   permissions: {

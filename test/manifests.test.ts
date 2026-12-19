@@ -67,29 +67,20 @@ function registrations(plugin: any) {
 test("there are the official plugins", () => {
   expect(ids).toEqual([
     "channel-discord", "channel-feishu", "channel-onebot", "channel-slack", "channel-telegram", "channel-wecom", "channel-weixin",
-    "edge-tts", "feed-watch", "github-watch", "http-json-watch", "kb-sync", "release-watch", "rss-watch", "webhook-ingress",
+    "edge-tts", "feed-watch", "github-watch", "http-json-watch", "kb-sync", "webhook-ingress",
   ]);
+  expect(index.items.map((item) => item.id).sort()).toEqual(ids);
+  for (const channel of ["discord", "feishu", "slack"]) {
+    expect(manifests.get("channel-" + channel)!.minCoreVersion).toBe("0.6.26");
+  }
 });
 
-test("deprecated items stay in the catalog, marked with their replacement", () => {
-  const deprecated = parseDeprecated(JSON.parse(readFileSync(join(root, "deprecated.json"), "utf8")));
-  expect(deprecated).toEqual([
-    { id: "release-watch", replacedBy: "feed-watch" },
-    { id: "rss-watch", replacedBy: "feed-watch" },
-  ]);
-  for (const entry of deprecated) {
-    const item = index.items.find((i) => i.id === entry.id)!;
-    expect(item).toBeDefined();
-    expect(item.deprecated).toBe(true);
-    expect(item.replacedBy).toBe(entry.replacedBy);
-    expect(existsSync(join(root, "dist", entry.id))).toBe(true);
-  }
+test("the catalog has no deprecated items", () => {
+  expect(parseDeprecated(JSON.parse(readFileSync(join(root, "deprecated.json"), "utf8")))).toEqual([]);
   for (const item of index.items) {
-    if (deprecated.some((entry) => entry.id === item.id)) continue;
     expect("deprecated" in item).toBe(false);
     expect("replacedBy" in item).toBe(false);
   }
-  expect(checkDeprecations(deprecated, new Set(index.items.map((i) => i.id as string)), index.retired as Array<{ id: string }>)).toEqual([]);
 });
 
 test("deprecated.json is validated entry by entry and against the catalog", () => {
@@ -222,8 +213,11 @@ test("retired items are listed in the index and are no longer in the catalog", (
   const retired = parseRetired(JSON.parse(readFileSync(join(root, "retired.json"), "utf8")));
   expect(index.retired).toEqual(retired);
   expect(retired.map((r) => `${r.kind}:${r.id}`).sort()).toEqual([
-    "plugin:chat-notes", "plugin:web-toolkit", "skill:code-review", "skill:daily-briefing", "skill:log-triage", "skill:tech-translator",
+    "plugin:chat-notes", "plugin:release-watch", "plugin:rss-watch", "plugin:web-toolkit", "skill:code-review", "skill:daily-briefing", "skill:log-triage", "skill:tech-translator",
   ]);
+  for (const id of ["release-watch", "rss-watch"]) {
+    expect(index.retired).toContainEqual({ id, kind: "plugin", reason: "merged", replacedBy: "feed-watch" });
+  }
   for (const entry of retired) {
     expect(index.items.some((item) => item.id === entry.id)).toBe(false);
     expect(existsSync(join(root, entry.kind === "plugin" ? "plugins" : "skills", entry.id))).toBe(false);

@@ -25,19 +25,17 @@
 | 插件 | 类型 | 功能 |
 | --- | --- | --- |
 | `channel-telegram` | 频道 | `2.9.0` 需要 tgseek ≥ 0.6.26。通过 SDK `2.8.0`，机器人可发送音频标题和表演者，在聊天和话题中显示正在输入、录音或上传的状态，并为音频、视频、动图和文件上传 JPEG 或 PNG 缩略图。[Telegram 建议使用 JPEG](https://core.telegram.org/bots/api#sendaudio)，也可能忽略上传的缩略图。从 `2.7.0` 起报告群里的服务消息（入群、退群、置顶、改名或换头像、视频聊天、话题），标出关联频道的自动转发和以关联频道身份发的消息（`getChat` 的 `linked_chat_id`，每个群十分钟最多查一次），并能封禁以会话身份发言的频道（`banChatSenderChat`），供 tgseek 的群规则按群删除服务消息和以其他频道身份发的消息、取消置顶关联频道的帖子。长轮询或 Webhook（`X-Telegram-Bot-Api-Secret-Token`）；私聊中 `sendMessageDraft` 流式输出（250 ms 节流，不支持时退回“正在输入”；可用 `draftStopButton` 开启停止按钮，即 `can_stop`/`keep_on_stop`；从 `2.2.0` 起会把“已停止”告诉核心，tgseek `v0.6.3+` 随即停止生成，并把已写出的部分作为回复）；群隐私模式未关闭时上报配置提示（`2.2.0` 起，tgseek `v0.6.3+` 显示）；`2.6.0` 起实例字段 `unpinChannelPosts` 会把关联频道同步到讨论群、被 Telegram 自动置顶的帖子取消置顶（不调用模型，不需要定时任务；机器人需要置顶消息的权限）；内联按钮；入群申请与验证；用户头像与简介拉取（`getUserProfile`）；完整群管；富媒体发送（图片、语音、音频、视频、动图、文件、贴纸）、表情回应与投票；接收表情回应（`message_reaction`，见[表情回应作为反馈](#表情回应作为反馈)）；入站图片以及语音/音频/视频/文件/贴纸附件（仅在内存中按需下载，上限 20 MiB）；论坛话题；从 `2.3.0` 起设置机器人的命令菜单（`setMyCommands`，由 tgseek `v0.6.4+` 填入核心与插件的命令）；原生工具 `tg_send_location`、`tg_send_dice`、`tg_delete_messages`、`tg_ban_sender_chat`、`tg_set_chat_info`、`tg_set_chat_permissions`、`tg_manage_invite_link`、`tg_manage_admin`、`tg_manage_topic`、`tg_send_checklist`；从 `2.4.0` 起还有 `tg_sticker`（查看一个贴纸包，按序号或表情发送其中一张；别人发来的贴纸会带上所属贴纸包的名字）。 |
-| `channel-discord` | 频道 | 需要核心 ≥ 0.6.2。Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；接收表情回应（`MESSAGE_REACTION_ADD` / `_REMOVE`）；子区与论坛。 |
-| `channel-feishu` | 频道 | 需要核心 ≥ 0.6.2。长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；接收机器人自己消息上的表情回应（`im.message.reaction.created_v1` / `deleted_v1`）；话题。 |
-| `channel-slack` | 频道 | 需要核心 ≥ 0.6.2。Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；接收表情回应（`reaction_added` / `reaction_removed`）；`thread_ts` 线程。 |
+| `channel-discord` | 频道 | `2.2.3` 需要核心 ≥ 0.6.26。音视频说明会显示标题，音频还会显示表演者。输入、录音和上传都显示为「正在输入」。Gateway（心跳、恢复、Intents）及 Ed25519 验签的 Interactions 端点；编辑预览消息实现流式；按钮；`GUILD_MEMBER_ADD` 入群验证；禁言（Timeout 或隔离角色）、封禁、踢出、锁频道；附件；接收表情回应（`MESSAGE_REACTION_ADD` / `_REMOVE`）；子区与论坛。 |
+| `channel-feishu` | 频道 | `2.2.2` 需要核心 ≥ 0.6.26。机器人会回复音视频消息，显示标题、音频表演者和说明。MP4 可附带 JPEG 或 PNG 封面。此通道不发送活动状态。长连接（protobuf 帧）或事件 Webhook（Verification Token、Encrypt Key、签名）；CardKit 流式卡片，不可用时退回编辑卡片；卡片按钮；`im.chat.member.user.added_v1` 入群验证；群管；图片；接收机器人自己消息上的表情回应（`im.message.reaction.created_v1` / `deleted_v1`）；话题。 |
+| `channel-slack` | 频道 | `2.2.3` 需要核心 ≥ 0.6.26。核心提供标题时，Slack 用它作为文件显示标题，音频还会在曲名前显示表演者。仅在线程内显示输入、录音和上传状态。Socket Mode 或 Events/Interactivity 请求地址（HMAC-SHA256，五分钟时间窗）；`chat.update` 流式；Block Kit 按钮；`member_joined_channel` 入群验证；群管；私有文件；接收表情回应（`reaction_added` / `reaction_removed`）；`thread_ts` 线程。 |
 | `channel-onebot` | 频道 | OneBot v11（QQ：NapCat、Lagrange、LLOneBot、go-cqhttp）：正向 WebSocket、反向 WebSocket（校验 Token）或 HTTP POST（HMAC-SHA1 `X-Signature`）；按钮以数字回复代替；入群验证；`set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`；CQ 码与消息段图片；引用上下文。 |
 | `channel-wecom` | 频道 | 企业微信（WeCom）：智能机器人长连接（`wss://openws.work.weixin.qq.com`，`aibot_respond_msg` 流式回复、模板卡片按钮、`aibot_send_msg` 主动推送、AES-256-CBC 图片解密）或自建应用加密 XML 回调 + REST API（`qyapi.weixin.qq.com`）。 |
 | `channel-weixin` | 频道 | 个人微信（微信 ClawBot，基于腾讯官方 iLink Bot API `ilinkai.weixin.qq.com`）：管理后台内联二维码扫码绑定、HTTP 长轮询（`getupdates`）、`context_token` 回复、输入状态提示与 AES-128-ECB 加密图片。2.1.1 版在投递前保存游标，重启时避免重复投递，但可能跳过该批尚未处理的消息。 |
 | `edge-tts` | 语音合成 | 需要核心 ≥ 0.6.23。`edge` 提供方通过宿主 WebSocket 将文本发往 `speech.platform.bing.com`，返回 MP3 音频，无需 API 密钥。可设置默认音色 `defaultVoice`（默认 `zh-CN-XiaoxiaoNeural`）、语速 `rate`（−50 到 +100%）和音高 `pitch`（−50 到 +50 Hz）。请求指定语速时优先使用请求值。 |
-| `feed-watch` | 任务 | RSS / Atom 订阅的新条目，以及公开 GitHub 仓库的新版本发布（见[订阅监视](#订阅监视feed-watch)）。取代 `rss-watch` 与 `release-watch`。 |
+| `feed-watch` | 任务 | RSS / Atom 订阅的新条目，以及公开 GitHub 仓库的新版本发布（见[订阅监视](#订阅监视feed-watch)）。 |
 | `github-watch` | 任务 | GitHub 安全告警，可选 AI 研判。 |
 | `http-json-watch` | 任务 | 监视任意 HTTP API 的 JSON 字段。 |
 | `kb-sync` | 知识库 | 需要核心 ≥ 0.6.4。把网页、GitHub 文档目录和 Notion 页面同步进知识库，并按计划刷新（见[知识同步](#知识同步kb-sync)）。 |
-| `release-watch` | 任务 | **已弃用**，请改用 `feed-watch`。GitHub 仓库的新版本发布。 |
-| `rss-watch` | 任务 | **已弃用**，请改用 `feed-watch`。RSS / Atom 订阅的新条目。 |
 | `webhook-ingress` | 工具 | 需要核心 ≥ 0.5.3。接收外部监控（Uptime Kuma、Changedetection、Grafana、脚本）发来的带鉴权 Webhook，用来唤醒长期目标或推送通知（`webhook_create`、`webhook_list`、`webhook_recent`、`webhook_delete`）。 |
 
 平台限制如实处理，不做掩饰：
@@ -66,7 +64,7 @@
 
 ## 订阅监视（feed-watch）
 
-`feed-watch`（`1.0.0`）在**自动化**里提供两个任务模板，每种来源一个。不另设时间时每天 09:00 运行；第一次运行只记录基线并说明这一点，之后只报告新内容，没有新内容时不发消息。
+`feed-watch`（`1.0.3`）在**自动化**里提供两个任务模板，每种来源一个。不另设时间时每天 09:00 运行；第一次运行只记录基线并说明这一点，之后只报告新内容，没有新内容时不发消息。
 
 | 模板 | 设置 | 报告内容 |
 | --- | --- | --- |
@@ -89,18 +87,7 @@
 
 ## 已弃用的项目
 
-下面这些项目仍可使用、仍可安装，但已有更新的插件承担同样的工作。tgseek `v0.6.4+` 会在插件市场和**扩展**页面把它们标记为已弃用，并给出替代插件；更早的版本照常显示。
-
-| 项目 | 替代 |
-| --- | --- |
-| `rss-watch` | `feed-watch` 的模板 `feed-watch-rss` |
-| `release-watch` | `feed-watch` 的模板 `feed-watch-releases` |
-
-**迁移到 `feed-watch`。** 任务及其状态属于创建它的插件，无法迁移：重新创建的任务会先发一条新的基线报告（多一条消息），之后照常只报告新内容。
-
-1. 从插件市场安装 `feed-watch`（新旧插件可以同时安装）。
-2. 对每个 `rss-watch` 或 `release-watch` 任务，用 `feed-watch` 中对应的模板以相同的设置、时间和目标会话新建任务。
-3. 删除旧任务，然后卸载 `rss-watch` 和 `release-watch`。
+目前没有已弃用但仍可安装的项目。
 
 弃用一个项目的做法：在 `deprecated.json` 里加上 `{ "id", "replacedBy" }`，然后重新构建。构建会检查二者都在目录中，且替代项本身没有被弃用或停止维护。
 
@@ -111,8 +98,16 @@
 | 项目 | 类型 | 替代方式 |
 | --- | --- | --- |
 | `chat-notes` | 插件 | 核心自带的记忆和知识库（`memory_save`、`kb_write`）。 |
+| `rss-watch` | 插件 | 已合并到 `feed-watch` 的模板 `feed-watch-rss` |
+| `release-watch` | 插件 | 已合并到 `feed-watch` 的模板 `feed-watch-releases` |
 | `web-toolkit` | 插件 | 无：模型自己就能处理 JSON 路径和时区，其余可以用沙箱。 |
 | `code-review`、`daily-briefing`、`log-triage`、`tech-translator` | 技能 | 在**智能体与权限 → 技能**里自己编写，或者让机器人根据自己的工作提出技能。 |
+
+**迁移到 `feed-watch`。** 任务及其状态属于创建它的插件，无法迁移：重新创建的任务会先发一条新的基线报告（多一条消息），之后照常只报告新内容。
+
+1. 从插件市场安装 `feed-watch`，保留已安装的旧插件。
+2. 对每个 `rss-watch` 或 `release-watch` 任务，用 `feed-watch` 中对应的模板以相同的设置、时间和目标会话新建任务。
+3. 删除旧任务，然后卸载 `rss-watch` 和 `release-watch`。
 
 停用一个项目的做法：删除它的目录，在 `retired.json` 里加上 `{ "id", "kind", "reason" }`（`reason` 为 `discontinued`、带 `replacedBy` 的 `merged`，或 `builtin`），然后重新构建。
 

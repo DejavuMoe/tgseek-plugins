@@ -8,6 +8,13 @@ import {
 } from "@tgseek/sdk";
 
 // lib/common.ts
+function uploadFilename(name) {
+  const leaf = name.split(/[\\/]/).pop().replace(/[\p{Cc}\p{Bidi_Control}"]/gu, "").trim();
+  return !leaf || /^\.+$/.test(leaf) ? "file" : leaf.slice(-200).toWellFormed();
+}
+function mediaLabel(media) {
+  return [media.kind === "audio" ? media.performer : undefined, media.title].map((part) => part?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()).filter(Boolean).join(" - ").slice(0, 255).toWellFormed();
+}
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted)
@@ -599,6 +606,14 @@ function createSlackTools(deps) {
 // plugins/channel-slack/src/index.ts
 var PLATFORM = "slack";
 var MAX_MESSAGE = 3000;
+var THREAD_STATUS = {
+  typing: "is typing\u2026",
+  record_voice: "is recording\u2026",
+  upload_photo: "is uploading a photo\u2026",
+  upload_audio: "is uploading audio\u2026",
+  upload_video: "is uploading a video\u2026",
+  upload_document: "is uploading a file\u2026"
+};
 var MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 var MAX_FILE_BYTES = 20 * 1024 * 1024;
 var DRAFT_INTERVAL_MS = 1200;
@@ -1007,14 +1022,15 @@ function createSlackInstance(ctx, deps = {}) {
   }
   async function uploadFile(chatId, file, caption, threadId) {
     const channel = await channelFor(chatId);
+    const filename = uploadFilename(file.name);
     const target = await api.call("files.getUploadURLExternal", {
-      filename: file.name,
+      filename,
       length: file.bytes.byteLength,
       ...file.altText ? { alt_txt: file.altText } : {}
     });
     await api.upload(target.upload_url, file.bytes);
     const done = await api.call("files.completeUploadExternal", {
-      files: [{ id: target.file_id, title: file.title ?? file.name }],
+      files: [{ id: target.file_id, title: file.title || filename }],
       channel_id: channel,
       ...caption ? { initial_comment: caption } : {},
       ...threadId ? { thread_ts: threadId } : {}
@@ -1034,7 +1050,23 @@ function createSlackInstance(ctx, deps = {}) {
       throw new ChannelFormatError(err.error);
     throw err;
   }
+  async function sendChatAction(chatId, action, threadId) {
+    if (!threadId || typeof action !== "string" || !Object.hasOwn(THREAD_STATUS, action))
+      return;
+    const channel = isUserId(chatId) ? dmChannels.get(chatId) : chatId;
+    if (!channel)
+      return;
+    try {
+      await api.call("assistant.threads.setStatus", {
+        channel_id: channel,
+        thread_ts: threadId,
+        status: THREAD_STATUS[action]
+      }, AbortSignal.timeout(3000));
+    } catch {}
+  }
   const port = {
+    sendChatAction,
+    sendTyping: (chatId, threadId) => sendChatAction(chatId, "typing", threadId),
     get identity() {
       return me ? { platform: PLATFORM, id: me.userId, name: me.name } : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
     },
@@ -1095,11 +1127,13 @@ function createSlackInstance(ctx, deps = {}) {
       return uploadFile(chatId, file, caption, opts.threadId);
     },
     async sendMedia(chatId, media, opts = {}) {
+      const caption = media.caption?.trim();
       return uploadFile(chatId, {
         name: media.filename,
+        title: mediaLabel(media),
         bytes: media.bytes,
-        ...media.kind === "photo" && media.caption ? { altText: media.caption.slice(0, 1000) } : {}
-      }, media.caption, opts.threadId);
+        ...media.kind === "photo" && caption ? { altText: caption.slice(0, 1000).toWellFormed() } : {}
+      }, caption && slackPlain(caption).slice(0, MAX_MESSAGE).toWellFormed(), opts.threadId);
     },
     async react(chatId, messageId, emoji) {
       const channel = await channelFor(chatId);
@@ -1395,7 +1429,7 @@ var src_default = definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u8BDD\u9898\u3002" },
-  version: "2.2.2",
+  version: "2.2.3",
   risk: "elevated",
   category: "channel",
   permissions: {

@@ -9,6 +9,7 @@
  * to `channel:<instanceId>`; the instance settings only name it.
  */
 import {
+  CHAT_ACTIONS,
   defineChannelDriver,
   definePlugin,
   z,
@@ -26,7 +27,7 @@ import {
   type OutboundOptions,
   type OutboundPoll,
 } from "@tgseek/sdk";
-import { waitReady, DraftPreviews, errorMessage, fromHex, Inbound, json, readCapped, text, TtlMap, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
+import { waitReady, DraftPreviews, errorMessage, fromHex, Inbound, json, mediaCaption, readCapped, text, TtlMap, uploadFilename, utf8, type ChannelWebSocketLike } from "../../../lib/common.ts";
 import { DiscordGateway } from "./gateway.ts";
 import { displayName, normalizeInteraction, normalizeMessage, normalizeReaction, type DiscordNormalizeContext } from "./normalize.ts";
 import {
@@ -468,17 +469,13 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
 
     async sendDocument(chatId, file, caption, opts = {}) {
       const channelId = await targetChannel(chatId, opts.threadId);
-      const form = new FormData();
-      form.set("payload_json", JSON.stringify({
-        ...(caption ? { content: caption.slice(0, MAX_MESSAGE) } : {}),
-        attachments: [{ id: 0, filename: file.name }],
+      const filename = uploadFilename(file.name);
+      return postFile(channelId, {
+        ...(caption ? { content: caption.slice(0, MAX_MESSAGE).toWellFormed() } : {}),
+        attachments: [{ id: 0, filename }],
         allowed_mentions: { parse: [] },
-        ...(opts.replyTo ? { message_reference: { message_id: opts.replyTo, fail_if_not_exists: false } } : {}),
-      }));
-      form.set("files[0]", new Blob([file.bytes as BlobPart]), file.name);
-      const sent = await rest.request<DMessage>("POST", `/channels/${channelId}/messages`, { form });
-      messageChannel.set(sent.id, channelId);
-      return sent.id;
+        ...replyRef(opts),
+      }, { name: filename, bytes: file.bytes });
     },
 
     /**
@@ -495,24 +492,26 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
         ...replyRef(opts),
         ...(rows?.length ? { components: rows } : {}),
       };
-      const file = { name: media.filename, bytes: media.bytes, ...(media.mime ? { mime: media.mime } : {}) };
-      const ogg = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:ogg|opus)$/i.test(media.filename);
+      const filename = uploadFilename(media.filename);
+      const file = { name: filename, bytes: media.bytes, ...(media.mime ? { mime: media.mime } : {}) };
+      const ogg = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:ogg|opus)$/i.test(filename);
       if (media.kind === "voice" && ogg && !media.caption) {
         try {
           return await postFile(channelId, {
             ...base,
             flags: base.flags | IS_VOICE_MESSAGE,
-            attachments: [{ id: 0, filename: media.filename, duration_secs: media.durationSec ?? 1, waveform: VOICE_WAVEFORM }],
+            attachments: [{ id: 0, filename, duration_secs: media.durationSec ?? 1, waveform: VOICE_WAVEFORM }],
           }, file);
         } catch (err) {
           if (!(err instanceof DiscordApiError) || err.status !== 400) throw err;
           ctx.log.debug("discord voice message refused, sending as file", { err: errorMessage(err) });
         }
       }
+      const caption = mediaCaption(media);
       return postFile(channelId, {
         ...base,
-        ...(media.caption ? { content: media.caption.slice(0, MAX_MESSAGE) } : {}),
-        attachments: [{ id: 0, filename: media.filename }],
+        ...(caption ? { content: caption.slice(0, MAX_MESSAGE).toWellFormed() } : {}),
+        attachments: [{ id: 0, filename }],
       }, file);
     },
 
@@ -570,6 +569,10 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
       try {
         await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`);
       } catch { /* best effort */ }
+    },
+
+    async sendChatAction(chatId, action, threadId) {
+      if (CHAT_ACTIONS.includes(action)) await port.sendTyping?.(chatId, threadId);
     },
 
     messageLink(chat: ChannelChatInfo, messageId: string) {
@@ -821,7 +824,7 @@ export default definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord 通道" },
   descriptions: { "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。" },
-  version: "2.2.2",
+  version: "2.2.3",
   risk: "elevated",
   category: "channel",
   permissions: {

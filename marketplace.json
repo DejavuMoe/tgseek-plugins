@@ -7,10 +7,10 @@
       "id": "channel-discord",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.2.2",
+      "version": "2.2.3",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.13",
+      "minCoreVersion": "0.6.26",
       "name": "Discord",
       "description": "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
       "author": "DejavuMoe",
@@ -43,18 +43,18 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-discord/plugin.json",
-      "sha256": "c3bde16468d2f36f9c4849c18328efbab1d72ef593ba59d833fa6bc40631ca9d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/602c7b4957ec834b66bfac52132d22e040f8d4197aabc4ec7340a3c86b44e6de.mjs",
-      "bundleSha256": "602c7b4957ec834b66bfac52132d22e040f8d4197aabc4ec7340a3c86b44e6de"
+      "sha256": "ffcc0ca154c23ff7e632d967d892718db50aca3ca5fcbc1f8f1b38d2f1443fd9",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-discord/5a10409a72ad6d02f2c6ebbdbf926ab732717602b67d53ca67f66b97048fcace.mjs",
+      "bundleSha256": "5a10409a72ad6d02f2c6ebbdbf926ab732717602b67d53ca67f66b97048fcace"
     },
     {
       "id": "channel-feishu",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.2.1",
+      "version": "2.2.2",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.13",
+      "minCoreVersion": "0.6.26",
       "name": "Feishu / Lark",
       "description": "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
       "author": "DejavuMoe",
@@ -91,9 +91,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-feishu/plugin.json",
-      "sha256": "956722cbc3184cec3740f3c9eb63e71ae507628e5bbd776e13f1fe18cbd2e5d5",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/4771e83dbc0bc05cf19d0731c461618983e36194ce6ef243af27a0272eeadb98.mjs",
-      "bundleSha256": "4771e83dbc0bc05cf19d0731c461618983e36194ce6ef243af27a0272eeadb98"
+      "sha256": "c2b77932cbd6f16166314acbf57084a08657743aea76dbaab52deee20926f65f",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-feishu/0e8160a966800828890c411b3b62d212578378f62d2cab9a0d5f37f373f76337.mjs",
+      "bundleSha256": "0e8160a966800828890c411b3b62d212578378f62d2cab9a0d5f37f373f76337"
     },
     {
       "id": "channel-onebot",
@@ -142,10 +142,10 @@
       "id": "channel-slack",
       "kind": "plugin",
       "schemaVersion": 2,
-      "version": "2.2.2",
+      "version": "2.2.3",
       "risk": "elevated",
       "category": "channel",
-      "minCoreVersion": "0.6.13",
+      "minCoreVersion": "0.6.26",
       "name": "Slack",
       "description": "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
       "author": "DejavuMoe",
@@ -177,9 +177,9 @@
         "automation": []
       },
       "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/channel-slack/plugin.json",
-      "sha256": "46c4f3143b8ab00e71b1353aa79295c6121336493404a543fbfbf16c9dcaf558",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/fe8845fae646bde072e17898896def9f333f2f0c09b088878c4042835421f548.mjs",
-      "bundleSha256": "fe8845fae646bde072e17898896def9f333f2f0c09b088878c4042835421f548"
+      "sha256": "1ba840171ad119d141c0d39a333277751fa0681c7bf6048afc94bc860e1b7741",
+      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/channel-slack/eaca9efdc4411da11ac615036f94a42a6124387120de2883e4c5fa67124572e9.mjs",
+      "bundleSha256": "eaca9efdc4411da11ac615036f94a42a6124387120de2883e4c5fa67124572e9"
     },
     {
       "id": "channel-telegram",
@@ -499,78 +499,6 @@
       "bundleSha256": "bb747b90bd6fdc183ce1df44a17b67dab9f070fb5eca63002cd039134a230a96"
     },
     {
-      "id": "release-watch",
-      "kind": "plugin",
-      "schemaVersion": 2,
-      "version": "2.0.2",
-      "risk": "standard",
-      "category": "monitoring",
-      "minCoreVersion": "0.6.9",
-      "name": "GitHub Release Watch",
-      "description": "Report new releases from a public GitHub repository.",
-      "author": "DejavuMoe",
-      "names": {
-        "zh-CN": "GitHub 版本订阅"
-      },
-      "descriptions": {
-        "zh-CN": "订阅 GitHub 公开仓库的新版本。此插件已弃用，请改用「订阅更新提醒」。"
-      },
-      "permissions": {
-        "channel": [],
-        "tools": [],
-        "storage": [],
-        "network": [
-          "api.github.com"
-        ],
-        "secrets": [],
-        "automation": [
-          "playbook:release-watch"
-        ]
-      },
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/release-watch/plugin.json",
-      "sha256": "9b48ebd323b7960b73b336b09cbb323429186b0d451db39d40a5ea4608f7395d",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/release-watch/12929785058965aeef2f3b648483527af0d25759e2fe7d8ad4ecbf2c5df14f05.mjs",
-      "bundleSha256": "12929785058965aeef2f3b648483527af0d25759e2fe7d8ad4ecbf2c5df14f05",
-      "deprecated": true,
-      "replacedBy": "feed-watch"
-    },
-    {
-      "id": "rss-watch",
-      "kind": "plugin",
-      "schemaVersion": 2,
-      "version": "2.0.2",
-      "risk": "standard",
-      "category": "monitoring",
-      "minCoreVersion": "0.6.9",
-      "name": "RSS Watch",
-      "description": "Follow any RSS or Atom feed and report new entries.",
-      "author": "DejavuMoe",
-      "names": {
-        "zh-CN": "RSS 订阅"
-      },
-      "descriptions": {
-        "zh-CN": "订阅 RSS 或 Atom 源的新文章。此插件已弃用，请改用「订阅更新提醒」。"
-      },
-      "permissions": {
-        "channel": [],
-        "tools": [],
-        "storage": [],
-        "network": [
-          "*"
-        ],
-        "secrets": [],
-        "automation": [
-          "playbook:rss-watch"
-        ]
-      },
-      "manifestUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/plugins/rss-watch/plugin.json",
-      "sha256": "b6c2e1d26589192a980eaafc804073c1d595d85ed0c33120d186f99a03e8cf42",
-      "bundleUrl": "https://raw.githubusercontent.com/DejavuMoe/tgseek-plugins/master/dist/rss-watch/020824f78e29ea5474b1efb9e4f5f8a49b9d1250f6479a79c7ac4fd25c0bb103.mjs",
-      "bundleSha256": "020824f78e29ea5474b1efb9e4f5f8a49b9d1250f6479a79c7ac4fd25c0bb103",
-      "deprecated": true,
-      "replacedBy": "feed-watch"
-    },
-    {
       "id": "webhook-ingress",
       "kind": "plugin",
       "schemaVersion": 2,
@@ -616,6 +544,18 @@
       "id": "chat-notes",
       "kind": "plugin",
       "reason": "discontinued"
+    },
+    {
+      "id": "release-watch",
+      "kind": "plugin",
+      "reason": "merged",
+      "replacedBy": "feed-watch"
+    },
+    {
+      "id": "rss-watch",
+      "kind": "plugin",
+      "reason": "merged",
+      "replacedBy": "feed-watch"
     },
     {
       "id": "web-toolkit",

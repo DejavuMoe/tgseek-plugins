@@ -83,6 +83,7 @@ export const sdk = {
   isPlugin: (value: unknown) => typeof value === "object" && value !== null && defined.has(value),
   defineTool: <T>(spec: T) => spec,
   defineChannelTool: <T>(spec: T) => spec,
+  CHAT_ACTIONS: ["typing", "upload_photo", "upload_audio", "upload_video", "record_voice", "upload_document"],
   OUTBOUND_MEDIA_KINDS: ["photo", "audio", "voice", "video", "animation", "document", "sticker"],
   definePlaybook: <T>(def: T) => def,
   defineChannelDriver: <T>(driver: T) => driver,

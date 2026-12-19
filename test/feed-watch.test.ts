@@ -1,12 +1,5 @@
-/**
- * `feed-watch`: the cases of `rss-watch` and `release-watch` (feature-plugins.test.ts) run against the plugin
- * that replaces both, plus what is new: two playbooks with ids of their own, so the old and the new plugin can be
- * installed side by side while jobs move over.
- */
 import { describe, expect, test } from "bun:test";
 import plugin, { FeedParams, feedPlaybook, parseFeed, parseReleases, ReleasesParams, releasesPlaybook } from "../plugins/feed-watch/src/index.ts";
-import { rssWatch } from "../plugins/rss-watch/src/index.ts";
-import { releaseWatch } from "../plugins/release-watch/src/index.ts";
 import { PlaybookAbortError } from "./sdk-mock.ts";
 
 const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>Blog &amp; News</title>
@@ -30,12 +23,13 @@ describe("feed-watch plugin", () => {
     const playbooks: Array<{ id: string; setup?: { defaultCron: string; fields?: Record<string, unknown> } }> = [];
     (plugin as any).setup({ playbook: (def: any) => playbooks.push(def) });
     expect(playbooks.map((p) => p.id)).toEqual(["feed-watch-rss", "feed-watch-releases"]);
-    expect(playbooks.map((p) => p.id)).not.toContain(rssWatch.id);
-    expect(playbooks.map((p) => p.id)).not.toContain(releaseWatch.id);
     expect((plugin as any).permissions.automation).toEqual(["playbook:feed-watch-rss", "playbook:feed-watch-releases"]);
     // Job forms: the same defaults as before, plus the pre-release switch.
-    expect(playbooks[0]!.setup).toEqual(rssWatch.setup as any);
-    expect(playbooks[1]!.setup!.defaultCron).toBe(releaseWatch.setup!.defaultCron);
+    expect(playbooks[0]!.setup).toEqual({
+      defaultCron: "0 9 * * *",
+      fields: { url: { label: "Feed URL", placeholder: "https://hnrss.org/frontpage" }, title: { label: "Report title", hint: "Optional" } },
+    });
+    expect(playbooks[1]!.setup!.defaultCron).toBe("0 9 * * *");
     expect(Object.keys(playbooks[1]!.setup!.fields!)).toEqual(["repo", "includePrereleases", "title"]);
   });
 
@@ -48,6 +42,14 @@ describe("feed-watch plugin", () => {
 });
 
 describe("feed-watch: RSS / Atom", () => {
+  test("RSS 0.91 accepts a DOCTYPE and Unicode names without resolving entities", () => {
+    const feed = parseFeed('<!DOCTYPE rss PUBLIC "-//Netscape Communications//DTD RSS 0.91//EN" "http://example.org/rss.dtd">' +
+      '<rss version="0.91"><channel><描述 语言="中文"/><item><title><重点>新闻</重点> &external;</title></item></channel></rss>');
+    expect(feed.entries[0]?.title).toBe("新闻 &external;");
+    expect(() => parseFeed('<rss><channel><हिंदी भाषा="hi"/></channel></rss>')).not.toThrow();
+    expect(() => parseFeed("<rss><!DOCTYPE rss></rss>")).toThrow();
+  });
+
   test("parses RSS 2.0 and Atom; unsafe links are dropped", () => {
     const rss = parseFeed(RSS);
     expect(rss.title).toBe("Blog & News");

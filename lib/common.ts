@@ -3,7 +3,29 @@
  * into each plugin's single `.mjs` file: it uses only Web APIs (fetch,
  * WebSocket, Web Crypto, TextEncoder) and the types of `@tgseek/sdk`.
  */
-import type { ButtonRows, ChannelInstanceContext, InboundEvent, InboundSink } from "@tgseek/sdk";
+import type { ButtonRows, ChannelInstanceContext, InboundEvent, InboundSink, OutboundMedia } from "@tgseek/sdk";
+
+/** Keep the displayed filename and multipart filename identical, without paths or header delimiters. */
+export function uploadFilename(name: string): string {
+  const leaf = name.split(/[\\/]/).pop()!.replace(/[\p{Cc}\p{Bidi_Control}"]/gu, "").trim();
+  return !leaf || /^\.+$/.test(leaf) ? "file" : leaf.slice(-200).toWellFormed();
+}
+
+export function mediaLabel(media: OutboundMedia): string {
+  return [media.kind === "audio" ? media.performer : undefined, media.title]
+    .map((part) => part?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim())
+    .filter(Boolean).join(" - ").slice(0, 255).toWellFormed();
+}
+
+/** Channels without a title field show the metadata once in the caption. */
+export function mediaCaption(media: OutboundMedia): string | undefined {
+  if (media.kind !== "audio" && media.kind !== "video") return media.caption;
+  const label = mediaLabel(media);
+  if (!label) return media.caption;
+  const caption = media.caption?.trim();
+  if (!caption || caption === media.title?.trim()) return label;
+  return caption.includes(label) ? caption : `${label}\n${caption}`;
+}
 
 /** Ids tgseek accepts as chat, user, message and thread ids (no `:` or whitespace). */
 export const RAW_ID_RE = /^[A-Za-z0-9_.@!+=-]{1,128}$/;

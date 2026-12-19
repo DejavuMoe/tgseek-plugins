@@ -16,10 +16,9 @@ afterEach(() => {
   active = [];
 });
 
-async function encrypt(key: string, plain: string): Promise<string> {
+async function encrypt(key: string, plain: string, iv = crypto.getRandomValues(new Uint8Array(16))): Promise<string> {
   const raw = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
   const aes = await crypto.subtle.importKey("raw", raw, { name: "AES-CBC" }, false, ["encrypt"]);
-  const iv = crypto.getRandomValues(new Uint8Array(16));
   const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv }, aes, new TextEncoder().encode(plain)));
   const out = new Uint8Array(16 + data.length);
   out.set(iv);
@@ -76,8 +75,10 @@ async function post(adapter: any, body: unknown, headers: Record<string, string>
 describe("event crypto", () => {
   test("decryptEvent reverses Feishu's AES-256-CBC envelope", async () => {
     const plain = JSON.stringify({ challenge: "c", type: "url_verification" });
-    expect(await decryptEvent(ENCRYPT_KEY, await encrypt(ENCRYPT_KEY, plain))).toBe(plain);
-    await expect(decryptEvent("other", await encrypt(ENCRYPT_KEY, plain))).rejects.toThrow();
+    // Use a fixed test vector because the wrong key can occasionally yield valid padding.
+    const envelope = await encrypt(ENCRYPT_KEY, plain, new Uint8Array(16));
+    expect(await decryptEvent(ENCRYPT_KEY, envelope)).toBe(plain);
+    await expect(decryptEvent("other", envelope)).rejects.toThrow();
   });
 
   test("X-Lark-Signature is sha256(timestamp + nonce + key + body)", async () => {
@@ -428,6 +429,67 @@ describe("SDK v2.1: files, media, reactions", () => {
     await adapter.port.sendMedia!("oc_group", { kind: "voice", bytes: new Uint8Array([1]), filename: "x.wav", mime: "audio/wav" });
     expect(h.callsTo("/open-apis/im/v1/files")[3]!.body).toMatchObject({ file_type: "stream" });
     expect(sends()[5]!.body.msg_type).toBe("file");
+  });
+
+  test("Feishu leaves the optional activity indicators unset", () => {
+    const { adapter } = setup();
+    expect(adapter.port.sendChatAction).toBeUndefined();
+    expect(adapter.port.sendTyping).toBeUndefined();
+  });
+
+  test("audio labels follow Opus and file uploads as a single caption reply", async () => {
+    const { h, adapter } = setup({}, {
+      "POST /open-apis/im/v1/files": () => ({ code: 0, data: { file_key: "file_music" } }),
+    });
+    const track = { kind: "audio", bytes: new Uint8Array([1]), filename: "music.ogg", title: "Dawn", performer: "Lyria" } as const;
+    const opus = await adapter.port.sendMedia!("oc_group", { ...track, caption: "Live", durationSec: 2 });
+    const file = await adapter.port.sendMedia!("oc_group", { ...track, filename: "music.mp3", caption: "Dawn" });
+    const solo = await adapter.port.sendMedia!("oc_group", { ...track, performer: undefined });
+    const uploads = h.callsTo("/files");
+    expect(uploads[0]!.body).toMatchObject({ file_type: "opus", file_name: "music.ogg", duration: "2000" });
+    expect(uploads[1]!.body).toMatchObject({ file_type: "stream", file_name: "music.mp3" });
+    expect(h.callsTo("/messages").map((c) => c.body.msg_type)).toEqual(["audio", "file", "audio"]);
+    expect(h.callsTo("/reply").map((c) => [c.url.pathname, JSON.parse(c.body.content).text])).toEqual([
+      [`/open-apis/im/v1/messages/${opus}/reply`, "Lyria - Dawn\nLive"],
+      [`/open-apis/im/v1/messages/${file}/reply`, "Lyria - Dawn"],
+      [`/open-apis/im/v1/messages/${solo}/reply`, "Dawn"],
+    ]);
+  });
+
+  test("MP4 covers use JPEG or PNG signatures, skip invalid bytes and survive a refused cover", async () => {
+    let attempts = 0;
+    const { h, adapter } = setup({}, {
+      "POST /open-apis/im/v1/files": () => ({ code: 0, data: { file_key: "movie" } }),
+      "POST /open-apis/im/v1/images": () => ++attempts === 3 ? { code: 400, msg: "refused" } : { code: 0, data: { image_key: "img" } },
+    });
+    const jpeg = new Uint8Array([255, 216, 255, 224]);
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const oversized = new Uint8Array(200 * 1024 + 1);
+    oversized.set(jpeg);
+    for (const thumbnail of [jpeg, png, png.slice(0, 4), oversized, jpeg]) {
+      await adapter.port.sendMedia!("oc_group", { kind: "video", bytes: new Uint8Array([1]), filename: "clip.mp4", thumbnail });
+    }
+    const images = h.callsTo("/images").map((c) => (c.raw as FormData).get("image") as File);
+    expect(images.map((f) => [f.name, f.type])).toEqual([
+      ["cover.jpg", "image/jpeg"], ["cover.png", "image/png"], ["cover.jpg", "image/jpeg"],
+    ]);
+    const video = { file_key: "movie" };
+    const covered = { ...video, image_key: "img" };
+    expect(h.callsTo("/messages").map((c) => JSON.parse(c.body.content))).toEqual([covered, covered, video, video, video]);
+  });
+
+  test("hostile video names and mentions stay inert and a refused caption preserves the receipt", async () => {
+    const { h, adapter } = setup({}, {
+      "POST /open-apis/im/v1/files": () => ({ code: 0, data: { file_key: "movie" } }),
+      "POST /open-apis/im/v1/messages/om_1/reply": () => ({ code: 400, msg: "refused" }),
+    });
+    const id = await adapter.port.sendMedia!("oc_group", {
+      kind: "video", bytes: new Uint8Array([1]), filename: '../folder\\clip"\r\n.mp4', title: 'clip\r\n<at user_id="all">all</at>',
+    });
+    expect(id).toBe("om_1");
+    expect(h.callsTo("/files")[0]!.body).toMatchObject({ file_name: "clip.mp4", file: "<file clip.mp4>" });
+    expect(JSON.parse(h.callsTo("/reply")[0]!.body.content).text).toBe('clip＜at user_id="all">all</at>');
+    expect(h.callsTo("/messages")).toHaveLength(1);
   });
 
   test("react maps emoji to emoji_type, replaces and removes the bot's reaction", async () => {

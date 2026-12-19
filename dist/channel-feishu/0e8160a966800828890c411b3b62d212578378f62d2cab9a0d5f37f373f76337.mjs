@@ -7,6 +7,25 @@ import {
 } from "@tgseek/sdk";
 
 // lib/common.ts
+function uploadFilename(name) {
+  const leaf = name.split(/[\\/]/).pop().replace(/[\p{Cc}\p{Bidi_Control}"]/gu, "").trim();
+  return !leaf || /^\.+$/.test(leaf) ? "file" : leaf.slice(-200).toWellFormed();
+}
+function mediaLabel(media) {
+  return [media.kind === "audio" ? media.performer : undefined, media.title].map((part) => part?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()).filter(Boolean).join(" - ").slice(0, 255).toWellFormed();
+}
+function mediaCaption(media) {
+  if (media.kind !== "audio" && media.kind !== "video")
+    return media.caption;
+  const label = mediaLabel(media);
+  if (!label)
+    return media.caption;
+  const caption = media.caption?.trim();
+  if (!caption || caption === media.title?.trim())
+    return label;
+  return caption.includes(label) ? caption : `${label}
+${caption}`;
+}
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted)
@@ -1309,6 +1328,12 @@ function createFeishuInstance(ctx, deps = {}) {
     }
     return true;
   }
+  async function uploadImage(blob, filename) {
+    const form = new FormData;
+    form.set("image_type", "message");
+    form.set("image", blob, filename);
+    return (await api.request("POST", "/open-apis/im/v1/images", { form })).image_key;
+  }
   const port = {
     get identity() {
       return me ? { platform: PLATFORM, id: me.openId, name: me.name } : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
@@ -1345,20 +1370,18 @@ function createFeishuInstance(ctx, deps = {}) {
       }
     },
     async sendDocument(chatId, file, caption, opts = {}) {
-      const image = /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file.name) && file.bytes.byteLength <= MAX_IMAGE_BYTES;
-      const form = new FormData;
+      const filename = uploadFilename(file.name);
+      const image = /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(filename) && file.bytes.byteLength <= MAX_IMAGE_BYTES;
       let msgType;
       let content;
       if (image) {
-        form.set("image_type", "message");
-        form.set("image", new Blob([file.bytes]), file.name);
-        const data = await api.request("POST", "/open-apis/im/v1/images", { form });
         msgType = "image";
-        content = { image_key: data.image_key };
+        content = { image_key: await uploadImage(new Blob([file.bytes]), filename) };
       } else {
+        const form = new FormData;
         form.set("file_type", "stream");
-        form.set("file_name", file.name);
-        form.set("file", new Blob([file.bytes]), file.name);
+        form.set("file_name", filename);
+        form.set("file", new Blob([file.bytes]), filename);
         const data = await api.request("POST", "/open-apis/im/v1/files", { form });
         msgType = "file";
         content = { file_key: data.file_key };
@@ -1373,36 +1396,47 @@ function createFeishuInstance(ctx, deps = {}) {
     async sendMedia(chatId, media, opts = {}) {
       if (media.bytes.byteLength > MAX_UPLOAD_BYTES)
         throw new Error(`Feishu uploads are limited to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`);
+      const filename = uploadFilename(media.filename);
       const imageLike = media.kind === "photo" || media.kind === "sticker" || media.kind === "animation";
-      const isImage = imageLike && (media.mime ? media.mime.startsWith("image/") : /\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?)$/i.test(media.filename));
-      const opus = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:opus|ogg)$/i.test(media.filename);
-      const mp4 = /^video\/mp4/.test(media.mime ?? "") || /\.mp4$/i.test(media.filename);
+      const isImage = imageLike && (media.mime ? media.mime.startsWith("image/") : /\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?)$/i.test(filename));
+      const opus = /^audio\/(?:ogg|opus)/.test(media.mime ?? "") || /\.(?:opus|ogg)$/i.test(filename);
+      const mp4 = /^video\/mp4/.test(media.mime ?? "") || /\.mp4$/i.test(filename);
       const blob = () => new Blob([media.bytes], media.mime ? { type: media.mime } : {});
       const uploadFile = async (type, withDuration) => {
         const form = new FormData;
         form.set("file_type", type);
-        form.set("file_name", media.filename);
+        form.set("file_name", filename);
         if (withDuration && media.durationSec)
           form.set("duration", String(Math.round(media.durationSec * 1000)));
-        form.set("file", blob(), media.filename);
+        form.set("file", blob(), filename);
         return (await api.request("POST", "/open-apis/im/v1/files", { form })).file_key;
       };
       let id;
       if (isImage && media.bytes.byteLength <= MAX_IMAGE_BYTES) {
-        const form = new FormData;
-        form.set("image_type", "message");
-        form.set("image", blob(), media.filename);
-        const data = await api.request("POST", "/open-apis/im/v1/images", { form });
-        id = await deliver(chatId, "image", { image_key: data.image_key }, opts);
+        id = await deliver(chatId, "image", { image_key: await uploadImage(blob(), filename) }, opts);
       } else if ((media.kind === "voice" || media.kind === "audio") && opus) {
         id = await deliver(chatId, "audio", { file_key: await uploadFile("opus", true) }, opts);
       } else if ((media.kind === "video" || media.kind === "animation") && mp4) {
-        id = await deliver(chatId, "media", { file_key: await uploadFile("mp4", true) }, opts);
+        const file_key = await uploadFile("mp4", true);
+        const cover = media.thumbnail;
+        let image_key;
+        if (cover && cover.byteLength <= 200 * 1024) {
+          const magic = Buffer.from(cover.subarray(0, 8)).toString("hex");
+          const type = magic.startsWith("ffd8ff") ? "image/jpeg" : magic === "89504e470d0a1a0a" ? "image/png" : undefined;
+          if (type) {
+            image_key = await uploadImage(new Blob([cover], { type }), type === "image/jpeg" ? "cover.jpg" : "cover.png").catch((err) => {
+              ctx.log.debug("feishu cover upload failed", { err: errorMessage(err) });
+              return;
+            });
+          }
+        }
+        id = await deliver(chatId, "media", { file_key, image_key }, opts);
       } else {
-        id = await deliver(chatId, "file", { file_key: await uploadFile(fileType(media.filename), false) }, opts);
+        id = await deliver(chatId, "file", { file_key: await uploadFile(fileType(filename), false) }, opts);
       }
-      if (media.caption) {
-        await deliver(chatId, "text", { text: media.caption }, { ...opts.threadId ? { threadId: opts.threadId } : {}, replyTo: id }).catch((err) => ctx.log.debug("feishu caption failed", { err: errorMessage(err) }));
+      const caption = mediaCaption(media)?.replace(/<at\b/gi, "\uFF1Cat").slice(0, MAX_MESSAGE).toWellFormed();
+      if (caption) {
+        await deliver(chatId, "text", { text: caption }, { ...opts.threadId ? { threadId: opts.threadId } : {}, replyTo: id }).catch((err) => ctx.log.debug("feishu caption failed", { err: errorMessage(err) }));
       }
       return id;
     },
@@ -1859,7 +1893,7 @@ var src_default = definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "\u98DE\u4E66\u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u6216 Webhook \u63A5\u5165\u98DE\u4E66\u6216 Lark \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u5361\u7247\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u8BDD\u9898\u3002" },
-  version: "2.2.1",
+  version: "2.2.2",
   risk: "elevated",
   category: "channel",
   permissions: {

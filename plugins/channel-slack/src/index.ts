@@ -21,6 +21,7 @@ import {
   type ChannelMember,
   type ChannelMessagePort,
   type ChannelModeration,
+  type ChatAction,
   type InboundAttachment,
   type InboundAttachmentKind,
   type InboundImage,
@@ -31,7 +32,7 @@ import {
 } from "@tgseek/sdk";
 import {
   abortable, ReconnectBackoff, waitReady, DraftPreviews, errorMessage, hmacHex, Inbound, json, openSocket, readCapped, safeEqual, sleep, type ChannelWebSocketLike,
-  inboundLinks, reactionList, socketClosed, socketOpened, socketText, text, TtlMap,
+  inboundLinks, mediaLabel, reactionList, socketClosed, socketOpened, socketText, text, TtlMap, uploadFilename,
 } from "../../../lib/common.ts";
 import { slackPlain, toSlackMrkdwn } from "../../../lib/markdown.ts";
 import {
@@ -46,6 +47,14 @@ export { SLACK_TOOL_NAMES } from "./tools.ts";
 export const PLATFORM = "slack";
 /** Section block text is limited to 3000 characters. */
 export const MAX_MESSAGE = 3000;
+const THREAD_STATUS: Record<ChatAction, string> = {
+  typing: "is typing…",
+  record_voice: "is recording…",
+  upload_photo: "is uploading a photo…",
+  upload_audio: "is uploading audio…",
+  upload_video: "is uploading a video…",
+  upload_document: "is uploading a file…",
+};
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 /** Cap of one inbound file download. */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -426,12 +435,13 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
   /** Files v2: reserve an upload URL, send the bytes, then share the file into the conversation. Returns the post's ts when Slack reports it, else the file id. */
   async function uploadFile(chatId: string, file: { name: string; bytes: Uint8Array; title?: string; altText?: string }, caption: string | undefined, threadId: string | undefined): Promise<string> {
     const channel = await channelFor(chatId);
+    const filename = uploadFilename(file.name);
     const target = await api.call<{ upload_url: string; file_id: string }>("files.getUploadURLExternal", {
-      filename: file.name, length: file.bytes.byteLength, ...(file.altText ? { alt_txt: file.altText } : {}),
+      filename, length: file.bytes.byteLength, ...(file.altText ? { alt_txt: file.altText } : {}),
     });
     await api.upload(target.upload_url, file.bytes);
     const done = await api.call<{ files?: SlackFile[] }>("files.completeUploadExternal", {
-      files: [{ id: target.file_id, title: file.title ?? file.name }],
+      files: [{ id: target.file_id, title: file.title || filename }],
       channel_id: channel,
       ...(caption ? { initial_comment: caption } : {}),
       ...(threadId ? { thread_ts: threadId } : {}),
@@ -453,7 +463,22 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     throw err;
   }
 
+  // Thread status clears on reply or timeout. Session status would require an explicit end event.
+  async function sendChatAction(chatId: string, action: ChatAction, threadId?: string) {
+    if (!threadId || typeof action !== "string" || !Object.hasOwn(THREAD_STATUS, action)) return;
+    // Never open a DM just to show an activity indicator.
+    const channel = isUserId(chatId) ? dmChannels.get(chatId) : chatId;
+    if (!channel) return;
+    try {
+      await api.call("assistant.threads.setStatus", {
+        channel_id: channel, thread_ts: threadId, status: THREAD_STATUS[action],
+      }, AbortSignal.timeout(3000));
+    } catch { /* best effort */ }
+  }
+
   const port: ChannelMessagePort = {
+    sendChatAction,
+    sendTyping: (chatId, threadId) => sendChatAction(chatId, "typing", threadId),
     get identity() {
       return me ? { platform: PLATFORM, id: me.userId, name: me.name } : { platform: PLATFORM, id: ctx.instanceId, name: ctx.name };
     },
@@ -517,11 +542,13 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
 
     /** Slack shows every upload as a file (images, audio and video preview inline); the caption is the initial comment. */
     async sendMedia(chatId: string, media: OutboundMedia, opts: OutboundOptions = {}): Promise<string> {
+      const caption = media.caption?.trim();
       return uploadFile(chatId, {
         name: media.filename,
+        title: mediaLabel(media),
         bytes: media.bytes,
-        ...(media.kind === "photo" && media.caption ? { altText: media.caption.slice(0, 1000) } : {}),
-      }, media.caption, opts.threadId);
+        ...(media.kind === "photo" && caption ? { altText: caption.slice(0, 1000).toWellFormed() } : {}),
+      }, caption && slackPlain(caption).slice(0, MAX_MESSAGE).toWellFormed(), opts.threadId);
     },
 
     async react(chatId: string, messageId: string, emoji: string | null): Promise<void> {
@@ -784,7 +811,7 @@ export default definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack 通道" },
   descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复、Block Kit 按钮、入群验证、文件和话题。" },
-  version: "2.2.2",
+  version: "2.2.3",
   risk: "elevated",
   category: "channel",
   permissions: {

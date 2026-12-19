@@ -1,5 +1,7 @@
 [
   { "id": "chat-notes", "kind": "plugin", "reason": "discontinued" },
+  { "id": "release-watch", "kind": "plugin", "reason": "merged", "replacedBy": "feed-watch" },
+  { "id": "rss-watch", "kind": "plugin", "reason": "merged", "replacedBy": "feed-watch" },
   { "id": "web-toolkit", "kind": "plugin", "reason": "discontinued" },
   { "id": "code-review", "kind": "skill", "reason": "discontinued" },
   { "id": "daily-briefing", "kind": "skill", "reason": "discontinued" },

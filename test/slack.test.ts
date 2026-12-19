@@ -310,6 +310,55 @@ describe("SDK v2.1: files, uploads, reactions", () => {
     expect(await other.port.sendMedia!("U1", { kind: "voice", bytes: new Uint8Array([1]), filename: "v.ogg" })).toBe("F10");
   });
 
+  test("Files v2 uses track metadata as the display title, keeping the filename and comment separate", async () => {
+    const { h, adapter } = setup({}, {
+      "files.getUploadURLExternal": () => ({ ok: true, upload_url: "https://files.slack.com/upload/v1/abc", file_id: "F9" }),
+      "/upload/v1/abc": () => new Response("OK"),
+    });
+    const track = { kind: "audio", bytes: new Uint8Array([1]), filename: "music.mp3", performer: "Lyria", title: " Dawn " } as const;
+    await adapter.port.sendMedia!("C1", { ...track, caption: "Live" });
+    await adapter.port.sendMedia!("C1", { ...track, performer: undefined, caption: "x".repeat(3001) });
+    await adapter.port.sendMedia!("C1", { ...track, title: " " });
+    await adapter.port.sendMedia!("C1", { ...track, kind: "video", filename: "v.mp4" });
+    expect(h.callsTo("files.getUploadURLExternal")[0]!.body.filename).toBe("music.mp3");
+    const shares = h.callsTo("files.completeUploadExternal").map((c) => c.body);
+    expect(shares.map((s) => JSON.parse(s.files)[0].title)).toEqual(["Lyria - Dawn", "Dawn", "Lyria", "Dawn"]);
+    expect(shares.map((s) => s.initial_comment)).toEqual(["Live", "x".repeat(3000), undefined, undefined]);
+  });
+
+  test("hostile file metadata cannot add form fields or mentions", async () => {
+    const { h, adapter } = setup({}, {
+      "files.getUploadURLExternal": () => ({ ok: true, upload_url: "https://files.slack.com/upload/v1/abc", file_id: "F9" }),
+      "/upload/v1/abc": () => new Response("OK"),
+    });
+    await adapter.port.sendMedia!("C1", {
+      kind: "audio", bytes: new Uint8Array([1]), filename: '../x\\a"\r\n.mp3', title: 'Day\r\n"&channel_id=C2',
+      performer: "Art\u0000ist", caption: "<!channel> & <@U1>",
+    });
+    expect(h.callsTo("files.getUploadURLExternal")[0]!.body.filename).toBe("a.mp3");
+    const share = h.callsTo("files.completeUploadExternal")[0]!.body;
+    expect(JSON.parse(share.files)).toEqual([{ id: "F9", title: 'Artist - Day"&channel_id=C2' }]);
+    expect(share).toMatchObject({ channel_id: "C1", initial_comment: "&lt;!channel&gt; &amp; &lt;@U1&gt;" });
+  });
+
+  test("only known actions in a thread set Slack status, even when Slack refuses it", async () => {
+    const { h, adapter } = setup({}, { "assistant.threads.setStatus": () => ({ ok: false, error: "missing_scope" }) });
+    await adapter.port.sendChatAction!("C1", "toString" as never, "1.2");
+    await adapter.port.sendChatAction!("C1", "typing");
+    await adapter.port.sendChatAction!("U77", "typing", "1.2");
+    expect(h.calls).toHaveLength(0);
+    await adapter.port.send("U77", { text: "dm", format: "plain" });
+    await adapter.port.sendTyping!("U77", "1.2");
+    for (const action of ["record_voice", "upload_document", "upload_photo", "upload_audio", "upload_video"] as const) {
+      await adapter.port.sendChatAction!("C1", action, "1.2");
+    }
+    const calls = h.callsTo("assistant.threads.setStatus");
+    expect(calls[0]!.body).toEqual({ channel_id: "D123", thread_ts: "1.2", status: "is typing…" });
+    expect(calls.map((c) => c.body.status)).toEqual([
+      "is typing…", "is recording…", "is uploading a file…", "is uploading a photo…", "is uploading audio…", "is uploading a video…",
+    ]);
+  });
+
   test("react maps emoji to names, replaces and removes the bot's reaction", async () => {
     const { h, adapter } = setup({ mode: "events", signingSecret: "sign" }, {
       "reactions.get": () => ({ ok: true, message: { reactions: [{ name: "eyes", users: ["U1", "UBOT"] }, { name: "fire", users: ["U1"] }] } }),

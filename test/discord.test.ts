@@ -375,6 +375,56 @@ describe("SDK v2.1: files, media, reactions, polls", () => {
     expect(typeof voice.attachments[0].waveform).toBe("string");
   });
 
+  test("audio labels appear once, fit the content limit and never rename the file", async () => {
+    const { h, adapter } = setup();
+    const track = { kind: "audio", bytes: new Uint8Array([1]), filename: "music.mp3", performer: "Lyria", title: "Day/Night" } as const;
+    for (const caption of ["Day/Night", "Lyria - Day/Night\nLive", "x".repeat(2000)]) {
+      await adapter.port.sendMedia!(CHANNEL, { ...track, caption });
+    }
+    await adapter.port.sendMedia!(CHANNEL, { ...track, title: undefined });
+    const uploads = h.callsTo("/messages");
+    const payloads = uploads.map((c) => JSON.parse(c.body.payload_json));
+    expect(uploads[0]!.body["files[0]"]).toBe("<file music.mp3>");
+    expect(payloads[0]).toMatchObject({ attachments: [{ filename: "music.mp3" }], allowed_mentions: { parse: [] } });
+    expect(payloads.map((p) => p.content)).toEqual([
+      "Lyria - Day/Night", "Lyria - Day/Night\nLive", "Lyria - Day/Night\n".padEnd(2000, "x"), "Lyria",
+    ]);
+  });
+
+  test("video labels stay in message content and filenames agree across multipart and JSON", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.sendMedia!(CHANNEL, {
+      kind: "video", bytes: new Uint8Array([1]), filename: '../folder\\clip"\r\n\u202e.mp4',
+      title: 'Day\r\n"Night" @everyone', performer: "Ignored", caption: "x".repeat(1978) + "😀",
+    });
+    const call = h.callsTo("/messages")[0]!;
+    expect(call.body["files[0]"]).toBe("<file clip.mp4>");
+    const payload = JSON.parse(call.body.payload_json);
+    expect(payload.attachments).toEqual([{ id: 0, filename: "clip.mp4" }]);
+    expect(payload.allowed_mentions).toEqual({ parse: [] });
+    expect(payload.content.startsWith('Day"Night" @everyone\n')).toBe(true);
+    expect(payload.content.length).toBe(2000);
+    expect(payload.content.isWellFormed()).toBe(true);
+  });
+
+  test("sendChatAction shows typing in the thread for all six activities", async () => {
+    const { h, adapter } = setup();
+    for (const action of ["typing", "upload_photo", "upload_audio", "upload_video", "record_voice", "upload_document"] as const) {
+      await adapter.port.sendChatAction!(CHANNEL, action, THREAD);
+    }
+    expect(h.callsTo(`/channels/${THREAD}/typing`).map((c) => c.method)).toEqual(Array(6).fill("POST"));
+  });
+
+  test("sendChatAction ignores unknown activities and swallows Discord errors", async () => {
+    const { h, adapter } = setup({}, {
+      [`POST /channels/${CHANNEL}/typing`]: () => new Response("Forbidden", { status: 403 }),
+    });
+    await adapter.port.sendChatAction!(CHANNEL, "toString" as never);
+    expect(h.calls).toHaveLength(0);
+    await adapter.port.sendChatAction!(CHANNEL, "upload_audio");
+    expect(h.callsTo(`/channels/${CHANNEL}/typing`)).toHaveLength(1);
+  });
+
   test("a refused voice message falls back to a plain file", async () => {
     let first = true;
     const { h, adapter } = setup({}, {

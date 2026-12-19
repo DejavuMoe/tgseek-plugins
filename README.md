@@ -25,19 +25,17 @@ Open **Extensions → Marketplace** in the tgseek Web Admin Console to browse an
 | Plugin | Kind | What it does |
 | --- | --- | --- |
 | `channel-telegram` | channel | `2.9.0` requires tgseek ≥ 0.6.26. With SDK `2.8.0`, the bot sends audio titles and performers, shows typing, recording and upload activity in chats and topics, and uploads JPEG or PNG thumbnails for audio, video, animations and documents. [Telegram recommends JPEG](https://core.telegram.org/bots/api#sendaudio) and may ignore a supplied thumbnail. From `2.7.0` it reports group service messages (joined, left, pinned, title or photo changed, video chats, topics), marks a linked channel's automatic forwards and posts sent as the linked channel (`getChat` `linked_chat_id`, asked once per group every ten minutes), and bans a sender chat (`banChatSenderChat`), so tgseek's group rules can remove service messages and posts sent as another channel and unpin the linked channel's posts per group. Long polling or webhook (`X-Telegram-Bot-Api-Secret-Token`); `sendMessageDraft` streaming in private chats (250 ms throttle, falls back to typing; optional stop button via `draftStopButton`, `can_stop`/`keep_on_stop`; from `2.2.0` a press is passed on, and tgseek `v0.6.3+` stops generating and keeps the partial text as the reply); reports group privacy mode as a set-up hint (from `2.2.0`, shown by tgseek `v0.6.3+`); inline buttons; from `2.6.0` the instance field `unpinChannelPosts` unpins a linked channel's posts that Telegram pins in the discussion group by itself (no model call, no scheduled job; the bot needs the right to pin messages); join requests and verification; user profile/avatar lookup (`getUserProfile`); full moderation; rich media upload (photo, voice, audio, video, animation, document, sticker), reactions and polls; inbound reactions (`message_reaction`, see [Reactions as feedback](#reactions-as-feedback)); inbound images plus voice/audio/video/document/sticker attachments loaded lazily in memory (20 MiB cap); forum topics; from `2.3.0` the bot's command menu (`setMyCommands`, filled by tgseek `v0.6.4+` with its own and its plugins' commands); native tools `tg_send_location`, `tg_send_dice`, `tg_delete_messages`, `tg_ban_sender_chat`, `tg_set_chat_info`, `tg_set_chat_permissions`, `tg_manage_invite_link`, `tg_manage_admin`, `tg_manage_topic`, `tg_send_checklist`; from `2.4.0` `tg_sticker` (list a sticker set, send one of its stickers by number or emoji; a sticker someone sends carries its set's name). |
-| `channel-discord` | channel | Requires core ≥ 0.6.2. Gateway (heartbeat, resume, intents) plus an Interactions endpoint verified with Ed25519; streaming by editing a preview; buttons; `GUILD_MEMBER_ADD` verification; timeouts or a quarantine role, bans, kicks, channel locks; attachments; inbound reactions (`MESSAGE_REACTION_ADD` / `_REMOVE`); threads and forums. |
-| `channel-feishu` | channel | Requires core ≥ 0.6.2. Long connection (protobuf frames) or Events webhook (Verification Token, Encrypt Key, signature); CardKit streaming with a card-edit fallback; card buttons; `im.chat.member.user.added_v1` verification; moderation; images; inbound reactions on the bot's own messages (`im.message.reaction.created_v1` / `deleted_v1`); topics. |
-| `channel-slack` | channel | Requires core ≥ 0.6.2. Socket Mode or Events/Interactivity request URLs (HMAC-SHA256, five-minute window); streaming via `chat.update`; Block Kit buttons; `member_joined_channel` verification; moderation; private files; inbound reactions (`reaction_added` / `reaction_removed`); `thread_ts` threads. |
+| `channel-discord` | channel | `2.2.3` requires core ≥ 0.6.26. Captions show audio and video titles and audio performers. Typing, recording and uploads all use the typing indicator. Gateway (heartbeat, resume, intents) plus an Interactions endpoint verified with Ed25519; streaming by editing a preview; buttons; `GUILD_MEMBER_ADD` verification; timeouts or a quarantine role, bans, kicks, channel locks; attachments; inbound reactions (`MESSAGE_REACTION_ADD` / `_REMOVE`); threads and forums. |
+| `channel-feishu` | channel | `2.2.2` requires core ≥ 0.6.26. Replies show audio and video titles and audio performers. MP4 uploads can include JPEG or PNG covers. The driver does not send activity indicators. Long connection (protobuf frames) or Events webhook (Verification Token, Encrypt Key, signature); CardKit streaming with a card-edit fallback; card buttons; `im.chat.member.user.added_v1` verification; moderation; images; inbound reactions on the bot's own messages (`im.message.reaction.created_v1` / `deleted_v1`); topics. |
+| `channel-slack` | channel | `2.2.3` requires core ≥ 0.6.26. Uploads use the title supplied by the core as the file display title. Audio titles include the performer when available. Typing, recording and upload status appears only in threads. Socket Mode or Events/Interactivity request URLs (HMAC-SHA256, five-minute window); streaming via `chat.update`; Block Kit buttons; `member_joined_channel` verification; moderation; private files; inbound reactions (`reaction_added` / `reaction_removed`); `thread_ts` threads. |
 | `channel-onebot` | channel | OneBot v11 (QQ via NapCat, Lagrange, LLOneBot, go-cqhttp): forward WebSocket, reverse WebSocket (token checked) or HTTP POST (HMAC-SHA1 `X-Signature`); numbered replies for buttons; join verification; `set_group_ban`/`set_group_whole_ban`/`set_group_kick`/`delete_msg`; CQ and segment images; reply context. |
 | `channel-wecom` | channel | WeCom (企业微信): AI Bot WebSocket long connection (`wss://openws.work.weixin.qq.com`, streaming `aibot_respond_msg`, template card buttons, proactive `aibot_send_msg`, AES-256-CBC image decryption) or Self-built App encrypted XML webhook + REST API (`qyapi.weixin.qq.com`). |
 | `channel-weixin` | channel | Personal WeChat (微信 ClawBot) via Tencent official iLink Bot API (`ilinkai.weixin.qq.com`): inline QR code binding in the Web Admin Console, HTTP long polling (`getupdates`), `context_token` replies, typing indicator and AES-128-ECB encrypted images. Version 2.1.1 saves the cursor before delivery. A restart avoids replay but can skip the rest of a batch. |
 | `edge-tts` | speech synthesis | Requires core ≥ 0.6.23. The `edge` provider sends text to `speech.platform.bing.com` over the host WebSocket and returns MP3 audio. No API key needed. Set `defaultVoice` (default `zh-CN-XiaoxiaoNeural`), `rate` (−50 to +100%) and `pitch` (−50 to +50 Hz). A requested speed overrides `rate`. |
-| `feed-watch` | playbook | New entries of an RSS or Atom feed, and new releases of a public GitHub repository (see [Feed Watch](#feed-watch)). Replaces `rss-watch` and `release-watch`. |
+| `feed-watch` | playbook | New entries of an RSS or Atom feed, and new releases of a public GitHub repository (see [Feed Watch](#feed-watch)). |
 | `github-watch` | playbook | GitHub security alerts with optional AI triage. |
 | `http-json-watch` | playbook | Watches a JSON value of any HTTP API. |
 | `kb-sync` | knowledge base | Requires core ≥ 0.6.4. Keeps web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule (see [Knowledge Sync](#knowledge-sync)). |
-| `release-watch` | playbook | **Deprecated**, use `feed-watch`. New releases of a GitHub repository. |
-| `rss-watch` | playbook | **Deprecated**, use `feed-watch`. New entries of an RSS or Atom feed. |
 | `webhook-ingress` | tools | Requires core ≥ 0.5.3. Authenticated inbound webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) that wake persistent goals or post a notification (`webhook_create`, `webhook_list`, `webhook_recent`, `webhook_delete`). |
 
 Platform limits are handled honestly rather than hidden:
@@ -66,7 +64,7 @@ What each platform needs:
 
 ## Feed Watch
 
-`feed-watch` (`1.0.0`) offers two job templates under **Automation**, one per kind of source. Both run daily at 09:00 unless you choose another schedule; the first run records a baseline and says so, later runs report only what is new and stay silent when nothing is.
+`feed-watch` (`1.0.3`) offers two job templates under **Automation**, one per kind of source. Both run daily at 09:00 unless you choose another schedule; the first run records a baseline and says so, later runs report only what is new and stay silent when nothing is.
 
 | Template | Settings | What it reports |
 | --- | --- | --- |
@@ -89,18 +87,7 @@ Store a token in **System & Security → Credential vault** with the kind above,
 
 ## Deprecated items
 
-These items still work and stay installable, but a newer plugin does their job. tgseek `v0.6.4+` marks them as deprecated in the marketplace and on the **Extensions** page and names the replacement; older versions show them as before.
-
-| Item | Instead |
-| --- | --- |
-| `rss-watch` | `feed-watch`, template `feed-watch-rss` |
-| `release-watch` | `feed-watch`, template `feed-watch-releases` |
-
-**Moving to `feed-watch`.** A plugin's jobs and their state belong to that plugin, so they cannot be carried over: a recreated job starts with a new baseline report (one extra message), after which it reports only new entries again.
-
-1. Install `feed-watch` from the marketplace (both can be installed at the same time).
-2. For each `rss-watch` or `release-watch` job, create a job from the matching `feed-watch` template with the same settings, schedule and target chat.
-3. Delete the old jobs, then uninstall `rss-watch` and `release-watch`.
+No installable items are currently deprecated.
 
 To deprecate an item: add `{ "id", "replacedBy" }` to `deprecated.json` and rebuild. The build checks that both are in the catalog and that the replacement is neither deprecated nor retired.
 
@@ -111,8 +98,16 @@ These items are no longer maintained and have left the catalog. A copy that is a
 | Item | Kind | Instead |
 | --- | --- | --- |
 | `chat-notes` | plugin | The core's memory and knowledge base (`memory_save`, `kb_write`). |
+| `rss-watch` | plugin | Merged into `feed-watch`, template `feed-watch-rss` |
+| `release-watch` | plugin | Merged into `feed-watch`, template `feed-watch-releases` |
 | `web-toolkit` | plugin | Nothing: models handle JSON paths and time zones on their own, and the sandbox covers the rest. |
 | `code-review`, `daily-briefing`, `log-triage`, `tech-translator` | skill | Write your own under **Agent & RBAC → Skills**, or let the bot propose skills from its own work. |
+
+**Moving to `feed-watch`.** A plugin's jobs and their state belong to that plugin, so they cannot be carried over: a recreated job starts with a new baseline report (one extra message), after which it reports only new entries again.
+
+1. Install `feed-watch` from the marketplace while the old plugins are still installed.
+2. For each `rss-watch` or `release-watch` job, create a job from the matching `feed-watch` template with the same settings, schedule and target chat.
+3. Delete the old jobs, then uninstall `rss-watch` and `release-watch`.
 
 To retire an item: delete its directory, add `{ "id", "kind", "reason" }` to `retired.json` (`reason` is `discontinued`, `merged` with `replacedBy`, or `builtin`) and rebuild.
 
