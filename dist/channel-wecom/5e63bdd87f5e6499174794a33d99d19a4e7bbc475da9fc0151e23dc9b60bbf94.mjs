@@ -3,6 +3,21 @@
 import { defineChannelDriver, definePlugin, z as z2 } from "@tgseek/sdk";
 
 // lib/common.ts
+function mediaLabel(media) {
+  return [media.kind === "audio" ? media.performer : undefined, media.title].map((part) => part?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()).filter(Boolean).join(" - ").slice(0, 255).toWellFormed();
+}
+function mediaCaption(media) {
+  if (media.kind !== "audio" && media.kind !== "video")
+    return media.caption;
+  const label = mediaLabel(media);
+  if (!label)
+    return media.caption;
+  const caption = media.caption?.trim();
+  if (!caption || caption === media.title?.trim())
+    return label;
+  return caption.includes(label) ? caption : `${label}
+${caption}`;
+}
 var RAW_ID_RE = /^[A-Za-z0-9_.@!+=-]{1,128}$/;
 function isRawId(value) {
   return typeof value === "string" && RAW_ID_RE.test(value);
@@ -541,7 +556,7 @@ function createAiBotInstance(ctx, deps = {}) {
   const seen = new TtlMap(30 * 60000, 20000);
   const replies = new TtlMap(REPLY_TTL_MS, 5000);
   const repliesByMsg = new TtlMap(REPLY_TTL_MS, 5000);
-  const chatTypes = new Map;
+  const chatTypes = new TtlMap(24 * 60 * 60000, 5000);
   const pressed = new TtlMap(ACTION_TTL_MS, 5000);
   const drafts = new TtlMap(REPLY_TTL_MS);
   const activeDraft = new TtlMap(REPLY_TTL_MS);
@@ -1081,6 +1096,8 @@ function createAiBotInstance(ctx, deps = {}) {
 
 // plugins/channel-wecom/src/app.ts
 var UPLOAD_LIMITS = { image: 10 * 1024 * 1024, voice: 2 * 1024 * 1024, video: 10 * 1024 * 1024, file: 20 * 1024 * 1024 };
+var CALLBACK_SKEW_MS = 5 * 60000;
+var freshCallback = (timestamp) => /^\d{1,13}$/.test(timestamp) && Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) <= CALLBACK_SKEW_MS;
 function appMediaType(media) {
   const size = media.bytes.byteLength;
   const name = media.filename.toLowerCase();
@@ -1131,7 +1148,7 @@ class WeComAppApi {
       const url = new URL(`${this.base}/cgi-bin/gettoken`);
       url.searchParams.set("corpid", this.corpId);
       url.searchParams.set("corpsecret", this.corpSecret);
-      const body = await this.read("/cgi-bin/gettoken", await this.http.fetch(url, { signal }));
+      const body = await this.read("/cgi-bin/gettoken", await this.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]) }));
       const value = body.access_token;
       if (typeof value !== "string" || !value)
         throw new WeComApiError("/cgi-bin/gettoken", -1, "no access_token in the response");
@@ -1167,7 +1184,7 @@ class WeComAppApi {
           method: "POST",
           headers: { "content-type": "application/json; charset=utf-8" },
           body: JSON.stringify(payload),
-          signal
+          signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []])
         }));
       } catch (err) {
         if (attempt === 0 && err instanceof WeComApiError && TOKEN_ERRORS.has(err.errcode))
@@ -1186,7 +1203,7 @@ class WeComAppApi {
       const form = new FormData;
       form.set("media", new Blob([bytes], mime ? { type: mime } : {}), filename);
       try {
-        const body = await this.read("/cgi-bin/media/upload", await this.http.fetch(url, { method: "POST", body: form, signal }));
+        const body = await this.read("/cgi-bin/media/upload", await this.http.fetch(url, { method: "POST", body: form, signal: AbortSignal.any([AbortSignal.timeout(60000), ...signal ? [signal] : []]) }));
         if (typeof body.media_id !== "string" || !body.media_id)
           throw new WeComApiError("/cgi-bin/media/upload", -1, "no media_id in the response");
         return body.media_id;
@@ -1217,7 +1234,7 @@ class WeComAppApi {
       const url = new URL(`${this.base}/cgi-bin/media/get`);
       url.searchParams.set("access_token", await this.getAccessToken(attempt > 0, signal));
       url.searchParams.set("media_id", mediaId);
-      const res = await this.http.fetch(url, { signal });
+      const res = await this.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(60000), ...signal ? [signal] : []]) });
       const type = res.headers.get("content-type") ?? "";
       if (type.includes("json") || type.startsWith("text/")) {
         try {
@@ -1243,6 +1260,7 @@ function createAppInstance(ctx) {
   const aesKey = ctx.secrets.resolve(config.encodingAesKeySecret);
   const inbound = new Inbound(ctx);
   const seen = new TtlMap(30 * 60000, 20000);
+  const replay = new TtlMap(5 * 60000, 20000);
   let running = false;
   function imageOf(mediaId) {
     if (!mediaId)
@@ -1314,7 +1332,12 @@ function createAppInstance(ctx) {
       timestampMs: created ? created * 1000 : Date.now(),
       raw: msg
     };
-    await inbound.emit({ type: "message", message });
+    try {
+      await inbound.emit({ type: "message", message });
+    } catch (err) {
+      seen.delete(dedupKey);
+      throw err;
+    }
   }
   const port = {
     get identity() {
@@ -1336,10 +1359,10 @@ function createAppInstance(ctx) {
     async sendMedia(chatId, media) {
       const type = appMediaType(media);
       const mediaId = await api.uploadMedia(type, media.filename, media.bytes, media.mime);
-      const caption = media.caption?.trim();
+      const caption = mediaCaption(media)?.trim();
       const id = await api.sendAny(chatId, {
         msgtype: type,
-        [type]: { media_id: mediaId, ...type === "video" ? { title: media.filename.slice(0, 64), ...caption ? { description: splitBytes(caption, 500)[0] } : {} } : {} }
+        [type]: { media_id: mediaId, ...type === "video" ? { title: (media.title ?? media.filename).slice(0, 64), ...caption ? { description: splitBytes(caption, 500)[0] } : {} } : {} }
       });
       if (caption && type !== "video") {
         for (const piece of splitBytes(caption, MAX_APP_BYTES))
@@ -1395,7 +1418,7 @@ function createAppInstance(ctx) {
       const nonce = query.get("nonce") ?? "";
       if (req.method === "GET") {
         const echo = query.get("echostr") ?? "";
-        if (!verifyWeComSignature(token, timestamp, nonce, echo, signature))
+        if (!freshCallback(timestamp) || !verifyWeComSignature(token, timestamp, nonce, echo, signature))
           return text("invalid signature", 401);
         try {
           return new Response(decryptWeComCallback(aesKey, echo, corpId), { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
@@ -1409,8 +1432,12 @@ function createAppInstance(ctx) {
       if (!raw)
         return text("payload too large", 413);
       const encrypted = parseWeComXml(new TextDecoder().decode(raw)).Encrypt ?? "";
-      if (!verifyWeComSignature(token, timestamp, nonce, encrypted, signature))
+      if (!freshCallback(timestamp) || !verifyWeComSignature(token, timestamp, nonce, encrypted, signature))
         return text("invalid signature", 401);
+      const replayKey = `${timestamp}:${nonce}:${signature}`;
+      if (replay.has(replayKey))
+        return text("duplicate callback", 409);
+      replay.set(replayKey, true);
       let xml;
       try {
         xml = decryptWeComCallback(aesKey, encrypted, corpId);
@@ -1419,8 +1446,14 @@ function createAppInstance(ctx) {
       }
       if (!running)
         return text("not ready", 503);
-      onMessage(xml).catch((err) => ctx.log.warn("wecom message failed", { err: errorMessage(err) }));
-      return text("success");
+      try {
+        await onMessage(xml);
+        return text("success");
+      } catch (err) {
+        replay.delete(replayKey);
+        ctx.log.warn("wecom message failed", { err: errorMessage(err) });
+        return text("retry", 500);
+      }
     }
   };
 }
@@ -1489,7 +1522,7 @@ var src_default = definePlugin({
   description: "Connect WeCom (\u4F01\u4E1A\u5FAE\u4FE1) bots to tgseek: AI Bot WebSocket long connection (streaming & template cards) or Self-built App webhook/REST with media, and WeCom-native cards.",
   names: { "zh-CN": "\u4F01\u4E1A\u5FAE\u4FE1\u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u63A5\u5165\u4F01\u4E1A\u5FAE\u4FE1\u667A\u80FD\u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u548C\u6A21\u677F\u5361\u7247\u3002\u4E5F\u53EF\u901A\u8FC7 Webhook \u548C REST API \u63A5\u5165\u81EA\u5EFA\u5E94\u7528\u3002" },
-  version: "2.1.0",
+  version: "2.1.1",
   risk: "elevated",
   category: "channel",
   permissions: {

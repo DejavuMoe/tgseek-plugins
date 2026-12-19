@@ -521,7 +521,7 @@ class SlackApi {
           method: "POST",
           headers: { authorization: `Bearer ${this.token}`, "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
           body: form.toString(),
-          signal
+          signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []])
         });
       } catch (err) {
         if (signal?.aborted)
@@ -547,12 +547,12 @@ class SlackApi {
     }
   }
   async upload(url, bytes, signal) {
-    const res = await this.http.fetch(url, { method: "POST", body: bytes, signal, headers: { "content-type": "application/octet-stream" } });
+    const res = await this.http.fetch(url, { method: "POST", body: bytes, signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]), headers: { "content-type": "application/octet-stream" } });
     if (!res.ok)
       throw new SlackApiError("upload", `HTTP ${res.status}`, res.status);
   }
   download(url, signal) {
-    return this.http.fetch(url, { headers: { authorization: `Bearer ${this.token}` }, signal });
+    return this.http.fetch(url, { headers: { authorization: `Bearer ${this.token}` }, signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]) });
   }
 }
 function userDisplayName(user, fallback) {
@@ -743,19 +743,21 @@ function createSlackInstance(ctx, deps = {}) {
   const inbound = new Inbound(ctx);
   const users = new TtlMap(3600000, 5000);
   const conversations = new TtlMap(3600000, 5000);
-  const dmChannels = new Map;
+  const dmChannels = new TtlMap(24 * 60 * 60000, 1e4);
   const unavailableStatusThreads = new TtlMap(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
   const activeStatuses = new TtlMap(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
   let statusUnavailableUntil = 0;
   const actions = new TtlMap(15 * 60000);
   const seenEvents = new TtlMap(30 * 60000, 20000);
-  const softMuted = new Map;
+  const softMuted = new TtlMap(24 * 60 * 60000, 20000);
   function isMuted(chatId, userId) {
     const key = `${chatId}:${userId}`;
-    if ((softMuted.get(key) ?? 0) > Date.now())
-      return true;
-    softMuted.delete(key);
-    return false;
+    const until = softMuted.get(key);
+    if (until === undefined || until <= Date.now()) {
+      softMuted.delete(key);
+      return false;
+    }
+    return true;
   }
   let me;
   let running = false;
@@ -952,25 +954,34 @@ function createSlackInstance(ctx, deps = {}) {
     } });
   }
   async function onEventCallback(body) {
-    if (body.event_id) {
-      if (seenEvents.has(body.event_id))
-        return;
-      seenEvents.set(body.event_id, true);
-    }
-    const event = body.event;
-    if (event.type === "message" || event.type === "app_mention") {
-      const msg = event;
-      const key = `${msg.channel}:${msg.ts}:${msg.subtype ?? ""}`;
-      if (seenEvents.has(key))
-        return;
-      seenEvents.set(key, true);
-      const message = await normalizeMessage(msg);
-      if (message)
-        await inbound.emit({ type: "message", message });
-    } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
-      await onMember(event);
-    } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
-      await onReaction(event);
+    const claimed = [];
+    try {
+      if (body.event_id) {
+        if (seenEvents.has(body.event_id))
+          return;
+        seenEvents.set(body.event_id, true);
+        claimed.push(body.event_id);
+      }
+      const event = body.event;
+      if (event.type === "message" || event.type === "app_mention") {
+        const msg = event;
+        const key = `${msg.channel}:${msg.ts}:${msg.subtype ?? ""}`;
+        if (seenEvents.has(key))
+          return;
+        seenEvents.set(key, true);
+        claimed.push(key);
+        const message = await normalizeMessage(msg);
+        if (message)
+          await inbound.emit({ type: "message", message });
+      } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
+        await onMember(event);
+      } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
+        await onReaction(event);
+      }
+    } catch (err) {
+      for (const key of claimed)
+        seenEvents.delete(key);
+      throw err;
     }
   }
   async function onBlockActions(payload) {
@@ -1415,6 +1426,9 @@ function createSlackInstance(ctx, deps = {}) {
     async stop() {
       running = false;
       previews.clear();
+      dmChannels.clear();
+      softMuted.clear();
+      seenEvents.clear();
       stopper?.abort(new Error("instance stopped"));
       try {
         socket?.close(1000, "instance stopped");
@@ -1481,7 +1495,7 @@ var src_default = definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Slack AI assistant thread status via assistant.threads.setStatus when the bot has the optional assistant:write scope, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Socket Mode \u6216 Events API \u63A5\u5165 Slack \u5E94\u7528\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\uFF1B\u673A\u5668\u4EBA\u62E5\u6709\u53EF\u9009\u7684 assistant:write \u6743\u9650\u8303\u56F4\u65F6\uFF0C\u901A\u8FC7 assistant.threads.setStatus \u663E\u793A Slack AI \u52A9\u624B\u7EBF\u7A0B\u72B6\u6001\uFF1B\u652F\u6301 Block Kit \u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u6587\u4EF6\u548C\u8BDD\u9898\u3002" },
-  version: "2.2.4",
+  version: "2.2.5",
   risk: "elevated",
   category: "channel",
   permissions: {

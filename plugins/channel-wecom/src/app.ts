@@ -10,7 +10,7 @@
 import type {
   ChannelAdapter, ChannelHttp, ChannelInstanceContext, ChannelMessagePort, InboundAttachment, InboundImage, InboundMessage, OutboundMedia, OutboundMessage,
 } from "@tgseek/sdk";
-import { errorMessage, Inbound, isRawId, readBody, readCapped, text, TtlMap } from "../../../lib/common.ts";
+import { errorMessage, Inbound, isRawId, mediaCaption, readBody, readCapped, text, TtlMap } from "../../../lib/common.ts";
 import { decryptWeComCallback, parseWeComXml, verifyWeComSignature } from "./crypto.ts";
 import { byteLength, MAX_APP_BYTES, MAX_FILE_BYTES, MAX_IMAGE_BYTES, PLATFORM, render, splitBytes } from "./format.ts";
 import type { WeComConfig } from "./index.ts";
@@ -19,6 +19,9 @@ import { createWeComTools, type WeComCard } from "./tools.ts";
 /** Upload limits of temporary media (bytes). */
 const UPLOAD_LIMITS = { image: 10 * 1024 * 1024, voice: 2 * 1024 * 1024, video: 10 * 1024 * 1024, file: 20 * 1024 * 1024 } as const;
 export type WeComMediaType = keyof typeof UPLOAD_LIMITS;
+const CALLBACK_SKEW_MS = 5 * 60_000;
+const freshCallback = (timestamp: string): boolean => /^\d{1,13}$/.test(timestamp)
+  && Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) <= CALLBACK_SKEW_MS;
 
 /** Maps an outbound media kind to the closest app message type WeCom accepts for these bytes. */
 export function appMediaType(media: Pick<OutboundMedia, "kind" | "filename" | "mime" | "bytes">): WeComMediaType {
@@ -67,7 +70,7 @@ export class WeComAppApi {
       const url = new URL(`${this.base}/cgi-bin/gettoken`);
       url.searchParams.set("corpid", this.corpId);
       url.searchParams.set("corpsecret", this.corpSecret);
-      const body = await this.read("/cgi-bin/gettoken", await this.http.fetch(url, { signal }));
+      const body = await this.read("/cgi-bin/gettoken", await this.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) }));
       const value = body.access_token;
       if (typeof value !== "string" || !value) throw new WeComApiError("/cgi-bin/gettoken", -1, "no access_token in the response");
       const ttl = typeof body.expires_in === "number" ? body.expires_in : 7200;
@@ -100,7 +103,7 @@ export class WeComAppApi {
       url.searchParams.set("access_token", await this.getAccessToken(attempt > 0, signal));
       try {
         return await this.read(path, await this.http.fetch(url, {
-          method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(payload), signal,
+          method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(payload), signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
         }));
       } catch (err) {
         if (attempt === 0 && err instanceof WeComApiError && TOKEN_ERRORS.has(err.errcode)) continue;
@@ -119,7 +122,7 @@ export class WeComAppApi {
       const form = new FormData();
       form.set("media", new Blob([bytes as BlobPart], mime ? { type: mime } : {}), filename);
       try {
-        const body = await this.read("/cgi-bin/media/upload", await this.http.fetch(url, { method: "POST", body: form, signal }));
+        const body = await this.read("/cgi-bin/media/upload", await this.http.fetch(url, { method: "POST", body: form, signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]) }));
         if (typeof body.media_id !== "string" || !body.media_id) throw new WeComApiError("/cgi-bin/media/upload", -1, "no media_id in the response");
         return body.media_id;
       } catch (err) {
@@ -155,7 +158,7 @@ export class WeComAppApi {
       const url = new URL(`${this.base}/cgi-bin/media/get`);
       url.searchParams.set("access_token", await this.getAccessToken(attempt > 0, signal));
       url.searchParams.set("media_id", mediaId);
-      const res = await this.http.fetch(url, { signal });
+      const res = await this.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(signal ? [signal] : [])]) });
       const type = res.headers.get("content-type") ?? "";
       if (type.includes("json") || type.startsWith("text/")) {
         // Errors come back as JSON instead of the file.
@@ -181,6 +184,7 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
   const aesKey = ctx.secrets.resolve(config.encodingAesKeySecret!);
   const inbound = new Inbound(ctx);
   const seen = new TtlMap<string, true>(30 * 60_000, 20_000);
+  const replay = new TtlMap<string, true>(5 * 60_000, 20_000);
   let running = false;
 
   function imageOf(mediaId: string | undefined): InboundImage | null {
@@ -247,7 +251,8 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       timestampMs: created ? created * 1000 : Date.now(),
       raw: msg,
     };
-    await inbound.emit({ type: "message", message });
+    try { await inbound.emit({ type: "message", message }); }
+    catch (err) { seen.delete(dedupKey); throw err; }
   }
 
   const port: ChannelMessagePort = {
@@ -271,12 +276,13 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
     },
 
     async sendMedia(chatId: string, media: OutboundMedia) {
+      // WeCom app media has no thumbnail or performer field. Preserve both through the shared caption fallback.
       const type = appMediaType(media);
       const mediaId = await api.uploadMedia(type, media.filename, media.bytes, media.mime);
-      const caption = media.caption?.trim();
+      const caption = mediaCaption(media)?.trim();
       const id = await api.sendAny(chatId, {
         msgtype: type,
-        [type]: { media_id: mediaId, ...(type === "video" ? { title: media.filename.slice(0, 64), ...(caption ? { description: splitBytes(caption, 500)[0] } : {}) } : {}) },
+        [type]: { media_id: mediaId, ...(type === "video" ? { title: (media.title ?? media.filename).slice(0, 64), ...(caption ? { description: splitBytes(caption, 500)[0] } : {}) } : {}) },
       });
       if (caption && type !== "video") {
         for (const piece of splitBytes(caption, MAX_APP_BYTES)) await api.sendText(chatId, piece).catch((err) => ctx.log.debug("wecom caption failed", { err: errorMessage(err) }));
@@ -336,7 +342,7 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       if (req.method === "GET") {
         // URL verification when the callback is saved in the WeCom admin console.
         const echo = query.get("echostr") ?? "";
-        if (!verifyWeComSignature(token, timestamp, nonce, echo, signature)) return text("invalid signature", 401);
+        if (!freshCallback(timestamp) || !verifyWeComSignature(token, timestamp, nonce, echo, signature)) return text("invalid signature", 401);
         try {
           return new Response(decryptWeComCallback(aesKey, echo, corpId), { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } });
         } catch {
@@ -347,7 +353,10 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
       const raw = await readBody(req);
       if (!raw) return text("payload too large", 413);
       const encrypted = parseWeComXml(new TextDecoder().decode(raw)).Encrypt ?? "";
-      if (!verifyWeComSignature(token, timestamp, nonce, encrypted, signature)) return text("invalid signature", 401);
+      if (!freshCallback(timestamp) || !verifyWeComSignature(token, timestamp, nonce, encrypted, signature)) return text("invalid signature", 401);
+      const replayKey = `${timestamp}:${nonce}:${signature}`;
+      if (replay.has(replayKey)) return text("duplicate callback", 409);
+      replay.set(replayKey, true);
       let xml: string;
       try {
         xml = decryptWeComCallback(aesKey, encrypted, corpId);
@@ -355,8 +364,8 @@ export function createAppInstance(ctx: ChannelInstanceContext<WeComConfig>): Cha
         return text("invalid payload", 400);
       }
       if (!running) return text("not ready", 503);
-      void onMessage(xml).catch((err) => ctx.log.warn("wecom message failed", { err: errorMessage(err) }));
-      return text("success");
+       try { await onMessage(xml); return text("success"); }
+       catch (err) { replay.delete(replayKey); ctx.log.warn("wecom message failed", { err: errorMessage(err) }); return text("retry", 500); }
     },
   };
 }

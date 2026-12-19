@@ -36,6 +36,7 @@ describe("crypto and XML", () => {
     expect(verifyWeComSignature(TOKEN, "1409659813", "1372623149", "enc", "")).toBe(false);
   });
 
+
   test("callback payload: round trip, wrong CorpID and bad padding are rejected", () => {
     const encrypted = encryptWeComCallback(AES_KEY, "<xml>你好</xml>", CORP);
     expect(decryptWeComCallback(AES_KEY, encrypted, CORP)).toBe("<xml>你好</xml>");
@@ -289,9 +290,8 @@ function app() {
   return { h, adapter: createWeComInstance(h.ctx) };
 }
 
-function callbackRequest(xml: string, { token = TOKEN, method = "POST" } = {}): Request {
+function callbackRequest(xml: string, { token = TOKEN, method = "POST", timestamp = String(Math.floor(Date.now() / 1000)) } = {}): Request {
   const encrypt = encryptWeComCallback(AES_KEY, xml, CORP);
-  const timestamp = "1700000000";
   const nonce = "n0nce";
   const sig = weComSignature(token, timestamp, nonce, encrypt);
   const q = `msg_signature=${sig}&timestamp=${timestamp}&nonce=${nonce}`;
@@ -306,6 +306,7 @@ describe("self-built app", () => {
     const { adapter } = app();
     const res = await adapter.handleWebhook!(callbackRequest("1234567890", { method: "GET" }));
     expect(res.status).toBe(200);
+    expect((await adapter.handleWebhook!(callbackRequest("1234567890", { method: "GET", timestamp: "1409659813" }))).status).toBe(401);
     expect(await res.text()).toBe("1234567890");
     expect((await adapter.handleWebhook!(callbackRequest("1234567890", { method: "GET", token: "wrong" }))).status).toBe(401);
   });

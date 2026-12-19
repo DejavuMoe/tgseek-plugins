@@ -38,7 +38,7 @@ import {
   type OutboundOptions,
 } from "@tgseek/sdk";
 import {
-  ReconnectBackoff, waitReady, errorMessage, fromBase64, hmacHex, abortable, Inbound, inboundLinks, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
+  ReconnectBackoff, waitReady, errorMessage, fromBase64, hmacHex, abortable, Inbound, inboundLinks, mediaCaption, openSocket, readCapped, safeEqual, sleep, socketClosed, socketOpened, socketText, text, toBase64, TtlMap, type ChannelWebSocketLike,
 } from "../../../lib/common.ts";
 import { describe, numericChoice, segmentsOf, textAfterMention, type MediaRef, type Segment } from "./segments.ts";
 import { createOneBotTools, ONEBOT_TOOL_NAMES } from "./tools.ts";
@@ -187,14 +187,15 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   const signatureSecret = config.signatureSecret ? ctx.secrets.resolve(config.signatureSecret) : undefined;
   const inbound = new Inbound(ctx);
   const pending = new Map<string, { resolve(r: ApiResponse): void; reject(err: Error): void; timer: ReturnType<typeof setTimeout> }>();
-  const groups = new Map<string, string>();
-  const prompts = new Map<string, Prompt[]>();
+  const groups = new TtlMap<string, string>(7 * 86_400_000, 10_000);
+  const prompts = new TtlMap<string, Prompt[]>(24 * 60 * 60_000, 10_000);
   const actionTargets = new TtlMap<string, { chatId: string; chatType: ChatType; userId: string }>(15 * 60_000);
   const recentJoins = new TtlMap<string, number>(SOFT_MUTE_WINDOW_MS);
-  const softMuted = new Map<string, number>();
+  const softMuted = new TtlMap<string, number>(24 * 60 * 60_000, 20_000);
   const joinRequests = new TtlMap<string, string>(86_400_000);
   const names = new TtlMap<string, string>(3_600_000, 5000);
-  const lastSendAt = new Map<string, number>();
+  const lastSendAt = new TtlMap<string, number>(24 * 60 * 60_000, 20_000);
+  const eventReplay = new TtlMap<string, true>(5 * 60_000, 20_000);
   let selfId = config.selfId;
   let selfName = ctx.name;
   let echoSeq = 0;
@@ -362,7 +363,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     return {
       mime: "image/jpeg",
       async load(signal) {
-        const res = await ctx.http.fetch(url, { signal });
+        const res = await ctx.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
         if (!res.ok) throw new Error(`QQ image download failed (HTTP ${res.status})`);
         const bytes = await readCapped(res, MAX_IMAGE_BYTES);
         return bytes;
@@ -376,7 +377,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
    */
   function attachment(ref: MediaRef, groupId: string | undefined): InboundAttachment {
     const fetchUrl = async (url: string, signal?: AbortSignal) => {
-      const res = await ctx.http.fetch(url, { signal });
+      const res = await ctx.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
       if (!res.ok) throw new Error(`QQ file download failed (HTTP ${res.status})`);
       return readCapped(res, MAX_FILE_BYTES);
     };
@@ -430,7 +431,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
     const found = local.find(usable);
     if (found || !privateChat) return found;
     // A member muted in a group may answer their verification privately.
-    for (const list of prompts.values()) {
+    for (const [, list] of prompts.entries()) {
       const match = list.slice().reverse().find((p) => p.userId === userId && usable(p));
       if (match) return match;
     }
@@ -606,7 +607,7 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
   }
 
   /** One raw frame from a socket: an API response or an event. */
-  async function onFrame(raw: string, acceptsResponses = true): Promise<void> {
+  async function onFrame(raw: string, acceptsResponses = true, propagate = false): Promise<void> {
     let data: ApiResponse & OneBotEvent;
     try {
       data = JSON.parse(raw) as ApiResponse & OneBotEvent;
@@ -614,7 +615,13 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       return;
     }
     if (acceptsResponses && onResponse(data)) return;
-    if (data.post_type) await onEvent(data).catch((err) => ctx.log.warn("onebot event failed", { err: errorMessage(err) }));
+    if (data.post_type) {
+      const key = `${data.post_type}:${String((data as any).message_id ?? (data as any).notice_type ?? raw.slice(0, 200))}`;
+      if (eventReplay.has(key)) return;
+      eventReplay.set(key, true);
+      try { await onEvent(data); }
+      catch (err) { eventReplay.delete(key); if (propagate) throw err; ctx.log.warn("onebot event failed", { err: errorMessage(err) }); }
+    }
   }
 
   // ------------------------------------------------------------ outbound
@@ -735,9 +742,11 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
         case "voice":
         case "audio":
         case "video": {
+          // OneBot v11 has no thumbnail or track-metadata fields, so metadata is a bounded caption follow-up.
           const id = await sendSegments(chatId, [{ type: media.kind === "video" ? "video" : "record", data: { file } }]);
-          if (media.caption) {
-            await sendSegments(chatId, [...replySegment({ replyTo: id }), { type: "text", data: { text: media.caption } }])
+          const caption = mediaCaption(media);
+          if (caption) {
+            await sendSegments(chatId, [...replySegment({ replyTo: id }), { type: "text", data: { text: caption } }])
               .catch((err) => ctx.log.debug("onebot caption failed", { err: errorMessage(err) }));
           }
           return id;
@@ -994,8 +1003,8 @@ export function createOneBotInstance(ctx: ChannelInstanceContext<OneBotConfig>, 
       const raw = await req.text();
       if (!(await verifyOneBotSignature(signatureSecret, raw, req.headers.get("x-signature") ?? ""))) return text("invalid signature", 401);
       if (config.selfId && req.headers.get("x-self-id") && req.headers.get("x-self-id") !== config.selfId) return text("unexpected account", 403);
-      void onFrame(raw, false);
-      return new Response(null, { status: 204 });
+      try { await onFrame(raw, false, true); return new Response(null, { status: 204 }); }
+      catch (err) { ctx.log.warn("onebot HTTP event failed", { err: errorMessage(err) }); return text("retry", 500); }
     },
 
     handleWebSocketUpgrade(req): ChannelSocketHandlers | null {
@@ -1059,7 +1068,7 @@ export default definePlugin({
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
   names: { "zh-CN": "QQ 通道（OneBot v11）" },
   descriptions: { "zh-CN": "通过正向或反向 WebSocket、HTTP 接入 OneBot v11 机器人，支持数字选项回复、入群验证、群管理和图片收发。" },
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {

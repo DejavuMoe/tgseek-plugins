@@ -33,7 +33,7 @@ export class SlackApi {
           method: "POST",
           headers: { authorization: `Bearer ${this.token}`, "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
           body: form.toString(),
-          signal,
+          signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
         });
       } catch (err) {
         if (signal?.aborted) throw err;
@@ -59,13 +59,13 @@ export class SlackApi {
 
   /** Uploads raw bytes to an external upload URL from `files.getUploadURLExternal`. */
   async upload(url: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
-    const res = await this.http.fetch(url, { method: "POST", body: bytes as BodyInit, signal, headers: { "content-type": "application/octet-stream" } });
+    const res = await this.http.fetch(url, { method: "POST", body: bytes as BodyInit, signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]), headers: { "content-type": "application/octet-stream" } });
     if (!res.ok) throw new SlackApiError("upload", `HTTP ${res.status}`, res.status);
   }
 
   /** Downloads a private file (`url_private_download`) with the bot token. */
   download(url: string, signal?: AbortSignal): Promise<Response> {
-    return this.http.fetch(url, { headers: { authorization: `Bearer ${this.token}` }, signal });
+    return this.http.fetch(url, { headers: { authorization: `Bearer ${this.token}` }, signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
   }
 }
 

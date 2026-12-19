@@ -391,6 +391,9 @@ describe("HTTP POST + HTTP API", () => {
     expect((await adapter.handleWebhook!(req(`sha1=${await hmacHex("SHA-1", SECRET, body)}`))).status).toBe(204);
     await until(() => h.events.length === 1);
     expect(h.events[0].message.text).toBe("via http");
+    expect((await adapter.handleWebhook!(req(`sha1=${await hmacHex("SHA-1", SECRET, body)}`))).status).toBe(204);
+    await Bun.sleep(5);
+    expect(h.events).toHaveLength(1);
     await adapter.port.send(String(GROUP), { text: "reply", format: "plain" });
     expect(h.callsTo("/send_group_msg")[0]!.body).toEqual({ group_id: GROUP, message: [{ type: "text", data: { text: "reply" } }] });
   });
@@ -483,6 +486,8 @@ describe("SDK v2.1: files, media, reactions", () => {
     impl.event({ post_type: "message", message_type: "private", user_id: 42, message_id: 7, message: "hi" });
     await adapter.port.sendMedia!("42", { kind: "video", bytes: new Uint8Array([4]), filename: "c.mp4" });
     expect(impl.sent.filter((r) => r.action === "send_private_msg").at(-1).params.message).toEqual([{ type: "video", data: { file: "base64://BA==" } }]);
+    await adapter.port.sendMedia!(String(GROUP), { kind: "video", bytes: new Uint8Array([6]), filename: "d.mp4", title: "Clip" });
+    expect(impl.sent.filter((r) => r.action === "send_group_msg").at(-1).params.message).toEqual([{ type: "reply", data: { id: expect.any(String) } }, { type: "text", data: { text: "Clip" } }]);
 
     await adapter.port.sendMedia!(String(GROUP), { kind: "document", bytes: new Uint8Array([5]), filename: "r.pdf" });
     expect(impl.sent.find((r) => r.action === "upload_group_file").params).toEqual({ group_id: GROUP, file: "base64://BQ==", name: "r.pdf" });

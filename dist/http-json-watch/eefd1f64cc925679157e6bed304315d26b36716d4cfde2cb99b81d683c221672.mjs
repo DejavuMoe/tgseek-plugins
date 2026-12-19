@@ -74,6 +74,8 @@ async function collect(ctx, prev) {
   for (const item of list.slice(0, params.maxItems)) {
     const raw = getJsonPath(item, params.idField);
     const id = typeof raw === "string" || typeof raw === "number" ? String(raw) : `#${hashText(JSON.stringify(item) ?? "")}`;
+    if (items[id])
+      throw new PlaybookAbortError(`itemsPath contains duplicate id: ${id}`, [{ area: "data", reason: `duplicate id ${id}` }]);
     const values = params.watchFields?.map((f) => [f, getJsonPath(item, f)]);
     const fields = values ? Object.fromEntries(values.map(([f, value]) => [f, fieldText(value)])) : { "*": hashText(JSON.stringify(item) ?? "") };
     const hashes = values ? Object.fromEntries(values.map(([f, value]) => [f, hashText(JSON.stringify(value) ?? "undefined")])) : fields;
@@ -238,7 +240,7 @@ var httpJsonWatchPlugin = definePlugin({
   description: httpJsonWatch.description,
   names: { "zh-CN": "JSON \u63A5\u53E3\u76D1\u63A7" },
   descriptions: { "zh-CN": "\u5B9A\u65F6\u8BFB\u53D6 HTTP \u63A5\u53E3\u7684 JSON \u6570\u636E\uFF0C\u62A5\u544A\u65B0\u589E\u3001\u53D8\u66F4\u548C\u5220\u9664\u7684\u6761\u76EE\u3002\u53EF\u4F7F\u7528\u51ED\u636E\u4FDD\u9669\u7BB1\u4E2D\u7684\u53EA\u8BFB\u4EE4\u724C\u3002" },
-  version: "2.0.2",
+  version: "2.0.3",
   risk: "elevated",
   category: "monitoring",
   permissions: {

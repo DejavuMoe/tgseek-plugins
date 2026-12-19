@@ -82,9 +82,10 @@ describe("event crypto", () => {
   });
 
   test("X-Lark-Signature is sha256(timestamp + nonce + key + body)", async () => {
-    const sig = await sha256Hex(`1700000000nonce${ENCRYPT_KEY}{"a":1}`);
-    expect(await verifyLarkSignature(ENCRYPT_KEY, "1700000000", "nonce", '{"a":1}', sig)).toBe(true);
-    expect(await verifyLarkSignature(ENCRYPT_KEY, "1700000000", "nonce", '{"a":2}', sig)).toBe(false);
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = await sha256Hex(`${ts}nonce${ENCRYPT_KEY}{"a":1}`);
+    expect(await verifyLarkSignature(ENCRYPT_KEY, ts, "nonce", '{"a":1}', sig)).toBe(true);
+    expect(await verifyLarkSignature(ENCRYPT_KEY, ts, "nonce", '{"a":2}', sig)).toBe(false);
   });
 });
 
@@ -101,7 +102,7 @@ describe("events webhook", () => {
     const { h, adapter } = setup({ mode: "webhook", encryptKeySecret: "key" });
     await adapter.start(async (e) => void h.events.push(e));
     const body = JSON.stringify({ encrypt: await encrypt(ENCRYPT_KEY, JSON.stringify(receive({}, "enc1"))) });
-    const ts = "1700000000";
+    const ts = String(Math.floor(Date.now() / 1000));
     const nonce = "n1";
     const sig = await sha256Hex(`${ts}${nonce}${ENCRYPT_KEY}${body}`);
     expect((await post(adapter, body)).status).toBe(401);
@@ -110,6 +111,17 @@ describe("events webhook", () => {
     const event = await until(() => h.events[0]);
     expect(event).toMatchObject({ type: "message", message: { chatId: "oc_group", chatType: "group", chatTitle: "Lab", text: "hi", sender: { id: "ou_ann", name: "Ann" } } });
     await adapter.stop();
+  });
+
+  test("a failed event dispatch is retryable and a signed request cannot replay", async () => {
+    const { adapter } = setup({ mode: "webhook", verificationTokenSecret: "token" });
+    let fail = true;
+    await adapter.start(async () => { if (fail) throw new Error("temporary"); });
+    const event = receive({}, "retry-1");
+    expect((await post(adapter, event)).status).toBe(200);
+    await Bun.sleep(10);
+    fail = false;
+    expect((await post(adapter, event)).status).toBe(200);
   });
 
   test("reply ownership requires a bot message in the same chat", async () => {

@@ -423,7 +423,8 @@ class FeishuApi {
     return abortable(this.pending, signal);
   }
   async raw(method, path, options = {}) {
-    const token = await this.tenantToken(options.signal);
+    const signal = AbortSignal.any([AbortSignal.timeout(30000), ...options.signal ? [options.signal] : []]);
+    const token = await this.tenantToken(signal);
     const url = new URL(`${this.base}${path}`);
     for (const [k, v] of Object.entries(options.query ?? {}))
       url.searchParams.set(k, v);
@@ -436,9 +437,9 @@ class FeishuApi {
       body = JSON.stringify(options.body);
     }
     try {
-      return await this.http.fetch(url, { method, headers, body, signal: options.signal });
+      return await this.http.fetch(url, { method, headers, body, signal });
     } catch (err) {
-      if (options.signal?.aborted)
+      if (signal.aborted)
         throw err;
       throw new FeishuApiError(path, -1, `network error: ${errorMessage(err)}`, 0);
     }
@@ -995,7 +996,8 @@ function createFeishuInstance(ctx, deps = {}) {
   const sent = new TtlMap(7 * 86400000, 20000);
   const sentChats = new TtlMap(7 * 86400000, MAX_SENT_CHATS);
   const seen = new TtlMap(30 * 60000, 20000);
-  const softMuted = new Map;
+  const softMuted = new TtlMap(24 * 60 * 60000, 20000);
+  const webhookReplay = new TtlMap(5 * 60000, 20000);
   const answers = new Map;
   const drafts = new Map;
   const parts = new TtlMap(60000);
@@ -1221,40 +1223,48 @@ function createFeishuInstance(ctx, deps = {}) {
     const header = envelope.header;
     if (!header)
       return {};
+    const eventId = header.event_id;
     if (header.event_id) {
       if (seen.has(header.event_id))
         return {};
       seen.set(header.event_id, true);
     }
-    const event = envelope.event;
-    switch (header.event_type) {
-      case "im.message.receive_v1":
-        await onMessage(event);
-        return {};
-      case "im.chat.member.user.added_v1":
-        await onMembers("joined", event);
-        return {};
-      case "im.chat.member.user.deleted_v1":
-      case "im.chat.member.user.withdrawn_v1":
-        await onMembers("left", event);
-        return {};
-      case "im.chat.member.bot.added_v1":
-        await onBotMembership("self_added", event);
-        return {};
-      case "im.chat.member.bot.deleted_v1":
-        await onBotMembership("self_removed", event);
-        return {};
-      case "im.message.reaction.created_v1":
-        await onReaction(event, true);
-        return {};
-      case "im.message.reaction.deleted_v1":
-        await onReaction(event, false);
-        return {};
-      case "card.action.trigger":
-        return onCardAction(event, header.event_id);
-      default:
-        return {};
+    try {
+      const event = envelope.event;
+      switch (header.event_type) {
+        case "im.message.receive_v1":
+          await onMessage(event);
+          return {};
+        case "im.chat.member.user.added_v1":
+          await onMembers("joined", event);
+          return {};
+        case "im.chat.member.user.deleted_v1":
+        case "im.chat.member.user.withdrawn_v1":
+          await onMembers("left", event);
+          return {};
+        case "im.chat.member.bot.added_v1":
+          await onBotMembership("self_added", event);
+          return {};
+        case "im.chat.member.bot.deleted_v1":
+          await onBotMembership("self_removed", event);
+          return {};
+        case "im.message.reaction.created_v1":
+          await onReaction(event, true);
+          return {};
+        case "im.message.reaction.deleted_v1":
+          await onReaction(event, false);
+          return {};
+        case "card.action.trigger":
+          return onCardAction(event, header.event_id);
+        default:
+          return {};
+      }
+    } catch (err) {
+      if (eventId)
+        seen.delete(eventId);
+      throw err;
     }
+    return {};
   }
   async function deliver(chatId, msgType, content, opts = {}) {
     const id = await postMessage(chatId, msgType, content, opts);
@@ -1842,7 +1852,15 @@ function createFeishuInstance(ctx, deps = {}) {
       let authentic = false;
       const signature = req.headers.get("x-lark-signature");
       if (encryptKey && signature) {
-        const ok = await verifyLarkSignature(encryptKey, req.headers.get("x-lark-request-timestamp") ?? "", req.headers.get("x-lark-request-nonce") ?? "", raw, signature);
+        const timestamp = req.headers.get("x-lark-request-timestamp") ?? "";
+        const nonce = req.headers.get("x-lark-request-nonce") ?? "";
+        if (!/^\d{1,13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) > 5 * 60000)
+          return text("stale signature", 401);
+        const replayKey = `${timestamp}:${nonce}:${signature}`;
+        if (webhookReplay.has(replayKey))
+          return text("duplicate request", 409);
+        webhookReplay.set(replayKey, true);
+        const ok = await verifyLarkSignature(encryptKey, timestamp, nonce, raw, signature);
         if (!ok)
           return text("invalid signature", 401);
         authentic = true;
@@ -1893,7 +1911,7 @@ var src_default = definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "\u98DE\u4E66\u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u957F\u8FDE\u63A5\u6216 Webhook \u63A5\u5165\u98DE\u4E66\u6216 Lark \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u5361\u7247\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u8BDD\u9898\u3002\u56DE\u590D\u7684\u97F3\u89C6\u9891\u6D88\u606F\u4F1A\u663E\u793A\u6807\u9898\u3001\u4F5C\u8005\u548C\u5C01\u9762\u3002" },
-  version: "2.2.3",
+  version: "2.2.4",
   risk: "elevated",
   category: "channel",
   permissions: {

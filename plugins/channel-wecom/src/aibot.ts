@@ -111,7 +111,7 @@ export function createAiBotInstance(ctx: ChannelInstanceContext<WeComConfig>, de
   /** The latest callback of each chat (and of each message id) that may still be answered. */
   const replies = new TtlMap<string, Reply>(REPLY_TTL_MS, 5000);
   const repliesByMsg = new TtlMap<string, Reply>(REPLY_TTL_MS, 5000);
-  const chatTypes = new Map<string, 1 | 2>();
+  const chatTypes = new TtlMap<string, 1 | 2>(24 * 60 * 60_000, 5000);
   const pressed = new TtlMap<string, PressedCard>(ACTION_TTL_MS, 5000);
   const drafts = new TtlMap<string, Reply>(REPLY_TTL_MS);
   const activeDraft = new TtlMap<string, Reply>(REPLY_TTL_MS);

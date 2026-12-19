@@ -51,7 +51,7 @@ export class DiscordRest {
       }
       let res: Response;
       try {
-        res = await this.http.fetch(`${this.base}${path}`, { method, headers, body, signal: options.signal });
+        res = await this.http.fetch(`${this.base}${path}`, { method, headers, body, signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(options.signal ? [options.signal] : [])]) });
       } catch (err) {
         if (options.signal?.aborted) throw err;
         throw new DiscordApiError(route, 0, undefined, `network error: ${errorMessage(err)}`);

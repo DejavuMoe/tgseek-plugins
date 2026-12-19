@@ -169,19 +169,19 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
   const inbound = new Inbound(ctx);
   const users = new TtlMap<string, SlackUser>(3_600_000, 5000);
   const conversations = new TtlMap<string, SlackConversation>(3_600_000, 5000);
-  const dmChannels = new Map<string, string>();
+  const dmChannels = new TtlMap<string, string>(24 * 60 * 60_000, 10_000);
   const unavailableStatusThreads = new TtlMap<string, true>(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
   const activeStatuses = new TtlMap<string, true>(STATUS_BACKOFF_MS, STATUS_THREAD_CACHE_SIZE);
   let statusUnavailableUntil = 0;
 
   const actions = new TtlMap<string, { channel: string; user: string; threadTs?: string }>(15 * 60_000);
   const seenEvents = new TtlMap<string, true>(30 * 60_000, 20_000);
-  const softMuted = new Map<string, number>();
+  const softMuted = new TtlMap<string, number>(24 * 60 * 60_000, 20_000);
   function isMuted(chatId: string, userId: string) {
     const key = `${chatId}:${userId}`;
-    if ((softMuted.get(key) ?? 0) > Date.now()) return true;
-    softMuted.delete(key);
-    return false;
+    const until = softMuted.get(key);
+    if (until === undefined || until <= Date.now()) { softMuted.delete(key); return false; }
+    return true;
   }
   let me: { userId: string; botId?: string; name: string; team?: string } | undefined;
   let running = false;
@@ -369,9 +369,12 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
   }
 
   async function onEventCallback(body: SlackEventCallback): Promise<void> {
+    const claimed: string[] = [];
+    try {
     if (body.event_id) {
       if (seenEvents.has(body.event_id)) return;
       seenEvents.set(body.event_id, true);
+      claimed.push(body.event_id);
     }
     const event = body.event;
     if (event.type === "message" || event.type === "app_mention") {
@@ -380,12 +383,17 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
       const key = `${msg.channel}:${msg.ts}:${msg.subtype ?? ""}`;
       if (seenEvents.has(key)) return;
       seenEvents.set(key, true);
+      claimed.push(key);
       const message = await normalizeMessage(msg);
       if (message) await inbound.emit({ type: "message", message });
     } else if (event.type === "member_joined_channel" || event.type === "member_left_channel") {
       await onMember(event as SlackMemberEvent);
     } else if (event.type === "reaction_added" || event.type === "reaction_removed") {
       await onReaction(event as SlackReactionEvent);
+    }
+    } catch (err) {
+      for (const key of claimed) seenEvents.delete(key);
+      throw err;
     }
   }
 
@@ -806,6 +814,7 @@ export function createSlackInstance(ctx: ChannelInstanceContext<SlackConfig>, de
     async stop() {
       running = false;
       previews.clear();
+      dmChannels.clear(); softMuted.clear(); seenEvents.clear();
       stopper?.abort(new Error("instance stopped"));
       try { socket?.close(1000, "instance stopped"); } catch { /* ignore */ }
       await loop?.catch(() => undefined);
@@ -856,7 +865,7 @@ export default definePlugin({
   description: "Connect Slack apps to tgseek: Socket Mode or Events API, streaming updates, Slack AI assistant thread status via assistant.threads.setStatus when the bot has the optional assistant:write scope, Block Kit buttons, join verification, moderation, files, reactions and Slack-native tools.",
   names: { "zh-CN": "Slack 通道" },
   descriptions: { "zh-CN": "通过 Socket Mode 或 Events API 接入 Slack 应用，支持流式回复；机器人拥有可选的 assistant:write 权限范围时，通过 assistant.threads.setStatus 显示 Slack AI 助手线程状态；支持 Block Kit 按钮、入群验证、文件和话题。" },
-  version: "2.2.4",
+  version: "2.2.5",
   risk: "elevated",
   category: "channel",
   permissions: {

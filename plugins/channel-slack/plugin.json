@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "channel-slack",
   "kind": "plugin",
-  "version": "2.2.4",
+  "version": "2.2.5",
   "minCoreVersion": "0.6.26",
   "risk": "elevated",
   "category": "channel",

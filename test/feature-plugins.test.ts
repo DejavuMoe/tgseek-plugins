@@ -8,6 +8,12 @@ function playbookCtx(params: Record<string, unknown>, http: Record<string, unkno
   return { params, http, signal: new AbortController().signal, now: Date.UTC(2026, 0, 1), timeZone: "UTC" };
 }
 
+test("P2-HTTP-JSON-01 duplicate ids abort before a baseline can be committed", async () => {
+  const params = httpJsonWatch.paramsSchema.parse({ url: "https://x.test", idField: "id" });
+  const ctx = playbookCtx(params, { getJson: async () => ({ ok: true, data: [{ id: "same", value: 1 }, { id: "same", value: 2 }] }) });
+  await expect(httpJsonWatch.collect(ctx as any, null)).rejects.toThrow(/duplicate id/);
+});
+
 test("OP-23 watched values include types and long suffixes", async () => {
   const params = httpJsonWatch.paramsSchema.parse({ url: "https://x.test", watchFields: ["a", "b", "c"] });
   const long = "x".repeat(501);

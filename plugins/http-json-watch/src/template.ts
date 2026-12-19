@@ -101,6 +101,7 @@ async function collect(ctx: PlaybookContext<HttpJsonWatchParams>, prev: HttpJson
   for (const item of list.slice(0, params.maxItems)) {
     const raw = getJsonPath(item, params.idField);
     const id = typeof raw === "string" || typeof raw === "number" ? String(raw) : `#${hashText(JSON.stringify(item) ?? "")}`;
+    if (items[id]) throw new PlaybookAbortError(`itemsPath contains duplicate id: ${id}`, [{ area: "data", reason: `duplicate id ${id}` }]);
     const values = params.watchFields?.map(f => [f, getJsonPath(item, f)] as const);
     const fields = values
       ? Object.fromEntries(values.map(([f, value]) => [f, fieldText(value)]))

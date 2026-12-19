@@ -247,7 +247,8 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   /** Message id → tgseek chat of every message this instance sent (oldest dropped first; memory only). */
   const sentChats = new TtlMap<string, { chatId: string; chatType: ChatType }>(7 * 86_400_000, MAX_SENT_CHATS);
   const seen = new TtlMap<string, true>(30 * 60_000, 20_000);
-  const softMuted = new Map<string, number>();
+  const softMuted = new TtlMap<string, number>(24 * 60 * 60_000, 20_000);
+  const webhookReplay = new TtlMap<string, true>(5 * 60_000, 20_000);
   const answers = new Map<string, (text: string | undefined) => void>();
   const drafts = new Map<string, { messageId: string; draftId: number; lastAt: number; lastText: string; cardKit: boolean }>();
   const parts = new TtlMap<string, Uint8Array[]>(60_000);
@@ -472,12 +473,14 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
   async function onEnvelope(envelope: FeishuEventEnvelope): Promise<Record<string, unknown>> {
     const header = envelope.header;
     if (!header) return {};
+    const eventId = header.event_id;
     if (header.event_id) {
       if (seen.has(header.event_id)) return {};
       seen.set(header.event_id, true);
     }
-    const event = envelope.event;
-    switch (header.event_type) {
+    try {
+      const event = envelope.event;
+      switch (header.event_type) {
       case "im.message.receive_v1":
         await onMessage(event as FeishuReceiveEvent);
         return {};
@@ -504,7 +507,12 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
         return onCardAction(event as FeishuCardAction, header.event_id);
       default:
         return {};
+      }
+    } catch (err) {
+      if (eventId) seen.delete(eventId);
+      throw err;
     }
+    return {};
   }
 
   // ------------------------------------------------------------ outbound
@@ -1071,7 +1079,13 @@ export function createFeishuInstance(ctx: ChannelInstanceContext<FeishuConfig>, 
       let authentic = false;
       const signature = req.headers.get("x-lark-signature");
       if (encryptKey && signature) {
-        const ok = await verifyLarkSignature(encryptKey, req.headers.get("x-lark-request-timestamp") ?? "", req.headers.get("x-lark-request-nonce") ?? "", raw, signature);
+        const timestamp = req.headers.get("x-lark-request-timestamp") ?? "";
+        const nonce = req.headers.get("x-lark-request-nonce") ?? "";
+        if (!/^\d{1,13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) > 5 * 60_000) return text("stale signature", 401);
+        const replayKey = `${timestamp}:${nonce}:${signature}`;
+        if (webhookReplay.has(replayKey)) return text("duplicate request", 409);
+        webhookReplay.set(replayKey, true);
+        const ok = await verifyLarkSignature(encryptKey, timestamp, nonce, raw, signature);
         if (!ok) return text("invalid signature", 401);
         authentic = true;
       }
@@ -1113,7 +1127,7 @@ export default definePlugin({
   description: "Connect Feishu or Lark bots to tgseek: long connection or webhook, CardKit streaming, card buttons, join verification, moderation, media, reactions and Feishu-native tools.",
   names: { "zh-CN": "飞书通道" },
   descriptions: { "zh-CN": "通过长连接或 Webhook 接入飞书或 Lark 机器人，支持流式卡片、按钮、入群验证、群管理和话题。回复的音视频消息会显示标题、作者和封面。" },
-  version: "2.2.3",
+  version: "2.2.4",
   risk: "elevated",
   category: "channel",
   permissions: {

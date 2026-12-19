@@ -82,11 +82,13 @@ describe("Interactions endpoint (Ed25519)", () => {
     const { publicKey, sign } = await keyPair();
     const other = await keyPair();
     const body = JSON.stringify({ type: 1 });
-    const sig = await sign("1700000000", body);
-    expect(await verifyInteraction(publicKey, sig, "1700000000", new TextEncoder().encode(body))).toBe(true);
-    expect(await verifyInteraction(publicKey, sig, "1700000001", new TextEncoder().encode(body))).toBe(false);
-    expect(await verifyInteraction(other.publicKey, sig, "1700000000", new TextEncoder().encode(body))).toBe(false);
-    expect(await verifyInteraction(publicKey, "zz", "1700000000", new TextEncoder().encode(body))).toBe(false);
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = await sign(ts, body);
+    expect(await verifyInteraction(publicKey, sig, ts, new TextEncoder().encode(body))).toBe(true);
+    expect(await verifyInteraction(publicKey, sig, String(Number(ts) + 1), new TextEncoder().encode(body))).toBe(false);
+    expect(await verifyInteraction(other.publicKey, sig, ts, new TextEncoder().encode(body))).toBe(false);
+    expect(await verifyInteraction(publicKey, "zz", ts, new TextEncoder().encode(body))).toBe(false);
+    expect(await verifyInteraction(publicKey, sig, String(Number(ts) - 301), new TextEncoder().encode(body))).toBe(false);
   });
 
   test("webhook: PING, signed button press (deferred) and rejection of forgeries", async () => {
@@ -113,6 +115,12 @@ describe("Interactions endpoint (Ed25519)", () => {
     const event = await until(() => h.events[0]);
     // A press inside a thread belongs to the parent channel, in that thread.
     expect(event).toMatchObject({ type: "action", action: { actionId: "i1", data: "vf:x:y:1", chatId: CHANNEL, messageId: "m1", user: { id: ANN.id } } });
+    await post({
+      id: "i1", type: 3, token: "itok", application_id: "app1", guild_id: GUILD, channel_id: THREAD,
+      member: { user: ANN, roles: [] }, data: { custom_id: "vf:x:y:1" }, message: { id: "m1", channel_id: THREAD },
+    });
+    await Bun.sleep(5);
+    expect(h.events).toHaveLength(1);
 
     await adapter.interactionPort!.answerAction("i1", "已通过");
     const follow = h.callsTo("/webhooks/app1/itok")[0]!;

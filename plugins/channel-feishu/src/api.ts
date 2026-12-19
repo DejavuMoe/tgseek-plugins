@@ -66,7 +66,8 @@ export class FeishuApi {
 
   /** Raw authorized request (downloads). */
   async raw(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
-    const token = await this.tenantToken(options.signal);
+    const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(options.signal ? [options.signal] : [])]);
+    const token = await this.tenantToken(signal);
     const url = new URL(`${this.base}${path}`);
     for (const [k, v] of Object.entries(options.query ?? {})) url.searchParams.set(k, v);
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };
@@ -77,9 +78,9 @@ export class FeishuApi {
       body = JSON.stringify(options.body);
     }
     try {
-      return await this.http.fetch(url, { method, headers, body, signal: options.signal });
+      return await this.http.fetch(url, { method, headers, body, signal });
     } catch (err) {
-      if (options.signal?.aborted) throw err;
+      if (signal.aborted) throw err;
       throw new FeishuApiError(path, -1, `network error: ${errorMessage(err)}`, 0);
     }
   }

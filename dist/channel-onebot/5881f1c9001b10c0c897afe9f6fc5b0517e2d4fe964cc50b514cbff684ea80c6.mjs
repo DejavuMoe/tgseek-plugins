@@ -9,6 +9,21 @@ import {
 } from "@tgseek/sdk";
 
 // lib/common.ts
+function mediaLabel(media) {
+  return [media.kind === "audio" ? media.performer : undefined, media.title].map((part) => part?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim()).filter(Boolean).join(" - ").slice(0, 255).toWellFormed();
+}
+function mediaCaption(media) {
+  if (media.kind !== "audio" && media.kind !== "video")
+    return media.caption;
+  const label = mediaLabel(media);
+  if (!label)
+    return media.caption;
+  const caption = media.caption?.trim();
+  if (!caption || caption === media.title?.trim())
+    return label;
+  return caption.includes(label) ? caption : `${label}
+${caption}`;
+}
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted)
@@ -676,14 +691,15 @@ function createOneBotInstance(ctx, deps = {}) {
   const signatureSecret = config.signatureSecret ? ctx.secrets.resolve(config.signatureSecret) : undefined;
   const inbound = new Inbound(ctx);
   const pending = new Map;
-  const groups = new Map;
-  const prompts = new Map;
+  const groups = new TtlMap(7 * 86400000, 1e4);
+  const prompts = new TtlMap(24 * 60 * 60000, 1e4);
   const actionTargets = new TtlMap(15 * 60000);
   const recentJoins = new TtlMap(SOFT_MUTE_WINDOW_MS);
-  const softMuted = new Map;
+  const softMuted = new TtlMap(24 * 60 * 60000, 20000);
   const joinRequests = new TtlMap(86400000);
   const names = new TtlMap(3600000, 5000);
-  const lastSendAt = new Map;
+  const lastSendAt = new TtlMap(24 * 60 * 60000, 20000);
+  const eventReplay = new TtlMap(5 * 60000, 20000);
   let selfId = config.selfId;
   let selfName = ctx.name;
   let echoSeq = 0;
@@ -850,7 +866,7 @@ function createOneBotInstance(ctx, deps = {}) {
     return {
       mime: "image/jpeg",
       async load(signal) {
-        const res = await ctx.http.fetch(url, { signal });
+        const res = await ctx.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]) });
         if (!res.ok)
           throw new Error(`QQ image download failed (HTTP ${res.status})`);
         const bytes = await readCapped(res, MAX_IMAGE_BYTES);
@@ -860,7 +876,7 @@ function createOneBotInstance(ctx, deps = {}) {
   }
   function attachment(ref, groupId) {
     const fetchUrl = async (url, signal) => {
-      const res = await ctx.http.fetch(url, { signal });
+      const res = await ctx.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]) });
       if (!res.ok)
         throw new Error(`QQ file download failed (HTTP ${res.status})`);
       return readCapped(res, MAX_FILE_BYTES);
@@ -915,7 +931,7 @@ function createOneBotInstance(ctx, deps = {}) {
     const found = local.find(usable);
     if (found || !privateChat)
       return found;
-    for (const list of prompts.values()) {
+    for (const [, list] of prompts.entries()) {
       const match = list.slice().reverse().find((p) => p.userId === userId && usable(p));
       if (match)
         return match;
@@ -1112,7 +1128,7 @@ function createOneBotInstance(ctx, deps = {}) {
         return;
     }
   }
-  async function onFrame(raw, acceptsResponses = true) {
+  async function onFrame(raw, acceptsResponses = true, propagate = false) {
     let data;
     try {
       data = JSON.parse(raw);
@@ -1121,8 +1137,20 @@ function createOneBotInstance(ctx, deps = {}) {
     }
     if (acceptsResponses && onResponse(data))
       return;
-    if (data.post_type)
-      await onEvent(data).catch((err) => ctx.log.warn("onebot event failed", { err: errorMessage(err) }));
+    if (data.post_type) {
+      const key = `${data.post_type}:${String(data.message_id ?? data.notice_type ?? raw.slice(0, 200))}`;
+      if (eventReplay.has(key))
+        return;
+      eventReplay.set(key, true);
+      try {
+        await onEvent(data);
+      } catch (err) {
+        eventReplay.delete(key);
+        if (propagate)
+          throw err;
+        ctx.log.warn("onebot event failed", { err: errorMessage(err) });
+      }
+    }
   }
   async function isGroupChat(chatId) {
     if (!/^[1-9]\d{0,14}$/.test(chatId))
@@ -1232,8 +1260,9 @@ ${media.caption}` } }] : []
         case "audio":
         case "video": {
           const id = await sendSegments(chatId, [{ type: media.kind === "video" ? "video" : "record", data: { file } }]);
-          if (media.caption) {
-            await sendSegments(chatId, [...replySegment({ replyTo: id }), { type: "text", data: { text: media.caption } }]).catch((err) => ctx.log.debug("onebot caption failed", { err: errorMessage(err) }));
+          const caption = mediaCaption(media);
+          if (caption) {
+            await sendSegments(chatId, [...replySegment({ replyTo: id }), { type: "text", data: { text: caption } }]).catch((err) => ctx.log.debug("onebot caption failed", { err: errorMessage(err) }));
           }
           return id;
         }
@@ -1509,8 +1538,13 @@ ${media.caption}` } }] : []
         return text("invalid signature", 401);
       if (config.selfId && req.headers.get("x-self-id") && req.headers.get("x-self-id") !== config.selfId)
         return text("unexpected account", 403);
-      onFrame(raw, false);
-      return new Response(null, { status: 204 });
+      try {
+        await onFrame(raw, false, true);
+        return new Response(null, { status: 204 });
+      } catch (err) {
+        ctx.log.warn("onebot HTTP event failed", { err: errorMessage(err) });
+        return text("retry", 500);
+      }
     },
     handleWebSocketUpgrade(req) {
       if (config.mode !== "reverse" || !accessToken)
@@ -1577,7 +1611,7 @@ var src_default = definePlugin({
   description: "Connect QQ bots through OneBot v11 (NapCat, Lagrange, LLOneBot, go-cqhttp): WebSocket or HTTP, numbered replies, join verification, moderation, media, reactions and QQ-native tools.",
   names: { "zh-CN": "QQ \u901A\u9053\uFF08OneBot v11\uFF09" },
   descriptions: { "zh-CN": "\u901A\u8FC7\u6B63\u5411\u6216\u53CD\u5411 WebSocket\u3001HTTP \u63A5\u5165 OneBot v11 \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6570\u5B57\u9009\u9879\u56DE\u590D\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u548C\u56FE\u7247\u6536\u53D1\u3002" },
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {

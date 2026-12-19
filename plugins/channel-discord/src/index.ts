@@ -101,7 +101,8 @@ const ADMIN_PERMS = PERM.ADMINISTRATOR | PERM.MANAGE_GUILD | PERM.KICK_MEMBERS |
 export async function verifyInteraction(publicKeyHex: string, signatureHex: string, timestamp: string, body: Uint8Array): Promise<boolean> {
   const key = fromHex(publicKeyHex);
   const signature = fromHex(signatureHex);
-  if (!key || key.length !== 32 || !signature || signature.length !== 64 || !/^\d{1,13}$/.test(timestamp)) return false;
+  if (!key || key.length !== 32 || !signature || signature.length !== 64 || !/^\d{1,13}$/.test(timestamp)
+    || Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) > 5 * 60_000) return false;
   try {
     const cryptoKey = await crypto.subtle.importKey("raw", key as BufferSource, { name: "Ed25519" }, false, ["verify"]);
     const message = new Uint8Array(utf8(timestamp).length + body.length);
@@ -118,14 +119,15 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
   const token = ctx.secrets.resolve(config.tokenSecret);
   const rest = new DiscordRest(ctx.http, token);
   const inbound = new Inbound(ctx);
-  const channels = new Map<string, DChannel>();
-  const guilds = new Map<string, DGuild>();
-  const dmChannels = new Map<string, string>();
+  const channels = new TtlMap<string, DChannel>(24 * 60 * 60_000, 20_000);
+  const guilds = new TtlMap<string, DGuild>(24 * 60 * 60_000, 5_000);
+  const dmChannels = new TtlMap<string, string>(24 * 60 * 60_000, 10_000);
   /** Where a message lives (threads and DMs differ from the tgseek chat id). */
   const messageChannel = new TtlMap<string, string>(7 * 86_400_000, 20_000);
   const interactions = new TtlMap<string, { token: string; applicationId: string }>(14 * 60_000);
   const aliases = new TtlMap<string, string>(7 * 86_400_000, 20_000);
-  const admins = new Map<string, Set<string>>();
+  const admins = new TtlMap<string, Set<string>>(24 * 60 * 60_000, 10_000);
+  const interactionReplay = new TtlMap<string, true>(5 * 60_000, 20_000);
   let me: DUser | undefined;
   let applicationId: string | undefined;
   let running = false;
@@ -206,7 +208,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
       mime: attachment.content_type ?? "image/png",
       size: attachment.size,
       async load(signal) {
-        const res = await ctx.http.fetch(attachment.url, { signal });
+        const res = await ctx.http.fetch(attachment.url, { signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
         if (!res.ok) throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
         return readCapped(res, MAX_IMAGE_BYTES);
       },
@@ -218,7 +220,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
       ...meta,
       async load(signal) {
         if (meta.size !== undefined && meta.size > MAX_FILE_BYTES) throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
-        const res = await ctx.http.fetch(url, { signal });
+        const res = await ctx.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]) });
         if (!res.ok) throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
         return readCapped(res, MAX_FILE_BYTES);
       },
@@ -292,6 +294,9 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
 
   /** Handles a button press: remembers the token for follow-ups, then reports it to the core. */
   async function onInteraction(interaction: DInteraction, viaGateway: boolean): Promise<void> {
+    if (!interaction.id || interactionReplay.has(interaction.id)) return;
+    interactionReplay.set(interaction.id, true);
+    try {
     if (interaction.channel) cacheChannel(interaction.channel, interaction.guild_id);
     // A thread unknown to the cache must resolve to its parent channel before the press is attributed.
     else if (interaction.guild_id && interaction.channel_id && !channels.has(interaction.channel_id)) await resolveChannel(interaction.channel_id).catch(() => undefined);
@@ -303,6 +308,10 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     // A gateway interaction must be acknowledged over REST within 3 s; a webhook one is answered in the HTTP response.
     if (viaGateway) await acknowledge(interaction).catch((err) => ctx.log.warn("discord interaction ack failed", { err: errorMessage(err) }));
     await inbound.emit({ type: "action", action });
+    } catch (err) {
+      interactionReplay.delete(interaction.id);
+      throw err;
+    }
   }
 
   async function onDispatch(type: string, data: unknown): Promise<void> {
@@ -318,7 +327,12 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
         cacheGuild(data as DGuild);
         return;
       case "GUILD_DELETE":
-        if (!(data as DGuild).unavailable) guilds.delete((data as DGuild).id);
+        if (!(data as DGuild).unavailable) {
+          const id = (data as DGuild).id;
+          guilds.delete(id);
+          for (const [channelId, channel] of channels.entries()) if (channel.guild_id === id) channels.delete(channelId);
+          admins.delete(id);
+        }
         return;
       case "GUILD_ROLE_CREATE":
       case "GUILD_ROLE_UPDATE": {
@@ -567,7 +581,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
 
     async sendTyping(chatId, threadId) {
       try {
-        await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`);
+        await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`, undefined, { signal: AbortSignal.timeout(5_000) });
       } catch { /* best effort */ }
     },
 
@@ -588,7 +602,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
         if (!channel) return null;
         if (channel.type === CHANNEL.DM) {
           const peer = channel.recipients?.find(user => user.id !== me?.id);
-          const chatId = peer?.id ?? [...dmChannels].find(([, id]) => id === channel.id)?.[0];
+          const chatId = peer?.id ?? dmChannels.entries().find(([, id]) => id === channel.id)?.[0];
           if (!chatId) return null;
           dmChannels.set(chatId, channel.id);
           return { chatId, chatType: "private", title: peer?.username ?? chatId };
@@ -777,6 +791,7 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
     async stop() {
       running = false;
       previews.clear();
+      channels.clear(); guilds.clear(); dmChannels.clear(); admins.clear(); interactionReplay.clear();
       stopper?.abort(new Error("instance stopped"));
       gateway.close();
       await loop?.catch(() => undefined);
@@ -799,7 +814,8 @@ export function createDiscordInstance(ctx: ChannelInstanceContext<DiscordConfig>
       if (interaction.type === 1) return json({ type: 1 });
       if (interaction.type === 3) {
         // The HTTP response is the acknowledgement (deferred update); the core handles the press in the background.
-        void onInteraction(interaction, false).catch((err) => ctx.log.warn("discord interaction failed", { err: errorMessage(err) }));
+        const dispatch = onInteraction(interaction, false).catch((err) => ctx.log.warn("discord interaction failed", { err: errorMessage(err) }));
+        await Promise.race([dispatch, new Promise<void>((resolve) => setTimeout(resolve, 2_500))]);
         return json({ type: 6 });
       }
       return json({ type: 4, data: { content: "This command is not handled by tgseek.", flags: EPHEMERAL } });
@@ -824,7 +840,7 @@ export default definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord 通道" },
   descriptions: { "zh-CN": "通过 Gateway 和 Interactions 接入 Discord 机器人，支持流式回复、按钮、入群验证、群管理、附件和投票。" },
-  version: "2.2.3",
+  version: "2.2.4",
   risk: "elevated",
   category: "channel",
   permissions: {

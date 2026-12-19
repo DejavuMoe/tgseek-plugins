@@ -679,7 +679,7 @@ class DiscordRest {
       }
       let res;
       try {
-        res = await this.http.fetch(`${this.base}${path}`, { method, headers, body, signal: options.signal });
+        res = await this.http.fetch(`${this.base}${path}`, { method, headers, body, signal: AbortSignal.any([AbortSignal.timeout(30000), ...options.signal ? [options.signal] : []]) });
       } catch (err) {
         if (options.signal?.aborted)
           throw err;
@@ -1211,7 +1211,7 @@ var ADMIN_PERMS = PERM.ADMINISTRATOR | PERM.MANAGE_GUILD | PERM.KICK_MEMBERS | P
 async function verifyInteraction(publicKeyHex, signatureHex, timestamp, body) {
   const key = fromHex(publicKeyHex);
   const signature = fromHex(signatureHex);
-  if (!key || key.length !== 32 || !signature || signature.length !== 64 || !/^\d{1,13}$/.test(timestamp))
+  if (!key || key.length !== 32 || !signature || signature.length !== 64 || !/^\d{1,13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * (timestamp.length > 10 ? 1 : 1000)) > 5 * 60000)
     return false;
   try {
     const cryptoKey = await crypto.subtle.importKey("raw", key, { name: "Ed25519" }, false, ["verify"]);
@@ -1228,13 +1228,14 @@ function createDiscordInstance(ctx, deps = {}) {
   const token = ctx.secrets.resolve(config.tokenSecret);
   const rest = new DiscordRest(ctx.http, token);
   const inbound = new Inbound(ctx);
-  const channels = new Map;
-  const guilds = new Map;
-  const dmChannels = new Map;
+  const channels = new TtlMap(24 * 60 * 60000, 20000);
+  const guilds = new TtlMap(24 * 60 * 60000, 5000);
+  const dmChannels = new TtlMap(24 * 60 * 60000, 1e4);
   const messageChannel = new TtlMap(7 * 86400000, 20000);
   const interactions = new TtlMap(14 * 60000);
   const aliases = new TtlMap(7 * 86400000, 20000);
-  const admins = new Map;
+  const admins = new TtlMap(24 * 60 * 60000, 1e4);
+  const interactionReplay = new TtlMap(5 * 60000, 20000);
   let me;
   let applicationId;
   let running = false;
@@ -1314,7 +1315,7 @@ function createDiscordInstance(ctx, deps = {}) {
       mime: attachment.content_type ?? "image/png",
       size: attachment.size,
       async load(signal) {
-        const res = await ctx.http.fetch(attachment.url, { signal });
+        const res = await ctx.http.fetch(attachment.url, { signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]) });
         if (!res.ok)
           throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
         return readCapped(res, MAX_IMAGE_BYTES);
@@ -1327,7 +1328,7 @@ function createDiscordInstance(ctx, deps = {}) {
       async load(signal) {
         if (meta.size !== undefined && meta.size > MAX_FILE_BYTES)
           throw new Error(`file is larger than ${MAX_FILE_BYTES} bytes`);
-        const res = await ctx.http.fetch(url, { signal });
+        const res = await ctx.http.fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(30000), ...signal ? [signal] : []]) });
         if (!res.ok)
           throw new Error(`Discord attachment download failed (HTTP ${res.status})`);
         return readCapped(res, MAX_FILE_BYTES);
@@ -1398,23 +1399,31 @@ function createDiscordInstance(ctx, deps = {}) {
     await rest.post(`/interactions/${interaction.id}/${interaction.token}/callback`, { type: 6 }, { noAuth: true });
   }
   async function onInteraction(interaction, viaGateway) {
-    if (interaction.channel)
-      cacheChannel(interaction.channel, interaction.guild_id);
-    else if (interaction.guild_id && interaction.channel_id && !channels.has(interaction.channel_id))
-      await resolveChannel(interaction.channel_id).catch(() => {
-        return;
-      });
-    const action = normalizeInteraction(interaction, normalizeCtx());
-    if (!action)
+    if (!interaction.id || interactionReplay.has(interaction.id))
       return;
-    if (interaction.message)
-      messageChannel.set(interaction.message.id, interaction.channel_id ?? interaction.message.channel_id);
-    if (!interaction.guild_id && interaction.channel_id)
-      dmChannels.set(action.user.id, interaction.channel_id);
-    interactions.set(interaction.id, { token: interaction.token, applicationId: interaction.application_id });
-    if (viaGateway)
-      await acknowledge(interaction).catch((err) => ctx.log.warn("discord interaction ack failed", { err: errorMessage(err) }));
-    await inbound.emit({ type: "action", action });
+    interactionReplay.set(interaction.id, true);
+    try {
+      if (interaction.channel)
+        cacheChannel(interaction.channel, interaction.guild_id);
+      else if (interaction.guild_id && interaction.channel_id && !channels.has(interaction.channel_id))
+        await resolveChannel(interaction.channel_id).catch(() => {
+          return;
+        });
+      const action = normalizeInteraction(interaction, normalizeCtx());
+      if (!action)
+        return;
+      if (interaction.message)
+        messageChannel.set(interaction.message.id, interaction.channel_id ?? interaction.message.channel_id);
+      if (!interaction.guild_id && interaction.channel_id)
+        dmChannels.set(action.user.id, interaction.channel_id);
+      interactions.set(interaction.id, { token: interaction.token, applicationId: interaction.application_id });
+      if (viaGateway)
+        await acknowledge(interaction).catch((err) => ctx.log.warn("discord interaction ack failed", { err: errorMessage(err) }));
+      await inbound.emit({ type: "action", action });
+    } catch (err) {
+      interactionReplay.delete(interaction.id);
+      throw err;
+    }
   }
   async function onDispatch(type, data) {
     switch (type) {
@@ -1429,8 +1438,14 @@ function createDiscordInstance(ctx, deps = {}) {
         cacheGuild(data);
         return;
       case "GUILD_DELETE":
-        if (!data.unavailable)
-          guilds.delete(data.id);
+        if (!data.unavailable) {
+          const id = data.id;
+          guilds.delete(id);
+          for (const [channelId, channel] of channels.entries())
+            if (channel.guild_id === id)
+              channels.delete(channelId);
+          admins.delete(id);
+        }
         return;
       case "GUILD_ROLE_CREATE":
       case "GUILD_ROLE_UPDATE": {
@@ -1686,7 +1701,7 @@ function createDiscordInstance(ctx, deps = {}) {
     },
     async sendTyping(chatId, threadId) {
       try {
-        await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`);
+        await rest.post(`/channels/${await targetChannel(chatId, threadId)}/typing`, undefined, { signal: AbortSignal.timeout(5000) });
       } catch {}
     },
     async sendChatAction(chatId, action, threadId) {
@@ -1709,7 +1724,7 @@ function createDiscordInstance(ctx, deps = {}) {
           return null;
         if (channel.type === CHANNEL.DM) {
           const peer = channel.recipients?.find((user) => user.id !== me?.id);
-          const chatId = peer?.id ?? [...dmChannels].find(([, id]) => id === channel.id)?.[0];
+          const chatId = peer?.id ?? dmChannels.entries().find(([, id]) => id === channel.id)?.[0];
           if (!chatId)
             return null;
           dmChannels.set(chatId, channel.id);
@@ -1897,6 +1912,11 @@ function createDiscordInstance(ctx, deps = {}) {
     async stop() {
       running = false;
       previews.clear();
+      channels.clear();
+      guilds.clear();
+      dmChannels.clear();
+      admins.clear();
+      interactionReplay.clear();
       stopper?.abort(new Error("instance stopped"));
       gateway.close();
       await loop?.catch(() => {
@@ -1923,7 +1943,8 @@ function createDiscordInstance(ctx, deps = {}) {
       if (interaction.type === 1)
         return json({ type: 1 });
       if (interaction.type === 3) {
-        onInteraction(interaction, false).catch((err) => ctx.log.warn("discord interaction failed", { err: errorMessage(err) }));
+        const dispatch = onInteraction(interaction, false).catch((err) => ctx.log.warn("discord interaction failed", { err: errorMessage(err) }));
+        await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2500))]);
         return json({ type: 6 });
       }
       return json({ type: 4, data: { content: "This command is not handled by tgseek.", flags: EPHEMERAL } });
@@ -1945,7 +1966,7 @@ var src_default = definePlugin({
   description: "Connect Discord bots to tgseek: Gateway and Interactions, streaming edits, buttons, join verification, moderation, media, reactions, polls and Discord-native tools.",
   names: { "zh-CN": "Discord \u901A\u9053" },
   descriptions: { "zh-CN": "\u901A\u8FC7 Gateway \u548C Interactions \u63A5\u5165 Discord \u673A\u5668\u4EBA\uFF0C\u652F\u6301\u6D41\u5F0F\u56DE\u590D\u3001\u6309\u94AE\u3001\u5165\u7FA4\u9A8C\u8BC1\u3001\u7FA4\u7BA1\u7406\u3001\u9644\u4EF6\u548C\u6295\u7968\u3002" },
-  version: "2.2.3",
+  version: "2.2.4",
   risk: "elevated",
   category: "channel",
   permissions: {
