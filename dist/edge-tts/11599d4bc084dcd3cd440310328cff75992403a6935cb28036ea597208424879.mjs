@@ -59,11 +59,15 @@ async function synthesize(request, ctx, config) {
     throw new PluginToolError("Edge TTS connection failed.");
   }
   const { promise, resolve, reject } = Promise.withResolvers();
-  const fail = (message) => reject(new PluginToolError(message));
   const close = () => {
     try {
       socket.close();
     } catch {}
+  };
+  const fail = (message, terminate = false) => {
+    reject(new PluginToolError(message));
+    if (terminate)
+      close();
   };
   const cancel = () => {
     fail("Edge TTS cancelled.");
@@ -103,9 +107,10 @@ ${body}`);
     socket.onmessage = ({ data }) => {
       try {
         if (typeof data === "string") {
-          if (!/^Path:turn\.end\r?$/m.test(data.split(`\r
-\r
-`, 1)[0]))
+          const path = /^Path:([^\r\n]+)/m.exec(data)?.[1]?.trim() ?? "";
+          if (/error/i.test(path))
+            return fail("Edge TTS protocol error.", true);
+          if (path !== "turn.end")
             return;
           if (!size)
             return fail("Edge TTS returned empty audio.");
@@ -158,7 +163,7 @@ var CURATED_VOICES = [
 ];
 var src_default = definePlugin({
   id: "edge-tts",
-  version: "1.0.0",
+  version: "1.0.1",
   name: "Edge Neural TTS",
   description: "Microsoft Edge Neural TTS voice synthesis without an API key.",
   names: { en: "Edge Neural TTS", "zh-CN": "Edge \u8BED\u97F3\u5408\u6210" },

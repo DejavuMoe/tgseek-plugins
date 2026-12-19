@@ -50,7 +50,7 @@ import { createTelegramTools, TELEGRAM_TOOL_NAMES } from "./tools.ts";
 export { TELEGRAM_TOOL_NAMES } from "./tools.ts";
 
 export const PLATFORM = "telegram";
-const CHANNEL_VERSION = "2.9.0";
+const CHANNEL_VERSION = "2.9.1";
 const TELEGRAM_ACTIONS: Record<ChatAction, string> = {
   typing: "typing",
   upload_photo: "upload_photo",
@@ -250,9 +250,11 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
   /** Downloads a file into memory through `getFile` (never to disk), capped at 20 MiB. */
   async function loadFile(fileId: string, size: number | undefined, signal?: AbortSignal): Promise<Uint8Array> {
     if (size !== undefined && size > MAX_DOWNLOAD_BYTES) throw new Error("Telegram bots can only download files up to 20 MB");
-    const file = await api.call<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, { signal });
+    const timeout = AbortSignal.timeout(30_000);
+    const operationSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const file = await api.call<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, { signal: operationSignal });
     if (!file.file_path) throw new Error("Telegram did not return a file path (file larger than 20 MB?)");
-    const res = await api.download(file.file_path, signal);
+    const res = await api.download(file.file_path, operationSignal);
     if (!res.ok) throw new Error(`Telegram file download failed (HTTP ${res.status})`);
     return readCapped(res, MAX_DOWNLOAD_BYTES);
   }
@@ -304,6 +306,32 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     }
   }
 
+  function validTelegramThumbnail(bytes: Uint8Array): boolean {
+    if (bytes.byteLength > 200 * 1024 || bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return false;
+    const sof = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf]);
+    let offset = 2;
+    while (offset < bytes.length) {
+      if (bytes[offset++] !== 0xff) return false;
+      while (offset < bytes.length && bytes[offset] === 0xff) offset++;
+      if (offset >= bytes.length) return false;
+      const marker = bytes[offset++]!;
+      if (sof.has(marker)) {
+        if (offset + 7 > bytes.length) return false;
+        const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
+        if (length < 7 || offset + length > bytes.length) return false;
+        const height = (bytes[offset + 3]! << 8) | bytes[offset + 4]!;
+        const width = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
+        return width > 0 && height > 0 && width <= 320 && height <= 320;
+      }
+      if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
+      if (offset + 2 > bytes.length) return false;
+      const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
+      if (length < 2 || offset + length > bytes.length) return false;
+      offset += length;
+    }
+    return false;
+  }
+
   /** One multipart upload of `media` as `kind`. */
   function mediaForm(chatId: string, media: OutboundMedia, kind: OutboundMedia["kind"], opts: OutboundOptions, withThread: boolean): FormData {
     const { field } = MEDIA_METHODS[kind];
@@ -316,9 +344,7 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
     }
     const { thumbnail } = media;
     if (thumbnail && (kind === "audio" || kind === "video" || kind === "animation" || kind === "document")) {
-      const magic = Buffer.from(thumbnail.subarray(0, 8)).toString("hex");
-      if (magic.startsWith("ffd8ff")) form.set("thumbnail", new Blob([thumbnail as BlobPart], { type: "image/jpeg" }), "thumb.jpg");
-      else if (magic === "89504e470d0a1a0a") form.set("thumbnail", new Blob([thumbnail as BlobPart], { type: "image/png" }), "thumb.png");
+      if (validTelegramThumbnail(thumbnail)) form.set("thumbnail", new Blob([thumbnail as BlobPart], { type: "image/jpeg" }), "thumb.jpg");
     }
     // Captions are plain text; escaped so the HTML parse mode shows them verbatim. Stickers have none.
     const caption = kind === "sticker" ? "" : (media.caption ?? "").slice(0, MAX_CAPTION);
@@ -584,26 +610,26 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
 
     async sendDocument(chatId, file, caption, opts = {}) {
       const asPhoto = IMAGE_EXT.test(file.name) && file.bytes.byteLength <= 10 * 1024 * 1024;
-      const build = (field: "photo" | "document") => {
+      const build = (field: "photo" | "document", withThread: boolean) => {
         const form = new FormData();
         form.set("chat_id", String(chatId));
         form.set(field, new Blob([file.bytes as BlobPart]), file.name);
         if (caption) form.set("caption", caption.slice(0, 1024));
-        if (opts.threadId) form.set("message_thread_id", String(tgNumber(opts.threadId, "thread id")));
+        if (withThread && opts.threadId) form.set("message_thread_id", String(tgNumber(opts.threadId, "thread id")));
         if (opts.replyTo) form.set("reply_parameters", JSON.stringify({ message_id: tgNumber(opts.replyTo, "message id"), allow_sending_without_reply: true }));
         if (opts.silent) form.set("disable_notification", "true");
         return form;
       };
       if (asPhoto) {
         try {
-          return String((await api.call<TgMessage>("sendPhoto", build("photo"))).message_id);
+          return String((await sendInThread<TgMessage>("sendPhoto", (withThread) => build("photo", withThread), Boolean(opts.threadId))).message_id);
         } catch (err) {
           if (!(err instanceof TelegramApiError && err.code === 400 &&
             /PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_INVALID|photo (?:size|dimensions|format).*invalid|invalid photo|failed to process (?:the )?image/i.test(err.description))) throw err;
           ctx.log.debug("telegram sendPhoto failed, sending as document", { err: errorMessage(err) });
         }
       }
-      return String((await api.call<TgMessage>("sendDocument", build("document"))).message_id);
+      return String((await sendInThread<TgMessage>("sendDocument", (withThread) => build("document", withThread), Boolean(opts.threadId))).message_id);
     },
 
     /**
@@ -879,9 +905,13 @@ export function createTelegramInstance(ctx: ChannelInstanceContext<TelegramConfi
         return text("invalid JSON", 400);
       }
       if (typeof update?.update_id !== "number") return text("invalid update", 400);
-      // Answer quickly: Telegram retries slow webhooks. Processing continues in the background.
-      void handleUpdate(update).catch((err) => ctx.log.warn("telegram update failed", { err: errorMessage(err) }));
-      return text("ok");
+      try {
+        await handleUpdate(update);
+        return text("ok");
+      } catch (err) {
+        ctx.log.warn("telegram update failed", { err: errorMessage(err) });
+        return text("update failed", 500);
+      }
     },
   };
   return adapter;

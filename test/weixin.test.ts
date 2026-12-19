@@ -64,7 +64,7 @@ function expectIlinkHeaders(call: RecordedCall, token = TOKEN) {
   const uin = call.headers.get("x-wechat-uin")!;
   expect(Buffer.from(uin, "base64").toString()).toMatch(/^\d{1,10}$/);
   expect(call.headers.get("ilink-app-id")).toBe("bot");
-  expect(call.headers.get("ilink-app-clientversion")).toBe(String(0x00020101));
+  expect(call.headers.get("ilink-app-clientversion")).toBe(String(0x00020102));
 }
 
 describe("helpers", () => {
@@ -207,13 +207,15 @@ describe("messages", () => {
   const KEY_HEX = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
   const IMAGE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5]);
 
-  function pollingSetup() {
+  function pollingSetup(retryBatch = false) {
     let delivered = false;
+    let attempts = 0;
     const sent: any[] = [];
     const answers: Record<string, Answer> = {
       async getupdates(call) {
-        if (!delivered) {
+        if (!delivered || (retryBatch && attempts < 2)) {
           delivered = true;
+          attempts++;
           return {
             ret: 0,
             get_updates_buf: "cursor-1",
@@ -257,25 +259,27 @@ describe("messages", () => {
       .toEqual(["", "buf-1", "buf-1", "buf-1"]);
   });
 
-  test("the cursor is durable before the first dispatch of a batch", async () => {
+  test("the cursor commits only after the whole batch is dispatched", async () => {
     const { h, adapter } = pollingSetup();
     const cursors: unknown[] = [];
     await adapter.start(() => { cursors.push(h.storage.get("cursor")); });
-    await until(() => cursors.length >= 2);
-    expect(cursors).toEqual(["cursor-1", "cursor-1"]);
+    await until(() => h.storage.get("cursor") === "cursor-1");
+    expect(cursors.every((cursor) => cursor === undefined)).toBe(true);
   });
 
   test("a failed dispatch does not discard the rest of the committed batch", async () => {
-    const { h, adapter } = pollingSetup();
+    const { h, adapter } = pollingSetup(true);
     const received: string[] = [];
+    let rejected = true;
     await adapter.start((event) => {
       if (event.type !== "message") return;
-      if (event.message.messageId === "1001") throw new Error("rejected");
+      if (event.message.messageId === "1001" && rejected) { rejected = false; throw new Error("rejected"); }
       received.push(event.message.messageId);
     });
-    await until(() => h.callsTo("/getupdates").length >= 2);
-    expect(received).toEqual(["1002"]);
-    expect(h.callsTo("/getupdates")[1]!.body.get_updates_buf).toBe("cursor-1");
+    await until(() => h.storage.get("cursor") === "cursor-1");
+    expect(received).toContain("1001");
+    expect(received).toContain("1002");
+    expect(h.callsTo("/getupdates")[1]!.body.get_updates_buf).toBe("");
   });
 
   test("bad items do not hide valid text or break image and attachment extraction", async () => {
@@ -622,10 +626,10 @@ describe("parseWeixinApiJson", () => {
   });
 
   test("the client version is 0x00MMNNPP of the channel version", () => {
-    expect(CHANNEL_VERSION).toBe("2.1.1");
-    expect(encodeClientVersion("2.1.1")).toBe(0x00020101);
+    expect(CHANNEL_VERSION).toBe("2.1.2");
+    expect(encodeClientVersion("2.1.2")).toBe(0x00020102);
     expect(encodeClientVersion("1.20.3")).toBe(0x00011403);
-    expect(CLIENT_VERSION_NUM).toBe(0x00020101);
+    expect(CLIENT_VERSION_NUM).toBe(0x00020102);
   });
 });
 
@@ -712,7 +716,7 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     await adapter.start(async () => undefined);
     const poll = await until(() => h.callsTo("/getupdates")[0]);
     expectIlinkHeaders(poll);
-    expect(poll.body.base_info).toEqual({ channel_version: "2.1.1", bot_agent: "tgseek/2.1.1" });
+    expect(poll.body.base_info).toEqual({ channel_version: "2.1.2", bot_agent: "tgseek/2.1.2" });
   });
 
   test("sendmessage returns the server-assigned 64-bit message_id exactly, or the client id", async () => {
@@ -807,7 +811,7 @@ describe("production protocol parity (iLink 2.4.10)", () => {
     expect(start.method).toBe("POST");
     expect(start.url.pathname).toBe("/ilink/bot/msg/notifystart");
     expectIlinkHeaders(start);
-    expect(start.body.base_info).toEqual({ channel_version: "2.1.1", bot_agent: "tgseek/2.1.1" });
+    expect(start.body.base_info).toEqual({ channel_version: "2.1.2", bot_agent: "tgseek/2.1.2" });
     await adapter.stop();
     expect(h.callsTo("/notifystop")).toHaveLength(1);
     expect(h.callsTo("/notifystop")[0]!.url.pathname).toBe("/ilink/bot/msg/notifystop");

@@ -1138,7 +1138,7 @@ function createTelegramTools(api, instanceId) {
 
 // plugins/channel-telegram/src/index.ts
 var PLATFORM = "telegram";
-var CHANNEL_VERSION = "2.9.0";
+var CHANNEL_VERSION = "2.9.1";
 var TELEGRAM_ACTIONS = {
   typing: "typing",
   upload_photo: "upload_photo",
@@ -1276,10 +1276,12 @@ function createTelegramInstance(ctx) {
   async function loadFile(fileId, size, signal) {
     if (size !== undefined && size > MAX_DOWNLOAD_BYTES)
       throw new Error("Telegram bots can only download files up to 20 MB");
-    const file = await api.call("getFile", { file_id: fileId }, { signal });
+    const timeout = AbortSignal.timeout(30000);
+    const operationSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const file = await api.call("getFile", { file_id: fileId }, { signal: operationSignal });
     if (!file.file_path)
       throw new Error("Telegram did not return a file path (file larger than 20 MB?)");
-    const res = await api.download(file.file_path, signal);
+    const res = await api.download(file.file_path, operationSignal);
     if (!res.ok)
       throw new Error(`Telegram file download failed (HTTP ${res.status})`);
     return readCapped(res, MAX_DOWNLOAD_BYTES);
@@ -1322,6 +1324,40 @@ function createTelegramInstance(ctx) {
       throw err;
     }
   }
+  function validTelegramThumbnail(bytes) {
+    if (bytes.byteLength > 200 * 1024 || bytes.length < 4 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255)
+      return false;
+    const sof = new Set([192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207]);
+    let offset = 2;
+    while (offset < bytes.length) {
+      if (bytes[offset++] !== 255)
+        return false;
+      while (offset < bytes.length && bytes[offset] === 255)
+        offset++;
+      if (offset >= bytes.length)
+        return false;
+      const marker = bytes[offset++];
+      if (sof.has(marker)) {
+        if (offset + 7 > bytes.length)
+          return false;
+        const length = bytes[offset] << 8 | bytes[offset + 1];
+        if (length < 7 || offset + length > bytes.length)
+          return false;
+        const height = bytes[offset + 3] << 8 | bytes[offset + 4];
+        const width = bytes[offset + 5] << 8 | bytes[offset + 6];
+        return width > 0 && height > 0 && width <= 320 && height <= 320;
+      }
+      if (marker === 216 || marker === 217 || marker >= 208 && marker <= 215 || marker === 1)
+        continue;
+      if (offset + 2 > bytes.length)
+        return false;
+      const length = bytes[offset] << 8 | bytes[offset + 1];
+      if (length < 2 || offset + length > bytes.length)
+        return false;
+      offset += length;
+    }
+    return false;
+  }
   function mediaForm(chatId, media, kind, opts, withThread) {
     const { field } = MEDIA_METHODS[kind];
     const form = new FormData;
@@ -1335,11 +1371,8 @@ function createTelegramInstance(ctx) {
     }
     const { thumbnail } = media;
     if (thumbnail && (kind === "audio" || kind === "video" || kind === "animation" || kind === "document")) {
-      const magic = Buffer.from(thumbnail.subarray(0, 8)).toString("hex");
-      if (magic.startsWith("ffd8ff"))
+      if (validTelegramThumbnail(thumbnail))
         form.set("thumbnail", new Blob([thumbnail], { type: "image/jpeg" }), "thumb.jpg");
-      else if (magic === "89504e470d0a1a0a")
-        form.set("thumbnail", new Blob([thumbnail], { type: "image/png" }), "thumb.png");
     }
     const caption = kind === "sticker" ? "" : (media.caption ?? "").slice(0, MAX_CAPTION);
     if (caption) {
@@ -1604,13 +1637,13 @@ function createTelegramInstance(ctx) {
     },
     async sendDocument(chatId, file, caption, opts = {}) {
       const asPhoto = IMAGE_EXT.test(file.name) && file.bytes.byteLength <= 10 * 1024 * 1024;
-      const build = (field) => {
+      const build = (field, withThread) => {
         const form = new FormData;
         form.set("chat_id", String(chatId));
         form.set(field, new Blob([file.bytes]), file.name);
         if (caption)
           form.set("caption", caption.slice(0, 1024));
-        if (opts.threadId)
+        if (withThread && opts.threadId)
           form.set("message_thread_id", String(tgNumber(opts.threadId, "thread id")));
         if (opts.replyTo)
           form.set("reply_parameters", JSON.stringify({ message_id: tgNumber(opts.replyTo, "message id"), allow_sending_without_reply: true }));
@@ -1620,14 +1653,14 @@ function createTelegramInstance(ctx) {
       };
       if (asPhoto) {
         try {
-          return String((await api.call("sendPhoto", build("photo"))).message_id);
+          return String((await sendInThread("sendPhoto", (withThread) => build("photo", withThread), Boolean(opts.threadId))).message_id);
         } catch (err) {
           if (!(err instanceof TelegramApiError && err.code === 400 && /PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_INVALID|photo (?:size|dimensions|format).*invalid|invalid photo|failed to process (?:the )?image/i.test(err.description)))
             throw err;
           ctx.log.debug("telegram sendPhoto failed, sending as document", { err: errorMessage(err) });
         }
       }
-      return String((await api.call("sendDocument", build("document"))).message_id);
+      return String((await sendInThread("sendDocument", (withThread) => build("document", withThread), Boolean(opts.threadId))).message_id);
     },
     async sendMedia(chatId, media, opts = {}) {
       let kind = MEDIA_METHODS[media.kind] ? media.kind : "document";
@@ -1895,8 +1928,13 @@ function createTelegramInstance(ctx) {
       }
       if (typeof update?.update_id !== "number")
         return text("invalid update", 400);
-      handleUpdate(update).catch((err) => ctx.log.warn("telegram update failed", { err: errorMessage(err) }));
-      return text("ok");
+      try {
+        await handleUpdate(update);
+        return text("ok");
+      } catch (err) {
+        ctx.log.warn("telegram update failed", { err: errorMessage(err) });
+        return text("update failed", 500);
+      }
     }
   };
   return adapter;

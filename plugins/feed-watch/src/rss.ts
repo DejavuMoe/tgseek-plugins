@@ -94,6 +94,30 @@ function dateOf(value: string): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+function entryBlocks(xml: string, name: "entry" | "item"): string[] {
+  const open = new RegExp(`<${name}\\b[^>]*>`, "gi");
+  const close = new RegExp(`</${name}\\s*>`, "gi");
+  const blocks: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = open.exec(xml))) {
+    let cursor = match.index + match[0].length;
+    let end: RegExpExecArray | null;
+    while (true) {
+      close.lastIndex = cursor;
+      end = close.exec(xml);
+      const cdata = xml.indexOf("<![CDATA[", cursor);
+      if (cdata < 0 || (end && end.index < cdata)) break;
+      const cdataEnd = xml.indexOf("]]>", cdata + 9);
+      if (cdataEnd < 0) break;
+      cursor = cdataEnd + 3;
+    }
+    if (!end) break;
+    blocks.push(xml.slice(match.index, end.index + end[0].length));
+    open.lastIndex = end.index + end[0].length;
+  }
+  return blocks;
+}
+
 /** Parses RSS 2.0 (`<item>`) and Atom (`<entry>`) documents. */
 export function parseFeed(xml: string): Feed {
   let root: string;
@@ -105,7 +129,7 @@ export function parseFeed(xml: string): Feed {
   if (!["rss", "feed", "rdf:RDF"].includes(root)) throw new PlaybookAbortError("The response is not an RSS or Atom feed");
   const isAtom = root === "feed";
   const ids = new Set<string>();
-  const blocks = [...xml.matchAll(isAtom ? /<entry\b[\s\S]*?<\/entry>/gi : /<item\b[\s\S]*?<\/item>/gi)].map((m) => m[0]);
+  const blocks = entryBlocks(xml, isAtom ? "entry" : "item");
   const head = xml.slice(0, xml.search(isAtom ? /<entry\b/i : /<item\b/i) >>> 0);
   const entries: FeedEntry[] = [];
   for (const block of blocks) {
@@ -113,7 +137,7 @@ export function parseFeed(xml: string): Feed {
     const link = safeUrl(isAtom ? atomLink(block) : textOf(tag(block, "link")) || null);
     const guid = textOf(tag(block, isAtom ? "id" : "guid"));
     const published = textOf(tag(block, isAtom ? "updated" : "pubDate") ?? tag(block, "published") ?? tag(block, "dc:date"));
-    const id = guid || link || `${title}#${published}`;
+    const id = guid || link || `${title}#${published}#${sha256Hex(block.replace(/\s+/g, " ").trim()).slice(0, 16)}`;
     if (ids.has(id)) continue;
     ids.add(id);
     entries.push({ id, title, link, publishedAt: published ? dateOf(published) : null });

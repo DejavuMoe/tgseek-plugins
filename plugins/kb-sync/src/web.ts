@@ -224,7 +224,8 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   candidates.sort((a, b) => a.href < b.href ? -1 : a.href > b.href ? 1 : 0);
-  const window = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
+  const selected = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
+  const window = selected.items;
   const outcomes = await mapPool(window, PARALLEL, signal, async (url): Promise<Outcome> => {
     let path = webDocPath(url);
     if (!path) return "skip";
@@ -293,6 +294,7 @@ async function fetchWeb(source: WebSource, ctx: PluginKbFetchContext): Promise<P
   }
   if (outcomes.length < window.length || outcomes.includes(undefined)) complete = false;
   complete &&= !signal.aborted;
+  if (!signal.aborted && !outcomes.includes("fail") && !outcomes.includes(undefined)) selected.commit();
   if (complete) forgetOthers(ctx.storage, keyPrefix, kept);
   log.info("web: source read", { pages: candidates.length, changed: documents.length, unchanged: unchanged.length, complete });
   return { documents, unchanged, complete };

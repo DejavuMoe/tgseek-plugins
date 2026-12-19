@@ -11,11 +11,14 @@ var MAX_PATH_DEPTH = 6;
 var MAX_SEGMENT = 60;
 function takeWindow(items, cap, storage, key) {
   if (items.length <= cap)
-    return items;
+    return { items, commit: () => {
+      return;
+    } };
   const start = (storage.get(key) ?? 0) % items.length;
   const window = items.slice(start, start + cap);
-  remember(storage, key, (start + window.length) % items.length);
-  return window;
+  return { items: window, commit: () => {
+    remember(storage, key, (start + window.length) % items.length);
+  } };
 }
 function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
@@ -214,13 +217,15 @@ ${folder}`).slice(0, 16)}:`;
   const paths = new Set;
   let downloads = 0;
   let rateLimited = false;
+  let windowFailed = false;
   const pending = [];
   const keepOversized = (path, file, cap) => {
     log.info("github: file larger than the cap skipped", { repo, path: file, maxBytes: cap });
     if (ctx.previous.has(path))
       unchanged.push(path);
   };
-  const window = new Set(takeWindow(files, source.maxFiles, storage, keyPrefix + "cursor"));
+  const selected = takeWindow(files, source.maxFiles, storage, keyPrefix + "cursor");
+  const window = new Set(selected.items);
   for (const file of files) {
     const path = docPath(file.rel.split("/"));
     if (!path || paths.has(pathKey(path))) {
@@ -272,6 +277,7 @@ ${folder}`).slice(0, 16)}:`;
         return;
       }
       complete = false;
+      windowFailed = true;
       if (err instanceof GithubError && err.rateLimited) {
         rateLimited = true;
         log.warn("github: rate limit reached; the remaining files wait for the next run", { repo });
@@ -282,6 +288,8 @@ ${folder}`).slice(0, 16)}:`;
     }
   });
   complete &&= !signal.aborted;
+  if (!signal.aborted && !windowFailed && !rateLimited)
+    selected.commit();
   if (complete)
     forgetOthers(storage, keyPrefix, kept);
   log.info("github: source read", { repo, ref, files: files.length, downloaded: downloads, changed: documents.length, unchanged: unchanged.length, complete });
@@ -896,7 +904,8 @@ async function fetchWeb(source, ctx) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   candidates.sort((a, b) => a.href < b.href ? -1 : a.href > b.href ? 1 : 0);
-  const window = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
+  const selected = takeWindow(candidates, source.maxPages, ctx.storage, keyPrefix + "cursor");
+  const window = selected.items;
   const outcomes = await mapPool(window, PARALLEL2, signal, async (url) => {
     let path = webDocPath(url);
     if (!path)
@@ -973,6 +982,8 @@ async function fetchWeb(source, ctx) {
   if (outcomes.length < window.length || outcomes.includes(undefined))
     complete = false;
   complete &&= !signal.aborted;
+  if (!signal.aborted && !outcomes.includes("fail") && !outcomes.includes(undefined))
+    selected.commit();
   if (complete)
     forgetOthers(ctx.storage, keyPrefix, kept);
   log.info("web: source read", { pages: candidates.length, changed: documents.length, unchanged: unchanged.length, complete });
@@ -986,7 +997,7 @@ var src_default = definePlugin({
   description: "Keep web pages, a GitHub documentation folder and Notion pages in the knowledge base, refreshed on a schedule.",
   names: { "zh-CN": "\u77E5\u8BC6\u5E93\u540C\u6B65" },
   descriptions: { "zh-CN": "\u6309\u8BA1\u5212\u5C06\u7F51\u9875\u3001GitHub \u6587\u6863\u76EE\u5F55\u548C Notion \u9875\u9762\u540C\u6B65\u5230\u77E5\u8BC6\u5E93\u3002" },
-  version: "1.0.2",
+  version: "1.0.3",
   risk: "elevated",
   category: "productivity",
   permissions: {

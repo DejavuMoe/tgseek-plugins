@@ -106,6 +106,32 @@ function dateOf(value) {
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : null;
 }
+function entryBlocks(xml, name) {
+  const open = new RegExp(`<${name}\\b[^>]*>`, "gi");
+  const close = new RegExp(`</${name}\\s*>`, "gi");
+  const blocks = [];
+  let match;
+  while (match = open.exec(xml)) {
+    let cursor = match.index + match[0].length;
+    let end;
+    while (true) {
+      close.lastIndex = cursor;
+      end = close.exec(xml);
+      const cdata = xml.indexOf("<![CDATA[", cursor);
+      if (cdata < 0 || end && end.index < cdata)
+        break;
+      const cdataEnd = xml.indexOf("]]>", cdata + 9);
+      if (cdataEnd < 0)
+        break;
+      cursor = cdataEnd + 3;
+    }
+    if (!end)
+      break;
+    blocks.push(xml.slice(match.index, end.index + end[0].length));
+    open.lastIndex = end.index + end[0].length;
+  }
+  return blocks;
+}
 function parseFeed(xml) {
   let root;
   try {
@@ -117,7 +143,7 @@ function parseFeed(xml) {
     throw new PlaybookAbortError("The response is not an RSS or Atom feed");
   const isAtom = root === "feed";
   const ids = new Set;
-  const blocks = [...xml.matchAll(isAtom ? /<entry\b[\s\S]*?<\/entry>/gi : /<item\b[\s\S]*?<\/item>/gi)].map((m) => m[0]);
+  const blocks = entryBlocks(xml, isAtom ? "entry" : "item");
   const head = xml.slice(0, xml.search(isAtom ? /<entry\b/i : /<item\b/i) >>> 0);
   const entries = [];
   for (const block of blocks) {
@@ -125,7 +151,7 @@ function parseFeed(xml) {
     const link = safeUrl(isAtom ? atomLink(block) : textOf(tag(block, "link")) || null);
     const guid = textOf(tag(block, isAtom ? "id" : "guid"));
     const published = textOf(tag(block, isAtom ? "updated" : "pubDate") ?? tag(block, "published") ?? tag(block, "dc:date"));
-    const id = guid || link || `${title}#${published}`;
+    const id = guid || link || `${title}#${published}#${sha256Hex(block.replace(/\s+/g, " ").trim()).slice(0, 16)}`;
     if (ids.has(id))
       continue;
     ids.add(id);
@@ -373,7 +399,7 @@ var src_default = definePlugin({
   description: "Report new entries of an RSS or Atom feed and new releases of a public GitHub repository. Replaces RSS Watch and GitHub Release Watch.",
   names: { "zh-CN": "\u8BA2\u9605\u66F4\u65B0\u63D0\u9192" },
   descriptions: { "zh-CN": "\u5B9A\u65F6\u68C0\u67E5 RSS \u6216 Atom \u8BA2\u9605\u6E90\u548C GitHub \u516C\u5F00\u4ED3\u5E93\uFF0C\u6709\u65B0\u6587\u7AE0\u6216\u65B0\u7248\u672C\u65F6\u53D1\u9001\u901A\u77E5\u3002" },
-  version: "1.0.3",
+  version: "1.0.4",
   risk: "standard",
   category: "monitoring",
   permissions: {

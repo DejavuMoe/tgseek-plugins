@@ -55,7 +55,7 @@ describe("feed-watch: RSS / Atom", () => {
     expect(rss.title).toBe("Blog & News");
     expect(rss.entries).toEqual([
       { id: "id-1", title: "First post", link: "https://example.com/1", publishedAt: Date.UTC(2024, 0, 1) },
-      { id: "Second — post#", title: "Second — post", link: null, publishedAt: null },
+      { id: "Second — post##b3aff131af55692e", title: "Second — post", link: null, publishedAt: null },
     ]);
     const atom = parseFeed(ATOM);
     expect(atom.entries[0]).toEqual({ id: "urn:a1", title: "A1", link: "https://example.org/a1", publishedAt: Date.UTC(2024, 1, 2) });

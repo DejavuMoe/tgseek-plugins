@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertManifestV2, checkDeprecations, ID_RE, parseDeprecated, parseRetired, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
+import { assertManifestV1, assertManifestV2, checkDeprecations, ID_RE, parseDeprecated, parseRetired, parseSkillFrontmatter, type PluginManifestV2 } from "./schema.ts";
 
 const root = new URL("../", import.meta.url);
 const rootDir = fileURLToPath(root);
@@ -120,13 +120,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     }
 
     // v1 declarative manifest (transition support)
+    assertManifestV1(manifest, path);
     const { kind, version, risk, category, minCoreVersion, author, domains, requiredSecrets } = manifest;
-    if (manifest.schemaVersion !== 1) throw new Error(`${path}: unsupported schemaVersion ${manifest.schemaVersion}`);
     if (path !== `${kind}s/${id}/${kind}.json`) throw new Error(`Manifest ID or kind disagrees with ${path}`);
+    const legacyPlaybook = manifest.playbook as { title: string; description: string } | undefined;
     items.push({
       id, kind, schemaVersion: 1, version, risk, category, minCoreVersion,
-      name: kind === "plugin" ? manifest.name : manifest.playbook.title,
-      description: kind === "plugin" ? manifest.description : manifest.playbook.description,
+      name: kind === "plugin" ? manifest.name : legacyPlaybook!.title,
+      description: kind === "plugin" ? manifest.description : legacyPlaybook!.description,
       author, domains, requiredSecrets,
       manifestUrl: rawUrl(path), sha256: sha256(bytes),
     });

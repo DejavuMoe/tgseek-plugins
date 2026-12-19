@@ -142,6 +142,16 @@ describe("webhook-ingress plugin", () => {
     const missing = await webhookHandler()(new Request("http://127.0.0.1/webhooks/plugin/webhook-ingress/nope", { method: "POST", body: "hi" }));
     expect(missing.status).toBe(404);
 
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const rejected = await webhookHandler()(new Request(hookUrl, {
+        method, headers: { authorization: `Bearer ${created.secret}` }, body: "should not be read",
+      }));
+      expect(rejected.status).toBe(405);
+      expect(rejected.headers.get("allow")).toBe("POST, GET");
+    }
+    expect(emittedGoals).toHaveLength(0);
+    expect(sentMarkdown).toHaveLength(0);
+
     // Valid Bearer POST -> notifies & wakes goal
     const payload = JSON.stringify({ title: "LAX.Pro.MALIBU", status: "IN_STOCK", message: "$49.9/yr available", url: "https://www.dmit.io/pages/pricing" });
     const res1 = await webhookHandler()(new Request(hookUrl, {

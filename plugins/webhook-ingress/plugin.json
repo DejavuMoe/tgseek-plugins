@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "webhook-ingress",
   "kind": "plugin",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "minCoreVersion": "0.6.9",
   "risk": "standard",
   "category": "utility",

@@ -58,9 +58,12 @@ export async function synthesize(request: PluginTtsRequest, ctx: { ws: PluginWeb
   }
 
   const { promise, resolve, reject } = Promise.withResolvers<Uint8Array>();
-  const fail = (message: string) => reject(new PluginToolError(message));
   const close = () => {
     try { socket.close(); } catch { /* already closed */ }
+  };
+  const fail = (message: string, terminate = false) => {
+    reject(new PluginToolError(message));
+    if (terminate) close();
   };
   const cancel = () => { fail("Edge TTS cancelled."); close(); };
   const timer = setTimeout(() => fail("Edge TTS timed out."), 30_000);
@@ -88,7 +91,9 @@ export async function synthesize(request: PluginTtsRequest, ctx: { ws: PluginWeb
     socket.onmessage = ({ data }) => {
       try {
         if (typeof data === "string") {
-          if (!/^Path:turn\.end\r?$/m.test(data.split("\r\n\r\n", 1)[0]!)) return;
+          const path = /^Path:([^\r\n]+)/m.exec(data)?.[1]?.trim() ?? "";
+          if (/error/i.test(path)) return fail("Edge TTS protocol error.", true);
+          if (path !== "turn.end") return;
           if (!size) return fail("Edge TTS returned empty audio.");
           const bytes = Buffer.concat(chunks, size);
           // An ID3 tag or MPEG Layer III sync word, including MPEG-2 at 24 kHz.

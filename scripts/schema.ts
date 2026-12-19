@@ -212,6 +212,82 @@ export function assertManifestV2(manifest: unknown, label: string): asserts mani
   if (errors.length) throw new Error(`Invalid manifest ${label}:\n  - ${errors.join("\n  - ")}`);
 }
 
+const V1_KEYS = new Set(["schemaVersion", "version", "kind", "id", "name", "description", "category", "risk", "minCoreVersion", "domains", "requiredSecrets", "tools", "playbooks", "playbook"]);
+const V1_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const v1Text = (value: unknown, label: string, max: number, errors: string[]) => {
+  if (typeof value !== "string" || !value.trim() || value.length > max) errors.push(`${label} must be a non-empty string (max ${max} chars)`);
+};
+const v1Object = (value: unknown, label: string, errors: string[]): value is Record<string, unknown> => {
+  if (!isRecord(value)) { errors.push(`${label} must be an object`); return false; }
+  return true;
+};
+
+/** Strict validator for the retired declarative manifest format still accepted during migration. */
+export function validateManifestV1(manifest: unknown): string[] {
+  const errors: string[] = [];
+  if (!isRecord(manifest)) return ["manifest must be a JSON object"];
+  for (const key of Object.keys(manifest)) if (!V1_KEYS.has(key)) errors.push(`unknown field "${key}"`);
+  if (manifest.schemaVersion !== 1) errors.push("schemaVersion must be 1");
+  if (typeof manifest.id !== "string" || !isValidPluginId(manifest.id)) errors.push("id must match the plugin id format");
+  if (typeof manifest.version !== "string" || !V1_SEMVER_RE.test(manifest.version)) errors.push("version must be a MAJOR.MINOR.PATCH version");
+  if (manifest.kind !== "plugin" && manifest.kind !== "template") errors.push('kind must be "plugin" or "template"');
+  oneOfV1(manifest, "category", CATEGORIES, errors);
+  oneOfV1(manifest, "risk", RISKS, errors);
+  if (manifest.minCoreVersion !== undefined && (typeof manifest.minCoreVersion !== "string" || !V1_SEMVER_RE.test(manifest.minCoreVersion))) errors.push("minCoreVersion must be a MAJOR.MINOR.PATCH version");
+  if (manifest.kind === "plugin") {
+    v1Text(manifest.name, "name", 80, errors);
+    v1Text(manifest.description, "description", 500, errors);
+    if (manifest.domains !== undefined) validateV1Strings(manifest.domains, "domains", (value) => value === "*" || (value.length <= 253 && HOST_RE.test(value)), errors);
+    if (manifest.requiredSecrets !== undefined) {
+      if (!Array.isArray(manifest.requiredSecrets)) errors.push("requiredSecrets must be an array");
+      else for (const [i, raw] of manifest.requiredSecrets.entries()) {
+        const label = `requiredSecrets[${i}]`;
+        if (!v1Object(raw, label, errors)) continue;
+        v1Text(raw.kind, `${label}.kind`, 128, errors);
+        v1Text(raw.label, `${label}.label`, 80, errors);
+        if (raw.hint !== undefined) v1Text(raw.hint, `${label}.hint`, 500, errors);
+      }
+    }
+    if (manifest.tools !== undefined) validateV1Objects(manifest.tools, "tools", (raw, label) => {
+      v1Text(raw.name, `${label}.name`, 48, errors); v1Text(raw.description, `${label}.description`, 500, errors); v1Text(raw.primitive, `${label}.primitive`, 80, errors);
+      for (const key of ["anyOf", "scopes"]) if (raw[key] !== undefined) validateV1Strings(raw[key], `${label}.${key}`, () => true, errors);
+    }, errors);
+    if (manifest.playbooks !== undefined) validateV1Playbooks(manifest.playbooks, "playbooks", errors);
+  } else {
+    if (manifest.domains !== undefined || manifest.requiredSecrets !== undefined || manifest.tools !== undefined || manifest.playbooks !== undefined) errors.push("template cannot declare plugin fields");
+    validateV1Playbook(manifest.playbook, "playbook", errors);
+  }
+  return errors;
+}
+
+function oneOfV1(manifest: Record<string, unknown>, key: string, allowed: readonly string[], errors: string[]): void {
+  if (typeof manifest[key] !== "string" || !allowed.includes(manifest[key] as string)) errors.push(`${key} must be one of: ${allowed.join(", ")}`);
+}
+function validateV1Strings(value: unknown, label: string, rule: (value: string) => boolean, errors: string[]): void {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim() || !rule(entry))) errors.push(`${label} must be an array of valid strings`);
+}
+function validateV1Objects(value: unknown, label: string, each: (raw: Record<string, unknown>, label: string) => void, errors: string[]): void {
+  if (!Array.isArray(value)) { errors.push(`${label} must be an array`); return; }
+  for (const [i, raw] of value.entries()) if (v1Object(raw, `${label}[${i}]`, errors)) each(raw, `${label}[${i}]`);
+}
+function validateV1Playbooks(value: unknown, label: string, errors: string[]): void {
+  validateV1Objects(value, label, (raw, where) => validateV1Playbook(raw, where, errors), errors);
+}
+function validateV1Playbook(value: unknown, label: string, errors: string[]): void {
+  if (!v1Object(value, label, errors)) return;
+  if (typeof value.id !== "string" || !PLAYBOOK_ID_RE.test(value.id)) errors.push(`${label}.id must be a valid playbook id`);
+  v1Text(value.title, `${label}.title`, 80, errors); v1Text(value.description, `${label}.description`, 500, errors); v1Text(value.collector, `${label}.collector`, 80, errors);
+  if (!v1Object(value.setup, `${label}.setup`, errors)) return;
+  v1Text(value.setup.defaultCron, `${label}.setup.defaultCron`, 100, errors);
+  if (!v1Object(value.setup.fields, `${label}.setup.fields`, errors)) return;
+  for (const [key, field] of Object.entries(value.setup.fields)) { if (!/^[a-z][a-z0-9_]{0,47}$/.test(key) || !v1Object(field, `${label}.setup.fields.${key}`, errors)) continue; v1Text(field.label, `${label}.setup.fields.${key}.label`, 80, errors); }
+}
+
+export function assertManifestV1(manifest: unknown, label: string): asserts manifest is Record<string, unknown> {
+  const errors = validateManifestV1(manifest);
+  if (errors.length) throw new Error(`Invalid legacy manifest ${label}:\n  - ${errors.join("\n  - ")}`);
+}
+
 /** Read the YAML header separately so Markdown in the skill body is never parsed as YAML. */
 export function parseSkillFrontmatter(markdown: string): { name: string; description: string; triggers: string[] } {
   const source = markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");

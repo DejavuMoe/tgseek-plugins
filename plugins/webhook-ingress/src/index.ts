@@ -101,7 +101,7 @@ export default definePlugin({
   description: "Receive authenticated HTTP webhooks from external monitors (Uptime Kuma, Changedetection, Grafana, scripts) to wake persistent goals and/or push chat notifications.",
   names: { "zh-CN": "Webhook 接收器" },
   descriptions: { "zh-CN": "接收外部监控服务或脚本发来的 Webhook，通过身份验证后唤醒长期目标或向会话推送通知。" },
-  version: "1.0.4",
+  version: "1.0.5",
   risk: "standard",
   category: "utility",
   permissions: {
@@ -174,6 +174,9 @@ export default definePlugin({
       const endpointId = subPath.split("/")[0] ?? "";
       if (!endpointId || !ENDPOINT_ID_RE.test(endpointId)) {
         return Response.json({ error: "Unknown webhook endpoint" }, { status: 404 });
+      }
+      if (req.method !== "POST" && req.method !== "GET") {
+        return new Response("method not allowed", { status: 405, headers: { Allow: "POST, GET" } });
       }
       const endpoints = loadEndpoints();
       const endpoint = Object.hasOwn(endpoints, endpointId) ? endpoints[endpointId] : undefined;

@@ -10,7 +10,7 @@ const CURATED_VOICES = [
 
 export default definePlugin({
   id: "edge-tts",
-  version: "1.0.0",
+  version: "1.0.1",
   name: "Edge Neural TTS",
   description: "Microsoft Edge Neural TTS voice synthesis without an API key.",
   names: { en: "Edge Neural TTS", "zh-CN": "Edge 语音合成" },

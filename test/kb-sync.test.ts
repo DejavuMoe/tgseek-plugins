@@ -950,6 +950,32 @@ describe("inventory integrity", () => {
     }
   });
 
+  test("failed capped windows keep their cursor for web and GitHub retries", async () => {
+    let webFailed = true;
+    const wf = fake((url) => webFailed ? { status: 500, text: "down" } : { text: html("A", "ok") });
+    const webSource = web.sourceSchema.parse({ pages: ["https://x.test/a", "https://x.test/b"], maxPages: 1 });
+    const firstWeb = await web.fetch(webSource, wf.ctx());
+    expect(firstWeb.complete).toBe(false);
+    expect([...wf.kv.keys()].some((key) => key.endsWith("cursor"))).toBe(false);
+    webFailed = false;
+    const secondWeb = await web.fetch(webSource, wf.ctx());
+    expect(secondWeb.documents[0]?.sourceUrl).toBe("https://x.test/a");
+
+    let githubFailed = true;
+    const gf = fake((url) => {
+      if (url.pathname.endsWith("/git/trees/main")) return { body: { truncated: false, tree: [{ type: "blob", path: "docs/a.md", sha: "a" }, { type: "blob", path: "docs/b.md", sha: "b" }] } };
+      if (url.pathname.includes("/blobs/")) return githubFailed ? { status: 500, body: { message: "down" } } : { body: { content: "YQ==", encoding: "base64" } };
+      return { body: { default_branch: "main" } };
+    });
+    const githubSource = gh.sourceSchema.parse({ repo: "a/b", ref: "main", maxFiles: 1 });
+    const firstGithub = await gh.fetch(githubSource, gf.ctx());
+    expect(firstGithub.complete).toBe(false);
+    expect([...gf.kv.keys()].some((key) => key.endsWith("cursor"))).toBe(false);
+    githubFailed = false;
+    const secondGithub = await gh.fetch(githubSource, gf.ctx());
+    expect(secondGithub.documents[0]?.path).toBe("a.md");
+  });
+
   test("OP-30 Notion continues through cached parents", async () => {
     const child = "b".repeat(32);
     const f = fake(url => ({ body: url.pathname.includes("/pages/") ? {} :

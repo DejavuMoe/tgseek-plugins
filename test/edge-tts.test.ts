@@ -154,6 +154,7 @@ describe("safe errors close the socket", () => {
     ["short frame", (s) => s.receive(Uint8Array.of(0)), "Invalid Edge TTS audio frame."],
     ["truncated header", (s) => s.receive(Uint8Array.of(1, 0, 3)), "Invalid Edge TTS audio frame."],
     ["wrong path", (s) => s.receive(frame(Buffer.from("ID3"), "audio.metadata")), "Invalid Edge TTS audio frame."],
+    ["protocol error", (s) => s.receive("Path:error\r\n\r\nprovider failed"), "Edge TTS protocol error."],
     ["aggregate limit", (s) => {
       const half = frame(new Uint8Array(8 * 1024 * 1024));
       s.receive(half); s.receive(half); s.receive(frame(Uint8Array.of(1)));

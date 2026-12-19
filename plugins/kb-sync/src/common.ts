@@ -15,13 +15,12 @@ export const MAX_PATH_DEPTH = 6;
 /** Characters per segment; six of them stay below the core's 400-character limit. */
 export const MAX_SEGMENT = 60;
 
-/** A capped run is always partial. Remember just the next inventory offset. */
-export function takeWindow<T>(items: T[], cap: number, storage: PluginStorage, key: string): T[] {
-  if (items.length <= cap) return items;
+/** Selects a capped window and returns a commit that advances only after its caller succeeds. */
+export function takeWindow<T>(items: T[], cap: number, storage: PluginStorage, key: string): { items: T[]; commit: () => void } {
+  if (items.length <= cap) return { items, commit: () => undefined };
   const start = (storage.get<number>(key) ?? 0) % items.length;
   const window = items.slice(start, start + cap);
-  remember(storage, key, (start + window.length) % items.length);
-  return window;
+  return { items: window, commit: () => { remember(storage, key, (start + window.length) % items.length); } };
 }
 
 export function errorMessage(err: unknown): string {

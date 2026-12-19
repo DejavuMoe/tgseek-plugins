@@ -188,7 +188,7 @@ function randomUin() {
 }
 
 // plugins/channel-weixin/src/ilink.ts
-var CHANNEL_VERSION = "2.1.1";
+var CHANNEL_VERSION = "2.1.2";
 function encodeClientVersion(version) {
   const [major = 0, minor = 0, patch = 0] = version.split(".").map((part) => Number.parseInt(part, 10) || 0);
   return (major & 255) << 16 | (minor & 255) << 8 | patch & 255;
@@ -349,6 +349,8 @@ var MIN_POLL_MS = 5000;
 var MAX_POLL_MS = 120000;
 var POLL_SLACK_MS = 1e4;
 var NOTIFY_TIMEOUT_MS = 5000;
+var UPLOAD_TIMEOUT_MS = 60000;
+var TYPING_TIMEOUT_MS = 8000;
 var WEIXIN_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.weixin\.qq\.com$/i;
 var WeixinConfig = z.object({
   tokenSecret: z.string().min(1).max(64).optional().describe("Optional Vault secret (kind weixin_bot_token); leave empty to bind via QR code in the console"),
@@ -595,6 +597,7 @@ function createWeixinInstance(ctx, deps = {}) {
     const keyHex = toHex(key);
     const cipher = encryptAes128Ecb(bytes, key);
     const filekey = toHex(new Uint8Array(randomBytes(16)));
+    const timeout = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
     const target = await client.post("/ilink/bot/getuploadurl", {
       filekey,
       media_type: UPLOAD_MEDIA_TYPE[type],
@@ -604,14 +607,15 @@ function createWeixinInstance(ctx, deps = {}) {
       filesize: cipher.byteLength,
       no_need_thumb: true,
       aeskey: keyHex
-    });
+    }, timeout);
     const uploadUrl = trustedFullUrl(target.upload_full_url) ?? (target.upload_param ? `${cdn()}/upload?encrypted_query_param=${encodeURIComponent(target.upload_param)}&filekey=${encodeURIComponent(filekey)}` : undefined);
     if (!uploadUrl)
       throw new Error("WeChat did not return an upload URL");
     const res = await ctx.http.fetch(uploadUrl, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
-      body: cipher
+      body: cipher,
+      signal: timeout
     });
     if (!res.ok)
       throw new Error(`WeChat media upload failed (HTTP ${res.status})`);
@@ -786,19 +790,13 @@ function createWeixinInstance(ctx, deps = {}) {
         signal.throwIfAborted();
         const nextCursor = res.get_updates_buf;
         const advanced = typeof nextCursor === "string" && nextCursor.length > 0 && nextCursor !== cursor;
+        for (const msg of res.msgs ?? []) {
+          signal.throwIfAborted();
+          await handleMessage(msg);
+        }
         if (advanced) {
           ctx.storage.set("cursor", nextCursor);
           cursor = nextCursor;
-        }
-        for (const msg of res.msgs ?? []) {
-          signal.throwIfAborted();
-          try {
-            await handleMessage(msg);
-          } catch (err) {
-            if (!advanced)
-              throw err;
-            ctx.log.warn("WeChat inbound message could not be handled");
-          }
         }
         const asked = res.longpolling_timeout_ms;
         if (typeof asked === "number" && Number.isFinite(asked) && asked > 0)
@@ -922,12 +920,13 @@ function createWeixinInstance(ctx, deps = {}) {
     },
     async sendTyping(chatId) {
       try {
+        const timeout = AbortSignal.timeout(TYPING_TIMEOUT_MS);
         const contextToken = contextTokenOf(chatId);
         if (!token || !contextToken)
           return;
         let ticket = typingTickets.get(chatId);
         if (!ticket) {
-          const cfg = await client.post("/ilink/bot/getconfig", { ilink_user_id: chatId, context_token: contextToken });
+          const cfg = await client.post("/ilink/bot/getconfig", { ilink_user_id: chatId, context_token: contextToken }, timeout);
           ticket = cfg.typing_ticket;
           if (!ticket)
             return;
@@ -935,7 +934,7 @@ function createWeixinInstance(ctx, deps = {}) {
             return;
           typingTickets.set(chatId, ticket);
         }
-        await client.post("/ilink/bot/sendtyping", { ilink_user_id: chatId, typing_ticket: ticket, status: 1 });
+        await client.post("/ilink/bot/sendtyping", { ilink_user_id: chatId, typing_ticket: ticket, status: 1 }, timeout);
       } catch (err) {
         ctx.log.debug("weixin typing failed", { err: errorMessage(err) });
       }
@@ -988,7 +987,7 @@ var src_default = definePlugin({
   description: "Connect personal WeChat via Tencent official iLink Bot API: QR code binding in console, HTTP long polling, typing indicator, encrypted media in and out.",
   names: { "zh-CN": "\u4E2A\u4EBA\u5FAE\u4FE1\u901A\u9053" },
   descriptions: { "zh-CN": "\u5728\u63A7\u5236\u53F0\u626B\u7801\u7ED1\u5B9A\u4E2A\u4EBA\u5FAE\u4FE1\uFF0C\u901A\u8FC7\u817E\u8BAF iLink Bot API \u6536\u53D1\u6D88\u606F\uFF0C\u652F\u6301\u8F93\u5165\u72B6\u6001\u63D0\u793A\u548C\u52A0\u5BC6\u5A92\u4F53\u4F20\u8F93\u3002" },
-  version: "2.1.1",
+  version: "2.1.2",
   risk: "elevated",
   category: "channel",
   permissions: {

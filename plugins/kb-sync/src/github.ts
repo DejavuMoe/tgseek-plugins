@@ -170,6 +170,7 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
   const paths = new Set<string>();
   let downloads = 0;
   let rateLimited = false;
+  let windowFailed = false;
   const pending: Array<{ file: (typeof files)[number]; path: string; key: string }> = [];
   /** Too large to import: keep what the knowledge base has, if anything. */
   const keepOversized = (path: string, file: string, cap: number) => {
@@ -178,7 +179,8 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
   };
 
   // Choose the same owner for a normalized path even when colliding files fall in different windows.
-  const window = new Set(takeWindow(files, source.maxFiles, storage, keyPrefix + "cursor"));
+  const selected = takeWindow(files, source.maxFiles, storage, keyPrefix + "cursor");
+  const window = new Set(selected.items);
   for (const file of files) {
     const path = docPath(file.rel.split("/"));
     if (!path || paths.has(pathKey(path))) {
@@ -224,6 +226,7 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
         return;
       }
       complete = false;
+      windowFailed = true;
       if (err instanceof GithubError && err.rateLimited) {
         // Every further request would fail the same way: stop and keep the rest for the next run.
         rateLimited = true;
@@ -235,6 +238,7 @@ async function fetchGithub(source: GithubSource, ctx: PluginKbFetchContext): Pro
   });
 
   complete &&= !signal.aborted;
+  if (!signal.aborted && !windowFailed && !rateLimited) selected.commit();
   // A file that left the folder leaves the storage too (only when the whole folder was listed).
   if (complete) forgetOthers(storage, keyPrefix, kept);
   log.info("github: source read", { repo, ref, files: files.length, downloaded: downloads, changed: documents.length, unchanged: unchanged.length, complete });

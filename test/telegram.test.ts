@@ -285,6 +285,16 @@ describe("webhook", () => {
     await adapter.stop();
   });
 
+  test("returns a failure when inbound dispatch rejects", async () => {
+    const { adapter } = setup({ mode: "webhook", publicUrl: "https://bot.example.com", webhookSecret: "hook" });
+    await adapter.start(() => { throw new Error("sink failed"); });
+    const response = await adapter.handleWebhook!(new Request("https://x/webhooks/channel/inst1", {
+      method: "POST", headers: { "x-telegram-bot-api-secret-token": "my-webhook-secret" },
+      body: JSON.stringify({ update_id: 901, message: { message_id: 1, date: 1, chat: { id: 5, type: "private" }, from: { id: 5, is_bot: false, first_name: "A" }, text: "hello" } }),
+    }));
+    expect(response.status).toBe(500);
+  });
+
   test("a linked channel's post is unpinned in its discussion group when the instance asks for it", async () => {
     const post = (id: number, more: Record<string, unknown> = {}) => ({
       update_id: id,
@@ -763,8 +773,7 @@ describe("outbound media, reactions and polls", () => {
   });
 
   for (const [name, mime, signature] of [
-    ["thumb.jpg", "image/jpeg", [0xff, 0xd8, 0xff, 0xe0]],
-    ["thumb.png", "image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+    ["thumb.jpg", "image/jpeg", [0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00]],
   ] as const) {
     test(`sendAudio includes plain track metadata and an ${mime} thumbnail`, async () => {
       const { h, adapter } = setup();
@@ -781,13 +790,19 @@ describe("outbound media, reactions and polls", () => {
     });
   }
 
+  test("omits PNG thumbnails", async () => {
+    const { h, adapter } = setup();
+    await adapter.port.sendMedia!("5", { kind: "audio", bytes, filename: "song.mp3", thumbnail: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) });
+    expect(h.callsTo("/sendAudio")[0]!.body.thumbnail).toBeUndefined();
+  });
+
   test("only supported uploads carry thumbnails and only audio carries track metadata", async () => {
     const { h, adapter } = setup();
     const thumbnail = new Uint8Array([0xff, 0xd8, 0xff]);
     for (const kind of ["video", "animation", "document", "photo", "voice", "sticker"] as const) {
       await adapter.port.sendMedia!("5", { kind, bytes, filename: "file", title: "Song", performer: "Artist", thumbnail });
       const { body } = h.calls.at(-1)!;
-      expect(body.thumbnail).toBe(["video", "animation", "document"].includes(kind) ? "<file thumb.jpg>" : undefined);
+      expect(body.thumbnail).toBeUndefined();
       expect(body.title).toBeUndefined();
       expect(body.performer).toBeUndefined();
     }
@@ -1037,7 +1052,7 @@ describe("channel tools", () => {
     expect([...TELEGRAM_TOOL_NAMES]).toEqual(manifest.permissions.tools);
     expect([...(plugin as any).permissions.tools].sort()).toEqual(manifest.permissions.tools);
     expect((plugin as any).version).toBe(manifest.version);
-    expect(manifest.version).toBe("2.9.0");
+    expect(manifest.version).toBe("2.9.1");
     expect(manifest.minCoreVersion).toBe("0.6.26");
   });
 

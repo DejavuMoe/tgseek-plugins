@@ -18,6 +18,7 @@ import {
   PERMISSION_ENTRY_RULES,
   RESERVED_TOOL_PREFIXES,
   validateManifestV2,
+  validateManifestV1,
   type PluginManifestV2,
 } from "../scripts/schema.ts";
 
@@ -207,6 +208,21 @@ describe("manifest schema (SDK 2.7 permission entries)", () => {
     expect(minimumRisk(p({ secrets: ["github_token"] }))).toBe("elevated");
     expect(minimumRisk(p({ channel: ["telegram"] }))).toBe("elevated");
   });
+});
+
+test("legacy manifests are strictly validated before indexing", () => {
+  const base = {
+    schemaVersion: 1, version: "1.0.0", kind: "plugin", id: "old-watch", name: "Old Watch", description: "A legacy plugin.",
+    category: "monitoring", risk: "safe", domains: ["example.com"],
+    playbooks: [{ id: "old-watch", title: "Old Watch", description: "Reports changes.", collector: "old", setup: { defaultCron: "0 9 * * *", fields: { repo: { label: "Repository" } } } }],
+  };
+  expect(validateManifestV1(base)).toEqual([]);
+  expect(validateManifestV1({ ...base, id: "Bad_Id" })).not.toEqual([]);
+  expect(validateManifestV1({ ...base, version: "1" })).not.toEqual([]);
+  expect(validateManifestV1({ ...base, risk: "danger" })).not.toEqual([]);
+  expect(validateManifestV1({ ...base, domains: ["https://example.com"] })).not.toEqual([]);
+  expect(validateManifestV1({ ...base, requiredSecrets: [{ kind: 1 }] })).not.toEqual([]);
+  expect(validateManifestV1({ ...base, unexpected: true })).not.toEqual([]);
 });
 
 test("retired items are listed in the index and are no longer in the catalog", () => {
